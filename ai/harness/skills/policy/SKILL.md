@@ -50,7 +50,7 @@ glob wins. A project's own `paths:` is ignored: a repo cannot scope itself.
 ```
 mode: single
 paths:
-  "~/Fun/hoprnet.org/*":
+  "~/Fun/project/*":
     mode: team
 ```
 
