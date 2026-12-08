@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# branch-merged: prove a branch is merged into its target branch, then clean up after it. Pure git,
+# so it works for a GitHub or GitLab PR, any other forge, or a plain merge into a local bare origin.
+# Run it from the repo or from the branch's worktree.
+#
+#   branch-merged [-o|--output plain|json] [-f|--force] [-C DIR] [--into TARGET] [BRANCH]
+#
+# Output (-o/--output, default json): one JSON object on stdout. plain prints progress lines on
+# stdout and errors on stderr.
+#   {"ok":true,"exit":0,"branch":"feat","default_branch":"main","default_sha":"abc1234",
+#    "target_branch":"main","target_sha":"abc1234","worktree_removed":"/path"|null,"local_branch_deleted":true,"remote_branch_deleted":true,
+#    "cd":"/path"|null,"proof":"ancestor"|"tree"|"forced"}
+#   {"ok":false,"exit":3,"error":"..."}
+#
+# BRANCH defaults to the current branch. TARGET is the branch the change was merged into (the base of
+# the PR); it defaults to the default branch. A release branch or the parent of a stacked PR is a
+# target too, so a babysit hand-off passes the PR's base. In one action it
+#   1. fetches origin (pruning) and fast-forwards the target branch,
+#   2. removes the branch's worktree,
+#   3. deletes the local branch and, if still present, the remote branch.
+# It never merges and never pushes anything except the delete of the PR branch.
+#
+# Proof that origin/<target> holds the change, checked before anything is deleted:
+#   ancestor  the branch tip is in origin/<target>'s history (merge commit, fast-forward, rebase of the tip)
+#   tree      merging the branch into origin/<target> in memory changes nothing (squash and rebase merges,
+#             even with later commits on the target). A conflict means no proof.
+# A change merged into another branch than TARGET is no proof either.
+# A deleted remote branch is NOT proof: a closed, unmerged PR deletes it too.
+# Safety: refuses a dirty worktree (even with --force) and a branch without proof. --force skips only
+# the proof check and reports proof "forced". A later commit that edits the same lines as the branch
+# hides a squash merge from the tree proof; confirm on the forge, then use --force.
+# Exit: 0 done, 2 usage / unknown branch or target, 3 dirty worktree, 4 no proof it merged, 1 other failure.
+set -euo pipefail
+
+usage() {
+  echo "usage: branch-merged [-o|--output plain|json] [-f|--force] [-C DIR] [--into TARGET] [BRANCH]"
+}
+
+# JSON string: escape \ " and the common control characters, drop the rest.
+jstr() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  s=$(printf '%s' "$s" | LC_ALL=C tr -d '\000-\010\013\014\016-\037')
+  printf '"%s"' "$s"
+}
+# Path or empty -> JSON string or null.
+jstr_or_null() {
+  if [ -n "$1" ]; then jstr "$1"; else printf null; fi
+}
+
+mode=json
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case ${args[i]} in
+    -o | --output)
+      i=$((i + 1))
+      if [ "${args[i]:-}" = plain ]; then mode=plain; fi
+      ;;
+    -C) i=$((i + 1)) ;;
+  esac
+done
+
+die() {
+  local code=$1
+  shift
+  if [ "$mode" = json ]; then
+    printf '{"ok":false,"exit":%s,"error":%s}\n' "$code" "$(jstr "$*")"
+  else
+    echo "branch-merged: $*" >&2
+    [ "$code" -ne 2 ] || usage >&2
+  fi
+  exit "$code"
+}
+# Human-form progress lines; JSON mode reports everything in the final object instead.
+say() {
+  [ "$mode" = plain ] && echo "$*"
+  return 0
+}
+
+force=0
+dir=.
+into=
+branch=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o | --output)
+      [ $# -ge 2 ] || die 2 "$1 needs a value"
+      case $2 in plain | json) ;; *) die 2 "--output must be plain or json, got '$2'" ;; esac
+      shift 2
+      ;;
+    -f | --force)
+      force=1
+      shift
+      ;;
+    -C)
+      [ $# -ge 2 ] || die 2 "-C needs a directory"
+      dir=$2
+      shift 2
+      ;;
+    --into)
+      [ $# -ge 2 ] || die 2 "--into needs a branch name"
+      into=$2
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*) die 2 "unknown option: $1" ;;
+    *)
+      [ -z "$branch" ] || die 2 "more than one BRANCH given"
+      branch=$1
+      shift
+      ;;
+  esac
+done
+
+git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || die 2 "not a git repository: $dir"
+g() { git -C "$dir" "$@"; }
+
+# Default branch from origin/HEAD; fall back to main, then master.
+default=$(g symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+default=${default#origin/}
+if [ -z "$default" ]; then
+  for cand in main master; do
+    if g rev-parse --verify -q "refs/remotes/origin/$cand" >/dev/null; then
+      default=$cand
+      break
+    fi
+  done
+fi
+[ -n "$default" ] || [ -n "$into" ] || die 1 "cannot determine the default branch (no origin/HEAD, origin/main or origin/master)"
+target=${into:-$default}
+
+[ -n "$branch" ] || branch=$(g symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+[ -n "$branch" ] || die 2 "detached HEAD and no BRANCH given"
+[ "$branch" != "$target" ] || die 2 "'$branch' is the target branch; name the branch to land"
+[ "$branch" != "$default" ] || die 2 "'$branch' is the default branch; name the PR branch to land"
+g rev-parse --verify -q "refs/heads/$branch" >/dev/null || die 2 "no local branch '$branch'"
+
+# Worktree list: path of the branch's worktree (if any) and where the default and target branches are checked out.
+branch_wt=
+default_wt=
+target_wt=
+main_wt=
+cur_path=
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*)
+      cur_path=${line#worktree }
+      [ -n "$main_wt" ] || main_wt=$cur_path
+      ;;
+    "branch refs/heads/"*)
+      checked_out=${line#branch refs/heads/}
+      [ "$checked_out" != "$branch" ] || branch_wt=$cur_path
+      [ "$checked_out" != "$default" ] || default_wt=$cur_path
+      [ "$checked_out" != "$target" ] || target_wt=$cur_path
+      ;;
+  esac
+done < <(g worktree list --porcelain)
+
+# Run the rest from the main worktree: the invoking directory may be the worktree we remove below.
+dir=$main_wt
+
+# Dirty check first: nothing is touched if the worktree has uncommitted or untracked files.
+if [ -n "$branch_wt" ] && [ -n "$(git -C "$branch_wt" status --porcelain)" ]; then
+  die 3 "worktree $branch_wt is dirty; commit, stash or clean it first"
+fi
+
+g fetch --quiet --prune origin
+g rev-parse --verify -q "refs/remotes/origin/$target" >/dev/null ||
+  die 2 "target branch origin/$target not found on origin; name the branch the change was merged into with --into"
+
+# Proof: see the header. Git only, so the answer is the same on every forge.
+proof=
+if g merge-base --is-ancestor "refs/heads/$branch" "refs/remotes/origin/$target" 2>/dev/null; then
+  proof=ancestor
+elif merged_tree=$(g merge-tree --write-tree "refs/remotes/origin/$target" "refs/heads/$branch" 2>/dev/null) &&
+  [ "$merged_tree" = "$(g rev-parse "refs/remotes/origin/$target^{tree}")" ]; then
+  proof=tree
+elif [ "$force" -eq 1 ]; then
+  proof=forced
+else
+  die 4 "'$branch' is not merged into origin/$target (merging it would still change the tree); a deleted remote branch, or a merge into another branch, is no proof. Pass --into with the PR's base branch, or confirm on the forge and use --force"
+fi
+say "proof: $proof"
+
+# Fast-forward the target branch (never a merge). A target with no local copy is not created, except
+# the default branch.
+if [ -n "$target_wt" ]; then
+  git -C "$target_wt" merge --ff-only --quiet "refs/remotes/origin/$target" ||
+    die 1 "cannot fast-forward $target in $target_wt"
+elif [ "$target" = "$default" ] || g rev-parse --verify -q "refs/heads/$target" >/dev/null; then
+  g fetch --quiet origin "$target:$target" || die 1 "cannot fast-forward $target"
+fi
+target_sha=$(g rev-parse --short "refs/remotes/origin/$target")
+default_sha=
+if [ -n "$default" ] && g rev-parse --verify -q "refs/remotes/origin/$default" >/dev/null; then
+  default_sha=$(g rev-parse --short "refs/remotes/origin/$default")
+fi
+say "fast-forwarded $target to $target_sha"
+
+if [ -n "$branch_wt" ]; then
+  g worktree remove "$branch_wt"
+  say "removed worktree $branch_wt"
+fi
+
+# -D when landed by squash: -d would reject a branch that is not an ancestor.
+g branch -q -D "$branch"
+say "deleted local branch $branch"
+
+remote_deleted=false
+if g rev-parse --verify -q "refs/remotes/origin/$branch" >/dev/null; then
+  g push --quiet origin --delete "$branch"
+  remote_deleted=true
+  say "deleted origin/$branch"
+fi
+
+# The caller's shell may be sitting in the removed worktree.
+cd_to=
+if [ -n "$branch_wt" ]; then
+  cd_to=${default_wt:-$main_wt}
+  say "cd $cd_to   # your shell may still be in the removed worktree"
+fi
+
+if [ "$mode" = json ]; then
+  printf '{"ok":true,"exit":0,"branch":%s,"default_branch":%s,"default_sha":%s,"target_branch":%s,"target_sha":%s,"worktree_removed":%s,"local_branch_deleted":true,"remote_branch_deleted":%s,"cd":%s,"proof":%s}\n' \
+    "$(jstr "$branch")" "$(jstr "$default")" "$(jstr "$default_sha")" "$(jstr "$target")" "$(jstr "$target_sha")" \
+    "$(jstr_or_null "$branch_wt")" "$remote_deleted" "$(jstr_or_null "$cd_to")" "$(jstr "$proof")"
+fi

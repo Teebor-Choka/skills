@@ -26,7 +26,7 @@ query='query($owner: String!, $name: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(headRefName: $branch, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
-        state isDraft mergeStateStatus reviewDecision
+        state isDraft mergeStateStatus reviewDecision baseRefName
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { nodes {
           __typename
           ... on CheckRun { name conclusion status }
@@ -49,7 +49,7 @@ jq -c '
   | .data.repository.pullRequests.nodes[0] // empty
   | (.commits.nodes[0].commit.statusCheckRollup // {state: null, contexts: {nodes: []}}) as $roll
   | {
-      state, draft: .isDraft, merge: .mergeStateStatus, decision: .reviewDecision,
+      state, draft: .isDraft, merge: .mergeStateStatus, decision: .reviewDecision, base: .baseRefName,
       head: .commits.nodes[0].commit.oid,
       checks: $roll.state,
       failing: [$roll.contexts.nodes[]

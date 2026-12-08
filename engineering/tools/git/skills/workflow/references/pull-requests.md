@@ -68,16 +68,22 @@ After a PR merges, retarget and rebase its children, one level at a time, parent
 
 ## After a PR merges
 
-This skill ships the cleanup scripts in `scripts/`. Run `scripts/pr-landed`: it fast-forwards the
-default branch, removes the merged branch's worktree, and deletes the local and remote branch
-(squash-merge aware, refuses a dirty worktree). Read the old tip for any children first (stack step 1).
+This skill ships the cleanup scripts in `scripts/`. Run `scripts/branch-merged` after every merge, a PR
+or a plain merge. It first proves with git that `origin/<target>` holds the change, where the target is
+the branch the change was merged into: `--into <base>`, else the default branch. A release branch or the
+parent of a stacked PR is a target too, and a merge into another branch is no proof. `proof` in its JSON
+is `ancestor` for a merge and `tree` for a squash or rebase; a deleted remote branch is no proof. It then
+fast-forwards the target branch (a local copy only; it never creates one), removes the branch's worktree,
+and deletes the local and remote branch. It refuses without proof (exit 4) or with a dirty worktree (exit 3);
+`--force` skips only the proof. `babysit` passes the PR's or MR's base as `--into`. Read the old tip for any children first (stack step 1).
+`scripts/pr-landed` is the old name and still works.
 
 To wait for a PR to land and then clean up in one step **on GitHub**, run
 `scripts/babysit --quiet [BRANCH]`: it prints nothing until the PR is merged, closed or
-unreachable, and on a merge hands off to `pr-landed`. Use `gh run watch` to follow a specific CI
+unreachable, and on a merge hands off to `branch-merged`. Use `gh run watch` to follow a specific CI
 run. `babysit` needs the forge's CLI (`gh`, `glab`) and a backend in `scripts/forges/`;
-`pr-landed` itself is remote-agnostic (pure git), so on a forge without a backend just run
-`pr-landed` once the branch has merged.
+`branch-merged` itself is remote-agnostic (pure git), so on a forge without a backend just run
+`branch-merged` once the branch has merged.
 
 ## Multi-repo stacks
 

@@ -38,7 +38,7 @@ select:Monitor`; its schema is deferred). Add `persistent: true` only when the s
    events from repeating.
    A check that fails on two unrelated PRs is not a rerun case. Name one owner, get a repro, and
    do not run `gh run rerun` blind.
-4. Stop at `merged`, `closed`, or `error` (report it). On `merged` the watcher runs `pr-landed`
+4. Stop at `merged`, `closed`, or `error` (report it). On `merged` the watcher runs `branch-merged`
    itself and prints its result (`--no-land` keeps the branch and worktree). Babysitting never
    merges on its own: the merge stays mine, UNLESS the repo being watched has
    `git config babysit.automerge true` set — a standing, repo-wide grant I gave for that one repo
@@ -50,5 +50,5 @@ select:Monitor`; its schema is deferred). Add `persistent: true` only when the s
 The watcher's exit or event line is the only wait signal. A dead watcher shows as a missing
 heartbeat line: re-arm it. Do not read the checks by hand to see whether it is stuck.
 
-For a silent wait, `babysit --quiet` prints only the final event (and `pr-landed`'s result). Other skills that drive a PR (an implement skill, builders under `harness:assign` or
+For a silent wait, `babysit --quiet` prints only the final event (and `branch-merged`'s result). Other skills that drive a PR (an implement skill, builders under `harness:assign` or
 `harness:pull`) use this procedure rather than their own loop.

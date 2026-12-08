@@ -235,14 +235,38 @@ events() { jq -r .event <<<"$output" | paste -sd' ' -; }
   [ "$output" = '{"event":"merged"}' ]
 }
 
-@test "merged is handed to pr-landed by default and its result forwarded" {
+@test "merged is handed to branch-merged by default and its result forwarded" {
   git -C "$TMP/repo" remote remove origin
   resp 1 'state="MERGED"'
   run "$BABYSIT" -i 1 --quiet --forge github -C "$TMP/repo"
-  # The temp repo has no origin, so pr-landed's own refusal proves the hand-off happened.
+  # The temp repo has no origin, so branch-merged's own refusal proves the hand-off happened.
   [ "$status" -eq 1 ]
   [ "$(sed -n 1p <<<"$output")" = '{"event":"merged"}' ]
   [ "$(sed -n 2p <<<"$output" | jq -r .error)" = "cannot determine the default branch (no origin/HEAD, origin/main or origin/master)" ]
+}
+
+# A local bare origin holding feat, so branch-merged gets as far as checking its target branch.
+local_origin() {
+  git init -q --bare "$TMP/o.git"
+  git -C "$TMP/repo" remote set-url origin "$TMP/o.git"
+  git -C "$TMP/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m init
+  git -C "$TMP/repo" push -q origin feat
+}
+
+@test "merged is handed to branch-merged with the change's base branch as --into" {
+  local_origin
+  resp 1 'state="MERGED"' 'baseRefName="release/1"'
+  run "$BABYSIT" -i 1 --quiet --forge github -C "$TMP/repo"
+  [ "$status" -eq 2 ]
+  [[ "$(sed -n 2p <<<"$output" | jq -r .error)" == *"origin/release/1"* ]]
+}
+
+@test "a GitLab merge request's target branch becomes --into" {
+  local_origin
+  glresp 1 'state="merged"' 'targetBranch="release/1"'
+  run "$BABYSIT" -i 1 --quiet --forge gitlab -C "$TMP/repo"
+  [ "$status" -eq 2 ]
+  [[ "$(sed -n 2p <<<"$output" | jq -r .error)" == *"origin/release/1"* ]]
 }
 
 @test "usage errors exit 2" {

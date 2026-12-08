@@ -90,8 +90,10 @@ PR scripts ship in `scripts/`:
   `scripts/forges/`); see the next section.
 - `pr-state [BRANCH]`: one-shot status of a GitHub PR (review decision, unresolved threads, merge
   queue entry, latest run vs head SHA) and the next action. It never polls; `babysit` waits.
-- `pr-landed`: clean up after a merge, fast-forward the default branch, remove the merged branch's
-  worktree, delete the local and remote branch (remote-agnostic, pure git).
+- `branch-merged`: run after every merge (a PR, or a plain merge into the default branch). It proves with
+  git that `origin/<target>` holds the change (`--into <base>`; the default branch when omitted), then
+  fast-forwards the target, removes the branch's worktree and deletes the local and remote branch. Remote-agnostic, pure git, so it holds on
+  GitHub, GitLab and any other forge. It refuses without proof. `pr-landed` is the old name.
 
 ## Babysitting a PR until it merges
 
