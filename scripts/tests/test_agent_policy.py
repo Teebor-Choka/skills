@@ -186,3 +186,15 @@ def test_a_gate_that_is_not_plain_tests_or_rubric_exits_2(tmp_path):
 def test_free_text_keys_are_returned_as_is(tmp_path):
     g = _write(tmp_path / "g.md", "report:\n  sink: a GitHub issue")
     assert run(["get", "report.sink"], tmp_path, g).stdout.strip() == "a GitHub issue"
+
+
+# --- a glob written through a symlinked directory still matches the real repo ---------------------
+
+def test_a_path_glob_through_a_symlinked_parent_matches_the_real_location(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    g = _write(tmp_path / "g.md", f'mode: single\npaths:\n  "{tmp_path}/link/*":\n    mode: team')
+    repo = _git_repo(real / "app")
+    assert loader.resolve(str(repo), global_path=g)["mode"] == "team"
+    assert loader.resolve(str(tmp_path / "link" / "app"), global_path=g)["mode"] == "team"

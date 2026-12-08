@@ -217,6 +217,16 @@ def _enforce_locks(resolved, alone, keys, provenance):
                 del section[head]
 
 
+def _glob_forms(glob):
+    """A path glob as written (~ expanded), and with its literal leading directories resolved."""
+    g = os.path.expanduser(glob)
+    cut = min((g.index(c) for c in "*?[" if c in g), default=len(g))
+    head = g[:cut].rpartition("/")[0]  # the directories before the first wildcard
+    if not head:
+        return {g}
+    return {g, os.path.realpath(head) + g[len(head):]}
+
+
 def _find_git(path):
     """Find the repo of `path` without running git: (checkout root, main checkout root) or (None, None).
 
@@ -275,8 +285,9 @@ def resolve(repo_path, global_path=None, enforce_locks=True):
     if isinstance(rules, dict):
         # A path rule matches the directory asked about, its checkout root or the main checkout of its worktree.
         where = {os.path.realpath(repo_path), top or os.path.realpath(repo_path), main or os.path.realpath(repo_path)}
+        # A glob also matches through its literal prefix resolved: a symlinked ~/Fun must not drop a rule.
         hits = [(g_, over) for g_, over in rules.items()
-                if isinstance(over, dict) and any(fnmatch.fnmatch(w, os.path.expanduser(g_)) for w in where)]
+                if isinstance(over, dict) and any(fnmatch.fnmatch(w, x) for w in where for x in _glob_forms(g_))]
         for g_, over in sorted(hits, key=lambda h: _glob_specificity(os.path.expanduser(h[0]))):
             _overlay(resolved, over, provenance, "global:paths")
     alone = copy.deepcopy(resolved)
