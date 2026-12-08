@@ -1,6 +1,6 @@
 ---
 name: media-digest
-description: Turn a video, audio file, podcast, or web article into saved text plus a dense, loss-checked summary with a short version and follow-up discussion points. Use when given a URL (YouTube, Vimeo, conference talks, news or blog articles, anything yt-dlp or a page extractor can read) or a local media file and asked to summarize it, transcribe it, extract notes, save an article, or "tell me everything in this". For media it gets creator captions, then auto captions, then local whisper transcription; for web pages it extracts the main article text. Saves text, metadata and summary to disk. Not for live streams without a recording, DRM-protected media, paywall or access-control bypass, or PDFs.
+description: Turn a video, audio file, podcast, or web article into saved text plus a dense, loss-checked summary with a short version and follow-up discussion points. Use when given a URL (YouTube, Vimeo, conference talks, news or blog articles, archive.is snapshots of articles, anything yt-dlp or a page extractor can read) or a local media file and asked to summarize it, transcribe it, extract notes, save an article, or "tell me everything in this". For media it gets creator captions, then auto captions, then local whisper transcription; for web pages it extracts the main article text. Saves text, metadata and summary to disk. Not for live streams without a recording, DRM-protected media, paywall or access-control bypass, or PDFs.
 license: MIT
 compatibility: Needs a POSIX shell, python3, and either yt-dlp, ffmpeg and jq on PATH or Nix (the scripts fetch them, and trafilatura for articles, with `nix shell nixpkgs#...`). Network access for fetching.
 ---
@@ -17,19 +17,25 @@ site's terms. Never write cookies or credentials into the output directory.
 
 ## Steps
 
-1. **Fetch.** Run `scripts/fetch.sh SOURCE [--out DIR] [--lang CODE] [--no-auto] [--refresh] [--cookies FILE] [--model NAME] [--article]`.
+1. **Fetch.** Run `scripts/fetch.sh SOURCE [--out DIR] [--lang CODE] [--no-auto] [--refresh] [--cookies FILE] [--model NAME] [--article] [--text-file FILE|- [--title T] [--author A] [--date YYYYMMDD]]`.
    Default `DIR` is `$MEDIA_DIGEST_OUT/<slug>/` if that variable is set, else `./media-digest/<slug>/`.
    If the user names an output location, pass it as `--out`.
    A URL that yt-dlp cannot read is fetched as an article. `--article` skips the yt-dlp attempt.
    The last stdout line is JSON: `{"status","source","dir"}`. Act on `status`:
    - `ok` or `cached`: continue. `source` is `manual`, `auto`, `whisper` or `article`.
-   - `blocked`: ask the user for a cookies file (`--cookies`), then retry.
+   - `blocked`: for media, ask the user for a cookies file (`--cookies`), then retry. For an archive.is link it is the
+     CAPTCHA: never solve or bypass it. Use the browser route below.
    - `video_unavailable`, `invalid_input`: report and stop.
    - `no_transcript`: no usable text. For media only `description.txt` may exist. Say so, and mark any summary low-confidence.
    - `tool_missing`: report the install hint printed on stderr.
    - `playlist` (exit 3): nothing was fetched. `entries` lists `index`, `id`, `title`, `duration`, `url`. Fetch each
      entry with its own call and `--out <base>/<id>`, then treat every item as below. Never call `yt-dlp` directly:
      it may not be on `PATH`, and `fetch.sh` falls back to Nix.
+     **Archive snapshots** (`archive.is`, `.ph`, `.today`, `.md`, `.vn`, `.fo`, `.li` links of the form `/<14-digit time>/<original URL>`):
+     `fetch.sh` fetches the snapshot, saves the text under the original URL and adds `archive_url` and `archived_on` to
+     `meta.json`. When the snapshot sits behind the CAPTCHA, ask the user to open it in their browser. Read the page text
+     from that open tab, save it to a scratch file, and run `fetch.sh SNAPSHOT_URL --text-file FILE` (no network). Details,
+     page-length limits and checks: `references/tooling.md`.
 2. **Read `meta.json` and the source text.** Check `kind` (`media` or `article`) and `transcript_source`.
    Auto captions and whisper misspell names and numbers: flag uncertain terms, never correct them silently.
 3. **Write `summary.md`** in the same directory, following `references/summary-format.md`. Split long
