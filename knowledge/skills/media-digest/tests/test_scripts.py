@@ -190,6 +190,22 @@ class FetchTextFile(unittest.TestCase):
             import hashlib
             self.assertEqual(m["transcript_sha256"], hashlib.sha256(self.TEXT.encode()).hexdigest())
 
+    def test_missing_file_and_missing_flag_value_are_invalid_input(self):
+        for args in (["https://example.com/a", "--text-file", "/nonexistent/x.txt"],
+                     ["https://example.com/a", "--text-file"],
+                     ["https://example.com/a", "--text-file", "-", "--title"]):
+            r = self.fetch(*args, stdin="")
+            self.assertEqual(r.returncode, 2, (args, r.stderr))
+            self.assertIn("invalid_input", r.stdout)
+
+    def test_title_skips_lines_without_letters(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d, "p.txt"); t.write_text("###\n\n# Real Title\n" + "Body text, 7 facts. " * 20)
+            r = self.fetch("https://example.com/a", "--text-file", str(t), "--out", f"{d}/o")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(Path(d, "o/meta.json").read_text())["title"], "Real Title")
+
     def test_reads_stdin_and_rejects_empty_text(self):
         with tempfile.TemporaryDirectory() as d:
             r = self.fetch("https://example.com/a", "--text-file", "-", "--out", f"{d}/o", stdin=self.TEXT)
@@ -208,16 +224,18 @@ class FetchArchiveSnapshot(unittest.TestCase):
             'printf \'{"title":"KG Title","author":"F. Khan","hostname":"levelup.example.com","date":"2026-08-26","raw_text":"%s"}\' "$(printf \'x%.0s\' $(seq 1 300))";;'
             ' *) echo "# KG Title"; echo "body text";; esac\n')
 
-    def fetch(self, url, html, *flags):
+    def fetch(self, url, html, *flags, article=True, ytdlp="", traf=None, prefill=False):
         import os
         with tempfile.TemporaryDirectory() as d:
-            for name, body in (("yt-dlp", "#!/bin/sh\nexit 1\n"), ("trafilatura", self.TRAF),
+            for name, body in (("yt-dlp", f"#!/bin/sh\n{ytdlp}exit 1\n"), ("trafilatura", traf or self.TRAF),
                                ("curl", "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && o=$2; shift; done\n"
                                 f"cat >\"$o\" <<'EOF'\n{html}\nEOF\n")):
                 Path(d, name).write_text(body); Path(d, name).chmod(0o755)
             out = Path(d, "out")
+            if prefill:
+                out.mkdir(); (out / "article.txt").write_text("old"); (out / "meta.json").write_text("{}")
             env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "MEDIA_DIGEST_IN_NIX": "1"}
-            r = subprocess.run(["sh", str(S / "fetch.sh"), url, "--article", "--out", str(out), *flags],
+            r = subprocess.run(["sh", str(S / "fetch.sh"), url, *(["--article"] if article else []), "--out", str(out), *flags],
                                capture_output=True, text=True, env=env)
             meta = out / "meta.json"
             import json
@@ -240,6 +258,38 @@ class FetchArchiveSnapshot(unittest.TestCase):
         self.assertEqual(meta["url"], "https://levelup.example.com/p/kg-92010e")
         self.assertEqual((meta["archive_url"], meta["archived_on"]), (self.ARCHIVE, "20261118"))
         self.assertEqual((meta["title"], meta["channel"], meta["upload_date"]), ("KG Title", "F. Khan", "20260826"))
+
+    def test_bare_archive_url_skips_yt_dlp_and_points_to_text_file(self):
+        import json
+        r, meta, saved = self.fetch(self.ARCHIVE, self.CAPTCHA, article=False,
+                                    ytdlp="echo 'ERROR: HTTP Error 403: Forbidden' >&2\n")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "blocked")
+        self.assertIn("--text-file", r.stderr)
+        self.assertNotIn("--cookies", r.stderr)
+
+    def test_empty_extraction_is_no_transcript_and_saves_nothing(self):
+        r, meta, saved = self.fetch(self.ARCHIVE, self.ARTICLE, traf="#!/bin/sh\nexit 0\n")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("no_transcript", r.stdout)
+        self.assertFalse(saved)
+        self.assertIsNone(meta)
+
+    def test_empty_snapshot_is_blocked(self):
+        r, meta, saved = self.fetch(self.ARCHIVE, "")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('"blocked"', r.stdout)
+
+    def test_cached_directory_wins_over_a_captcha(self):
+        r, meta, saved = self.fetch(self.ARCHIVE, self.CAPTCHA, prefill=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"cached"', r.stdout)
+
+    def test_newest_snapshot_has_null_archived_on(self):
+        r, meta, saved = self.fetch("https://archive.ph/newest/https://example.com/post", self.ARTICLE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(meta["archived_on"])
+        self.assertEqual(meta["url"], "https://example.com/post")
 
     def test_plain_article_url_has_no_archive_fields(self):
         r, meta, saved = self.fetch("https://example.com/post", self.ARTICLE)

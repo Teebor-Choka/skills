@@ -37,7 +37,7 @@ extract little or nothing: the script then returns `no_transcript`. Paywalls are
 
 `fetch.sh` unwraps `https://archive.<is|ph|today|md|vn|fo|li>/<14-digit time>/<original URL>` and
 `.../newest/<original URL>`. It fetches the snapshot, extracts the text, and writes `meta.json` with `url` set to
-the original page plus `archive_url` and `archived_on` (`YYYYMMDD`, absent for `newest`). Short-id links
+the original page plus `archive_url` and `archived_on` (`YYYYMMDD`, `null` for `newest`). Short-id links
 (`archive.is/AbCd1`) cannot be unwrapped and are fetched as ordinary pages.
 
 archive.is often answers a script with a CAPTCHA. The script detects it (status `blocked`, exit 1) and stops. The
@@ -55,7 +55,9 @@ CAPTCHA is never solved or bypassed, and no cookie is copied. Browser route:
    heading in the middle is missing before you write the summary. Never delete page elements that you have not saved.
 
 `--text-file` also works for any page whose text the caller already has (a login-gated page the user is allowed
-to read, a pasted article). Nothing is fetched in that mode, and `--cookies` and `--lang` apply as usual.
+to read, a pasted article). Nothing is fetched in that mode, so `--cookies` has no effect and `--lang` only sets `transcript_lang`.
+The title comes from `--title`, else the first line that has a letter. A directory that already holds the article
+counts as cached: pass `--refresh` to replace it.
 Do not write friend-link tokens, cookies or session ids into `meta.json`.
 
 ## Blocked or age-gated media

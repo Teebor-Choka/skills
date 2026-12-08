@@ -40,6 +40,15 @@ src="" out="" lang=en no_auto="" refresh="" cookies="" model=base.en force_artic
 a_title="" a_author="" a_date=""
 while [ $# -gt 0 ]; do
   case $1 in
+  --out | --lang | --cookies | --model | --text-file | --title | --author | --date)
+    [ $# -ge 2 ] || {
+      log "$1 needs a value"
+      emit invalid_input none
+      exit 2
+    }
+    ;;
+  esac
+  case $1 in
   --out)
     out=$2
     shift 2
@@ -143,13 +152,22 @@ save_article() {
 
 # Text the caller already has: no network.
 from_text() {
-  if [ "$text_file" = "-" ]; then cat >"$tmp/t.txt"; else cp "$text_file" "$tmp/t.txt" 2>/dev/null || true; fi
+  if [ "$text_file" = "-" ]; then
+    cat >"$tmp/t.txt"
+  elif [ -f "$text_file" ]; then
+    cp "$text_file" "$tmp/t.txt"
+  else
+    log "no such file: $text_file"
+    emit invalid_input none
+    exit 2
+  fi
   if [ "$(tr -d '[:space:]' <"$tmp/t.txt" | wc -c)" -lt 200 ]; then
     log "text too short to be an article"
     emit no_transcript none
     exit 1
   fi
-  [ -n "$a_title" ] || a_title=$(grep -m1 '[^[:space:]]' "$tmp/t.txt" | sed 's/^#* *//' | cut -c1-120)
+  [ -n "$a_title" ] || a_title=$(grep -m1 '[[:alpha:]]' "$tmp/t.txt" | sed 's/^#* *//' | cut -c1-120)
+  [ -n "$a_title" ] || a_title=article
   meta=$(jq -n --arg t "$a_title" --arg a "$a_author" --arg d "$a_date" --arg h "$(printf '%s' "${arch_orig:-$src}" | sed 's|^[a-z]*://||; s|/.*||')" \
     '{title:$t,author:(if $a == "" then null else $a end),sitename:$h,date:$d,description:""}')
   save_article "$tmp/t.txt" "text file supplied by the caller" "$meta"
@@ -167,10 +185,16 @@ article() {
       return 127
     fi
   }
+  # An explicit --out that already holds a saved article is a cache hit, whatever the network says now.
+  if [ -n "$out" ] && [ -s "$out/article.txt" ] && [ -s "$out/meta.json" ] && [ -z "$refresh" ]; then
+    log "cached: $out (use --refresh to refetch)"
+    emit cached article "$out"
+    exit 0
+  fi
   # Page to extract from: an archive snapshot is fetched once, checked for the CAPTCHA, then read from disk.
   if [ -n "$arch_url" ]; then
-    curl -sSL -A "Mozilla/5.0 (compatible; media-digest)" -o "$tmp/snap.html" "$arch_url" 2>"$tmp/err" || true
-    if [ ! -s "$tmp/snap.html" ] || python3 -I "$HERE/archive.py" blocked "$tmp/snap.html"; then
+    curl -fsSL -A "Mozilla/5.0 (compatible; media-digest)" -o "$tmp/snap.html" "$arch_url" 2>"$tmp/err" || : >"$tmp/snap.html"
+    if [ -z "$(tr -d '[:space:]' <"$tmp/snap.html")" ] || python3 -I "$HERE/archive.py" blocked "$tmp/snap.html"; then
       log "archive snapshot not readable (CAPTCHA or empty). It is not bypassed: open $arch_url in a browser, then rerun with --text-file FILE (see references/tooling.md)"
       emit blocked none
       exit 1
@@ -179,7 +203,8 @@ article() {
   else
     traf -u "$src" --json --with-metadata --no-comments >"$tmp/a.json" 2>"$tmp/err" || true
   fi
-  if [ "$(jq -r '(.raw_text // "") | length' "$tmp/a.json" 2>/dev/null || echo 0)" -lt 200 ]; then
+  len=$(jq -r '(.raw_text // "") | length' "$tmp/a.json" 2>/dev/null || true)
+  if [ "${len:-0}" -lt 200 ]; then
     cat "$tmp/err" >&2
     log "no article text extracted from $src"
     emit no_transcript none
@@ -194,7 +219,7 @@ article() {
 }
 
 [ -z "$text_file" ] || from_text
-[ -z "$force_article" ] || [ -f "$src" ] || article
+if { [ -n "$force_article" ] || [ -n "$arch_url" ]; } && [ ! -f "$src" ]; then article; fi
 
 # Playlist: --no-playlist below would silently fetch one video, so list the entries instead.
 if [ ! -f "$src" ] && printf '%s' "$src" | grep -qE '(/playlist\?|[?&]list=)' && ! printf '%s' "$src" | grep -qE '[?&]v='; then
