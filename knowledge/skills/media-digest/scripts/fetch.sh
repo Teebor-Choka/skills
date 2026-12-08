@@ -2,8 +2,14 @@
 # Fetch metadata and a transcript for a URL or local media file.
 # Usage: fetch.sh SOURCE [--out DIR] [--lang CODE] [--no-auto] [--refresh]
 #                 [--cookies FILE] [--model NAME] [--article]
+#                 [--text-file FILE|- [--title T] [--author A] [--date YYYYMMDD]]
 # SOURCE is a media URL, a local media file, or a web page (article). A URL yt-dlp
 # cannot read is fetched as an article; --article skips the yt-dlp attempt.
+# --text-file saves text the caller already has (for example the page text of an archive.is
+# snapshot read from the user's browser) as an article; nothing is fetched. SOURCE is the URL
+# it came from. An archive.is-family snapshot URL is unwrapped: meta.json gets the original
+# URL as url, plus archive_url and archived_on. The archive CAPTCHA is never solved: a fetch
+# that hits it returns status blocked.
 # Prints one JSON line on stdout: {"status","source","dir"}. Logs go to stderr.
 # A playlist URL is not fetched: it prints {"status","source","dir","entries":[{index,id,title,duration,url}]}
 # and exits 3. Fetch each entry with its own call, e.g. --out DIR/<id>.
@@ -18,7 +24,9 @@ log() { printf 'media-digest: %s\n' "$*" >&2; }
 emit() { jq -cn --arg s "$1" --arg src "$2" --arg d "${3:-}" '{status:$s,source:$src,dir:$d}'; }
 
 # Tool resolution: PATH first, then one nix shell re-exec, else stop.
-if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+need_ytdlp=1
+case " $* " in *" --text-file "*) need_ytdlp="" ;; esac
+if { [ -n "$need_ytdlp" ] && ! command -v yt-dlp >/dev/null 2>&1; } || ! command -v jq >/dev/null 2>&1; then
   if [ -z "${MEDIA_DIGEST_IN_NIX:-}" ] && command -v nix >/dev/null 2>&1; then
     log "yt-dlp or jq not on PATH; re-running inside nix shell"
     MEDIA_DIGEST_IN_NIX=1 exec nix shell nixpkgs#yt-dlp nixpkgs#ffmpeg nixpkgs#jq -c "$0" "$@"
@@ -28,7 +36,8 @@ if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-src="" out="" lang=en no_auto="" refresh="" cookies="" model=base.en force_article=""
+src="" out="" lang=en no_auto="" refresh="" cookies="" model=base.en force_article="" text_file=""
+a_title="" a_author="" a_date=""
 while [ $# -gt 0 ]; do
   case $1 in
   --out)
@@ -53,6 +62,22 @@ while [ $# -gt 0 ]; do
     ;;
   --cookies)
     cookies=$2
+    shift 2
+    ;;
+  --text-file)
+    text_file=$2
+    shift 2
+    ;;
+  --title)
+    a_title=$2
+    shift 2
+    ;;
+  --author)
+    a_author=$2
+    shift 2
+    ;;
+  --date)
+    a_date=$2
     shift 2
     ;;
   --model)
@@ -83,6 +108,53 @@ ck=""
 
 slugify() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//' | cut -c1-60; }
 
+# Archive snapshot (archive.is family): ARCH_* hold the unwrapped URL and snapshot date.
+arch_orig="" arch_url="" arch_when=""
+if info=$(python3 -I "$HERE/archive.py" parse "$src" 2>/dev/null); then
+  arch_orig=$(printf '%s' "$info" | jq -r .original)
+  arch_when=$(printf '%s' "$info" | jq -r '.snapshot // ""')
+  arch_url=$src
+fi
+
+# Write article.txt and meta.json for text in $1; $2 is the extractor name, $3 a JSON object of
+# metadata (title, author, sitename, date YYYYMMDD, description). Emits the status line.
+save_article() {
+  slug=$(slugify "$(printf '%s' "$3" | jq -r '.title // "article"')")-$(printf '%s' "${arch_orig:-$src}" | shasum | cut -c1-8)
+  dir=${out:-${MEDIA_DIGEST_OUT:-./media-digest}/$slug}
+  mkdir -p "$dir"
+  if [ -s "$dir/article.txt" ] && [ -s "$dir/meta.json" ] && [ -z "$refresh" ]; then
+    log "cached: $dir (use --refresh to refetch)"
+    emit cached article "$dir"
+    exit 0
+  fi
+  cp "$1" "$dir/article.txt"
+  printf '%s' "$3" | jq --arg u "${arch_orig:-$src}" --arg lang "$lang" --arg ex "$2" \
+    --arg au "$arch_url" --arg aw "$arch_when" \
+    '{kind:"article",title:(.title // "article"),id:null,channel:.author,sitename:.sitename,
+      upload_date:((.date // "") | gsub("-";"")),duration:null,chapters:[],description:(.description // ""),
+      url:$u,extractor:$ex,transcript_source:"article",transcript_lang:$lang}
+     + (if $au != "" then {archive_url:$au,archived_on:(if $aw != "" then $aw[0:8] else null end)} else {} end)' \
+    >"$dir/meta.json"
+  sha=$(shasum -a 256 "$dir/article.txt" | cut -d' ' -f1)
+  jq --arg h "$sha" '.transcript_sha256=$h' "$dir/meta.json" >"$tmp/m" && mv "$tmp/m" "$dir/meta.json"
+  emit ok article "$dir"
+  exit 0
+}
+
+# Text the caller already has: no network.
+from_text() {
+  if [ "$text_file" = "-" ]; then cat >"$tmp/t.txt"; else cp "$text_file" "$tmp/t.txt" 2>/dev/null || true; fi
+  if [ "$(tr -d '[:space:]' <"$tmp/t.txt" | wc -c)" -lt 200 ]; then
+    log "text too short to be an article"
+    emit no_transcript none
+    exit 1
+  fi
+  [ -n "$a_title" ] || a_title=$(grep -m1 '[^[:space:]]' "$tmp/t.txt" | sed 's/^#* *//' | cut -c1-120)
+  meta=$(jq -n --arg t "$a_title" --arg a "$a_author" --arg d "$a_date" --arg h "$(printf '%s' "${arch_orig:-$src}" | sed 's|^[a-z]*://||; s|/.*||')" \
+    '{title:$t,author:(if $a == "" then null else $a end),sitename:$h,date:$d,description:""}')
+  save_article "$tmp/t.txt" "text file supplied by the caller" "$meta"
+}
+
 # Article path: extract the main text of a web page as markdown with trafilatura.
 article() {
   traf() {
@@ -95,32 +167,33 @@ article() {
       return 127
     fi
   }
-  traf -u "$src" --json --with-metadata --no-comments >"$tmp/a.json" 2>"$tmp/err" || true
+  # Page to extract from: an archive snapshot is fetched once, checked for the CAPTCHA, then read from disk.
+  if [ -n "$arch_url" ]; then
+    curl -sSL -A "Mozilla/5.0 (compatible; media-digest)" -o "$tmp/snap.html" "$arch_url" 2>"$tmp/err" || true
+    if [ ! -s "$tmp/snap.html" ] || python3 -I "$HERE/archive.py" blocked "$tmp/snap.html"; then
+      log "archive snapshot not readable (CAPTCHA or empty). It is not bypassed: open $arch_url in a browser, then rerun with --text-file FILE (see references/tooling.md)"
+      emit blocked none
+      exit 1
+    fi
+    traf --json --with-metadata --no-comments <"$tmp/snap.html" >"$tmp/a.json" 2>"$tmp/err" || true
+  else
+    traf -u "$src" --json --with-metadata --no-comments >"$tmp/a.json" 2>"$tmp/err" || true
+  fi
   if [ "$(jq -r '(.raw_text // "") | length' "$tmp/a.json" 2>/dev/null || echo 0)" -lt 200 ]; then
     cat "$tmp/err" >&2
     log "no article text extracted from $src"
     emit no_transcript none
     exit 1
   fi
-  slug=$(slugify "$(jq -r '.title // "article"' "$tmp/a.json")")-$(printf '%s' "$src" | shasum | cut -c1-8)
-  dir=${out:-${MEDIA_DIGEST_OUT:-./media-digest}/$slug}
-  mkdir -p "$dir"
-  if [ -s "$dir/article.txt" ] && [ -s "$dir/meta.json" ] && [ -z "$refresh" ]; then
-    log "cached: $dir (use --refresh to refetch)"
-    emit cached article "$dir"
-    exit 0
+  if [ -n "$arch_url" ]; then
+    traf --markdown --no-comments <"$tmp/snap.html" >"$tmp/body.txt" 2>/dev/null
+  else
+    traf -u "$src" --markdown --no-comments >"$tmp/body.txt" 2>/dev/null
   fi
-  traf -u "$src" --markdown --no-comments >"$dir/article.txt" 2>/dev/null
-  jq --arg u "$src" --arg lang "$lang" \
-    '{kind:"article",title:(.title // "article"),id:null,channel:.author,sitename:.hostname,
-      upload_date:((.date // "") | gsub("-";"")),duration:null,chapters:[],description:(.description // ""),
-      url:$u,extractor:"trafilatura",transcript_source:"article",transcript_lang:$lang}' "$tmp/a.json" >"$dir/meta.json"
-  sha=$(shasum -a 256 "$dir/article.txt" | cut -d' ' -f1)
-  jq --arg h "$sha" '.transcript_sha256=$h' "$dir/meta.json" >"$tmp/m" && mv "$tmp/m" "$dir/meta.json"
-  emit ok article "$dir"
-  exit 0
+  save_article "$tmp/body.txt" trafilatura "$(jq '{title,author,sitename:.hostname,date,description}' "$tmp/a.json")"
 }
 
+[ -z "$text_file" ] || from_text
 [ -z "$force_article" ] || [ -f "$src" ] || article
 
 # Playlist: --no-playlist below would silently fetch one video, so list the entries instead.

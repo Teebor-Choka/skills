@@ -10,7 +10,7 @@ fact, not fewer facts.
 
 - Source: [<url>](<url>) · <channel or author> · <upload_date> · <duration or site>
 - Files: [text](transcript.txt) · [metadata](meta.json)
-- Text origin: <manual | auto | whisper | article>, language <lang>. <Reliability note.>
+- Text origin: <manual | auto | whisper | article>, language <lang>. <Reliability note. For an archive snapshot: link `archive_url` and give `archived_on`.>
 
 ## Short summary
 Two to three sentences: what this is and its main claims. Readable alone.

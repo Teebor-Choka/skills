@@ -199,6 +199,55 @@ class FetchTextFile(unittest.TestCase):
             self.assertIn("no_transcript", r.stdout)
 
 
+@unittest.skipUnless(shutil.which("jq"), "jq needed")
+class FetchArchiveSnapshot(unittest.TestCase):
+    ARCHIVE = "https://archive.is/20261118152541/https://levelup.example.com/p/kg-92010e"
+    CAPTCHA = "<html><h1>One more step</h1><div class='g-recaptcha'></div></html>"
+    ARTICLE = "<html><article><p>" + "Real article text, 42 percent. " * 20 + "</p></article></html>"
+    TRAF = ('#!/bin/sh\ncase " $* " in *" --json "*) '
+            'printf \'{"title":"KG Title","author":"F. Khan","hostname":"levelup.example.com","date":"2026-08-26","raw_text":"%s"}\' "$(printf \'x%.0s\' $(seq 1 300))";;'
+            ' *) echo "# KG Title"; echo "body text";; esac\n')
+
+    def fetch(self, url, html, *flags):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in (("yt-dlp", "#!/bin/sh\nexit 1\n"), ("trafilatura", self.TRAF),
+                               ("curl", "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && o=$2; shift; done\n"
+                                f"cat >\"$o\" <<'EOF'\n{html}\nEOF\n")):
+                Path(d, name).write_text(body); Path(d, name).chmod(0o755)
+            out = Path(d, "out")
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "MEDIA_DIGEST_IN_NIX": "1"}
+            r = subprocess.run(["sh", str(S / "fetch.sh"), url, "--article", "--out", str(out), *flags],
+                               capture_output=True, text=True, env=env)
+            meta = out / "meta.json"
+            import json
+            return r, (json.loads(meta.read_text()) if meta.exists() else None), (out / "article.txt").exists()
+
+    def test_captcha_is_reported_as_blocked_and_never_bypassed(self):
+        import json
+        r, meta, saved = self.fetch(self.ARCHIVE, self.CAPTCHA)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "blocked")
+        self.assertIn("--text-file", r.stderr)
+        self.assertFalse(saved)
+
+    def test_readable_snapshot_keeps_original_url_and_archive_info(self):
+        import json
+        r, meta, saved = self.fetch(self.ARCHIVE, self.ARTICLE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["status"], "ok")
+        self.assertTrue(saved)
+        self.assertEqual(meta["url"], "https://levelup.example.com/p/kg-92010e")
+        self.assertEqual((meta["archive_url"], meta["archived_on"]), (self.ARCHIVE, "20261118"))
+        self.assertEqual((meta["title"], meta["channel"], meta["upload_date"]), ("KG Title", "F. Khan", "20260826"))
+
+    def test_plain_article_url_has_no_archive_fields(self):
+        r, meta, saved = self.fetch("https://example.com/post", self.ARTICLE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(meta["url"], "https://example.com/post")
+        self.assertNotIn("archive_url", meta)
+
+
 class LinkTimestamps(unittest.TestCase):
     def link(self, text, meta):
         import json

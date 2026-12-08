@@ -33,6 +33,31 @@ extracts the main text as markdown into `article.txt`, with title, author, site 
 (`kind: article`). `--article` skips the yt-dlp attempt. Pages that need JavaScript or a login
 extract little or nothing: the script then returns `no_transcript`. Paywalls are not bypassed.
 
+## Archive snapshots
+
+`fetch.sh` unwraps `https://archive.<is|ph|today|md|vn|fo|li>/<14-digit time>/<original URL>` and
+`.../newest/<original URL>`. It fetches the snapshot, extracts the text, and writes `meta.json` with `url` set to
+the original page plus `archive_url` and `archived_on` (`YYYYMMDD`, absent for `newest`). Short-id links
+(`archive.is/AbCd1`) cannot be unwrapped and are fetched as ordinary pages.
+
+archive.is often answers a script with a CAPTCHA. The script detects it (status `blocked`, exit 1) and stops. The
+CAPTCHA is never solved or bypassed, and no cookie is copied. Browser route:
+
+1. The user opens the snapshot in their own browser and passes the check.
+2. The agent reads the page text of that tab (with the Chrome MCP: `get_page_text`, passing `max_chars`; the default
+   cuts at 50,000 characters, and the tool result is cut again at about 66,000).
+3. Strip the tool's own header lines (title, URL, "Source element"), save the text to a scratch file, and run
+   `fetch.sh SNAPSHOT_URL --text-file FILE --title T --author A --date YYYYMMDD --out DIR`. `--text-file -` reads
+   stdin. The text must hold at least 200 characters, else the status is `no_transcript`.
+4. A page longer than the tool limit comes back cut. Read the rest in parts, for example by blanking the text
+   already saved in the tab (it is restored by a reload) and calling the tool again, then join the parts.
+   Check that `article.txt` ends where the page ends (closing section, author links, references) and that no
+   heading in the middle is missing before you write the summary. Never delete page elements that you have not saved.
+
+`--text-file` also works for any page whose text the caller already has (a login-gated page the user is allowed
+to read, a pasted article). Nothing is fetched in that mode, and `--cookies` and `--lang` apply as usual.
+Do not write friend-link tokens, cookies or session ids into `meta.json`.
+
 ## Blocked or age-gated media
 
 yt-dlp reports 403 or "sign in". Export cookies from the user's browser to a file and pass
