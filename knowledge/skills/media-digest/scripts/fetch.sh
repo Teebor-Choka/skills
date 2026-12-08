@@ -115,6 +115,8 @@ trap 'rm -rf "$tmp"' EXIT
 ck=""
 [ -z "$cookies" ] || ck="--cookies $cookies"
 
+# shasum is missing on some Linux images (CI); fall back to coreutils. $1 is the SHA algorithm (1 or 256).
+hashsum() { if command -v shasum >/dev/null 2>&1; then shasum -a "$1"; else "sha$1sum"; fi; }
 slugify() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//' | cut -c1-60; }
 
 # Archive snapshot (archive.is family): ARCH_* hold the unwrapped URL and snapshot date.
@@ -128,7 +130,7 @@ fi
 # Write article.txt and meta.json for text in $1; $2 is the extractor name, $3 a JSON object of
 # metadata (title, author, sitename, date YYYYMMDD, description). Emits the status line.
 save_article() {
-  slug=$(slugify "$(printf '%s' "$3" | jq -r '.title // "article"')")-$(printf '%s' "${arch_orig:-$src}" | shasum | cut -c1-8)
+  slug=$(slugify "$(printf '%s' "$3" | jq -r '.title // "article"')")-$(printf '%s' "${arch_orig:-$src}" | hashsum 1 | cut -c1-8)
   dir=${out:-${MEDIA_DIGEST_OUT:-./media-digest}/$slug}
   mkdir -p "$dir"
   if [ -s "$dir/article.txt" ] && [ -s "$dir/meta.json" ] && [ -z "$refresh" ]; then
@@ -144,7 +146,7 @@ save_article() {
       url:$u,extractor:$ex,transcript_source:"article",transcript_lang:$lang}
      + (if $au != "" then {archive_url:$au,archived_on:(if $aw != "" then $aw[0:8] else null end)} else {} end)' \
     >"$dir/meta.json"
-  sha=$(shasum -a 256 "$dir/article.txt" | cut -d' ' -f1)
+  sha=$(hashsum 256 <"$dir/article.txt" | cut -d' ' -f1)
   jq --arg h "$sha" '.transcript_sha256=$h' "$dir/meta.json" >"$tmp/m" && mv "$tmp/m" "$dir/meta.json"
   emit ok article "$dir"
   exit 0
