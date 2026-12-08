@@ -3,7 +3,7 @@ name: policy
 description: The shared .agents/policy format and loader. A skill reads its configuration from here instead of hardcoding a process constant; the policy is optional, layered (global + per-repo override), open (any key), and resolves to a reasonable basic default when absent. Reference for skill authors.
 disable-model-invocation: true
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 Skills read process configuration — how to interact, how to ground, what practices apply — from a
@@ -39,6 +39,20 @@ A skill reading key `K` (optionally for a target file) resolves, **most specific
 the skill's own fallback. The baseline < global < local layering is applied first per key; per-file and
 per-skill selection then happen on the merged result. Nothing requires the files to exist; their
 absence is the baseline. A malformed policy errors loudly (it never silently falls back).
+
+## Path-scoped overrides (global only)
+
+The global policy may scope overrides to repos by their path. A `paths:` map keys a glob (a leading
+`~` expands to home; `*` also crosses `/`) to an override map. A repo whose real path matches gets
+the override between global and local, so a local `.agents/policy.md` still wins. The most specific
+glob wins. A project's own `paths:` is ignored: a repo cannot scope itself.
+
+```
+mode: single
+paths:
+  "~/Fun/hoprnet.org/*":
+    mode: team
+```
 
 ## Per-file overrides
 

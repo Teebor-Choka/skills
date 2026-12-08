@@ -16,6 +16,9 @@ named after a skill overrides the global key for that skill only. Resolution for
 reading key K:  local <skill>.K  ->  local K  ->  global <skill>.K  ->  global K  ->
 baseline[K]  ->  the skill's own fallback (the `default` passed to get()).
 
+Path scoping: the global policy may carry `paths:` (glob -> overrides). A repo whose real path
+matches gets the override between global and local; the most specific glob wins.
+
 Usage:
     policy_loader.py <repo> [--global FILE] [--json]          # print the resolved policy
     policy_loader.py <repo> --get KEY [--skill NAME]          # print one resolved value
@@ -232,9 +235,20 @@ def resolve(repo_path, global_path=None, enforce_locks=True):
     g = _load_file(global_path)
     if g is not None:
         _overlay(resolved, g, provenance, "global")
+    # The user's own `paths:` rules (glob -> overrides) apply to a repo whose path matches, between
+    # global and local. Only the global file is read for them: a project cannot scope itself.
+    rules = resolved.pop("paths", None)
+    provenance.pop("paths", None)
+    if isinstance(rules, dict):
+        repo = os.path.realpath(repo_path)
+        hits = [(g_, over) for g_, over in rules.items()
+                if isinstance(over, dict) and fnmatch.fnmatch(repo, os.path.expanduser(g_))]
+        for g_, over in sorted(hits, key=lambda h: _glob_specificity(os.path.expanduser(h[0]))):
+            _overlay(resolved, over, provenance, "global:paths")
     alone = copy.deepcopy(resolved)
     local = _load_file(os.path.join(repo_path, ".agents", "policy.md"))
     if local is not None:
+        local.pop("paths", None)
         _overlay(resolved, local, provenance, "local")
     locked = (g or {}).get("locked")
     if enforce_locks and isinstance(locked, list) and all(isinstance(k, str) for k in locked):
