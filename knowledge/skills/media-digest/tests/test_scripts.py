@@ -127,6 +127,78 @@ class FetchPlaylist(unittest.TestCase):
         self.assertNotIn('"playlist"', r.stdout)
 
 
+class ArchiveUrl(unittest.TestCase):
+    def parse(self, url):
+        import json
+        r = run("archive.py", "parse", url)
+        return r, (json.loads(r.stdout) if r.returncode == 0 else None)
+
+    def test_timestamped_snapshot_gives_original_and_date(self):
+        for host in ("archive.is", "archive.ph", "archive.today", "archive.md"):
+            r, o = self.parse(f"https://{host}/20261114155331/https://example.com/a?x=1")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(o["original"], "https://example.com/a?x=1")
+            self.assertEqual(o["snapshot"], "20261114155331")
+
+    def test_newest_has_original_but_no_snapshot_date(self):
+        r, o = self.parse("https://archive.ph/newest/https://example.com/a")
+        self.assertEqual(o["original"], "https://example.com/a")
+        self.assertIsNone(o["snapshot"])
+
+    def test_non_archive_and_short_id_urls_are_not_unwrapped(self):
+        for url in ("https://example.com/a", "https://archive.is/AbCd1", "https://archive.org/web/x"):
+            r, _ = self.parse(url)
+            self.assertEqual(r.returncode, 1, url)
+
+    def test_detects_the_captcha_interstitial(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "p.html")
+            p.write_text("<html><title>archive.is</title><h1>One more step</h1>"
+                         "<div class='g-recaptcha'></div>Please complete the security check</html>")
+            self.assertEqual(run("archive.py", "blocked", str(p)).returncode, 0)
+            p.write_text("<html><article><p>" + "Real article text. " * 40 + "</p></article></html>")
+            self.assertEqual(run("archive.py", "blocked", str(p)).returncode, 1)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq needed")
+class FetchTextFile(unittest.TestCase):
+    ARCHIVE = "https://archive.is/20260930220519/https://medium.com/pub/a-guide-24c6"
+    TEXT = "Title line\n\n" + "A paragraph with a fact, 42 percent. " * 10 + "\n"
+
+    def fetch(self, *flags, stdin=None):
+        import os
+        env = {**os.environ, "MEDIA_DIGEST_IN_NIX": "1"}
+        return subprocess.run(["sh", str(S / "fetch.sh"), *flags],
+                              capture_output=True, text=True, env=env, input=stdin)
+
+    def test_saves_text_and_archive_metadata_without_network(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d, "page.txt"); t.write_text(self.TEXT)
+            r = self.fetch(self.ARCHIVE, "--text-file", str(t), "--out", f"{d}/o",
+                           "--title", "A Guide", "--author", "E. T.", "--date", "20260612")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+            self.assertEqual((out["status"], out["source"]), ("ok", "article"))
+            m = json.loads(Path(d, "o/meta.json").read_text())
+            self.assertEqual(m["kind"], "article")
+            self.assertEqual(m["url"], "https://medium.com/pub/a-guide-24c6")
+            self.assertEqual(m["archive_url"], self.ARCHIVE)
+            self.assertEqual(m["archived_on"], "20260930")
+            self.assertEqual((m["title"], m["channel"], m["upload_date"]), ("A Guide", "E. T.", "20260612"))
+            self.assertEqual(Path(d, "o/article.txt").read_text(), self.TEXT)
+            import hashlib
+            self.assertEqual(m["transcript_sha256"], hashlib.sha256(self.TEXT.encode()).hexdigest())
+
+    def test_reads_stdin_and_rejects_empty_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.fetch("https://example.com/a", "--text-file", "-", "--out", f"{d}/o", stdin=self.TEXT)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = self.fetch("https://example.com/a", "--text-file", "-", "--out", f"{d}/e", stdin="  \n")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("no_transcript", r.stdout)
+
+
 class LinkTimestamps(unittest.TestCase):
     def link(self, text, meta):
         import json
