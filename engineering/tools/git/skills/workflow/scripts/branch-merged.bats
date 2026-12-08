@@ -37,6 +37,7 @@ teardown() {
 
 # Merge feat into origin/main from a scratch clone, the way a PR merge would.
 merge_on_origin() {
+  rm -rf "$TMP/scratch"
   git clone -q "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --no-ff -m "merge feat" origin/feat
   git -C "$TMP/scratch" push -q origin main
@@ -44,6 +45,7 @@ merge_on_origin() {
 
 # Squash-merge feat on origin and delete the remote branch (GitHub "squash and delete").
 squash_on_origin() {
+  rm -rf "$TMP/scratch"
   git clone -q "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --squash origin/feat
   git -C "$TMP/scratch" commit -q -m "squash feat"
@@ -248,6 +250,7 @@ abandon_on_origin() {
 }
 
 @test "lands a squash merge while the remote branch still exists (tree proof)" {
+  rm -rf "$TMP/scratch"
   git clone -q "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --squash origin/feat
   git -C "$TMP/scratch" commit -q -m "squash feat"
@@ -309,6 +312,7 @@ make_rel() {
 }
 merge_into_rel() {
   make_rel
+  rm -rf "$TMP/scratch"
   git clone -q -b rel "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --no-ff -m "merge feat into rel" origin/feat
   git -C "$TMP/scratch" push -q origin rel
@@ -323,7 +327,7 @@ merge_into_rel() {
   [ ! -d "$TMP/wt-feat" ]
 }
 
-@test "a branch merged only into another branch is refused without --into" {
+@test "a branch merged only into a branch that is not an integration branch is refused without --into" {
   merge_into_rel
   run "$BRANCH_MERGED" -C "$TMP/repo" feat
   [ "$status" -eq 4 ]
@@ -340,6 +344,7 @@ merge_into_rel() {
 
 @test "a squash merge into the target is proven by tree" {
   make_rel
+  rm -rf "$TMP/scratch"
   git clone -q -b rel "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --squash origin/feat
   git -C "$TMP/scratch" commit -q -m "squash feat into rel"
@@ -387,6 +392,7 @@ merge_into_rel() {
   git -C "$TMP/wt-child" add child
   git -C "$TMP/wt-child" commit -q -m child
   git -C "$TMP/wt-child" push -q -u origin child
+  rm -rf "$TMP/scratch"
   git clone -q -b feat "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
   git -C "$TMP/scratch" merge -q --no-ff -m "merge child into feat" origin/child
   git -C "$TMP/scratch" push -q origin feat
@@ -395,6 +401,174 @@ merge_into_rel() {
   [ ! -d "$TMP/wt-child" ]
   [ -d "$TMP/wt-feat" ]
   git -C "$TMP/repo" rev-parse --verify -q refs/heads/feat
+}
+
+# --- git only: no forge, no remote, no network ---------------------------------------------------------
+
+merge_into_release() {
+  git -C "$TMP/repo" push -q origin origin/main:refs/heads/release/1
+  rm -rf "$TMP/scratch"
+  git clone -q -b release/1 "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
+  git -C "$TMP/scratch" merge -q --no-ff -m "merge feat into release/1" origin/feat
+  git -C "$TMP/scratch" push -q origin release/1
+}
+
+@test "the target is inferred from git when the change sits in an integration branch" {
+  merge_into_release
+  run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = release/1 ]
+  [ "$(jq -r .target_source <<<"$output")" = inferred ]
+  [ "$(jq -r .proof_ref <<<"$output")" = origin/release/1 ]
+}
+
+@test "the default branch is preferred when both it and a release branch hold the change" {
+  merge_into_release
+  merge_on_origin
+  run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = main ]
+  [ "$(jq -r .target_source <<<"$output")" = default ]
+}
+
+@test "branch-merged.targets in git config widens the inference" {
+  merge_into_rel
+  git -C "$TMP/repo" config branch-merged.targets 'rel'
+  run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = rel ]
+}
+
+@test "branch.<name>.gh-merge-base is tried before the default branch" {
+  merge_into_rel
+  merge_on_origin
+  git -C "$TMP/repo" config branch.feat.gh-merge-base rel
+  run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = rel ]
+  [ "$(jq -r .target_source <<<"$output")" = config ]
+}
+
+@test "a hint that does not hold the change is not trusted" {
+  merge_on_origin
+  make_rel
+  git -C "$TMP/repo" config branch.feat.gh-merge-base rel
+  run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = main ]
+}
+
+# A stub gh that answers the GitHub backend with a merged PR whose base is release/9.
+forge_stub() {
+  mkdir -p "$TMP/bin"
+  printf '#!%s\n' "$(command -v bash)" >"$TMP/bin/gh"
+  cat >>"$TMP/bin/gh" <<'EOF'
+echo x >>"$GH_CALLS"
+cat <<'JSON'
+{"data":{"viewer":{"login":"me"},"repository":{"pullRequests":{"nodes":[{"state":"MERGED","isDraft":false,"mergeStateStatus":"CLEAN","reviewDecision":null,"baseRefName":"release/9","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[]}}}}]},"reviewThreads":{"nodes":[]},"comments":{"nodes":[]},"reviews":{"nodes":[]}}]}}}}
+JSON
+EOF
+  chmod +x "$TMP/bin/gh"
+  export GH_CALLS="$TMP/gh-calls"
+  : >"$GH_CALLS"
+  git -C "$TMP/repo" config babysit.forge github
+  git -C "$TMP/repo" remote set-url origin git@github.com:o/r.git
+  git -C "$TMP/repo" config "url.$TMP/origin.git.insteadOf" git@github.com:o/r.git
+}
+
+@test "the forge CLI supplies the target when present, and git still proves it" {
+  forge_stub
+  git -C "$TMP/repo" push -q origin origin/main:refs/heads/release/9
+  rm -rf "$TMP/scratch"
+  git clone -q -b release/9 "$TMP/origin.git" "$TMP/scratch" 2>/dev/null
+  git -C "$TMP/scratch" merge -q --no-ff -m "merge feat into release/9" origin/feat
+  git -C "$TMP/scratch" push -q origin release/9
+  merge_on_origin
+  PATH="$TMP/bin:$PATH" run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = release/9 ]
+  [ "$(jq -r .target_source <<<"$output")" = forge ]
+}
+
+@test "a forge base that does not hold the change falls back to git inference" {
+  forge_stub
+  merge_on_origin
+  PATH="$TMP/bin:$PATH" run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .target_branch <<<"$output")" = main ]
+}
+
+@test "--no-forge makes no forge call at all" {
+  forge_stub
+  merge_on_origin
+  PATH="$TMP/bin:$PATH" run "$BRANCH_MERGED" --no-forge -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_CALLS" ]
+}
+
+@test "--into never calls the forge" {
+  forge_stub
+  merge_on_origin
+  PATH="$TMP/bin:$PATH" run "$BRANCH_MERGED" --into main -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_CALLS" ]
+}
+
+@test "a repo with no remote at all proves the merge against the local target" {
+  git -C "$TMP/repo" remote remove origin
+  git -C "$TMP/repo" checkout -q main
+  git -C "$TMP/repo" merge -q --no-ff -m "merge feat" feat
+  run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .remote <<<"$output")" = false ]
+  [ "$(jq -r .proof_ref <<<"$output")" = main ]
+  [ ! -d "$TMP/wt-feat" ]
+  run ! git -C "$TMP/repo" rev-parse --verify -q refs/heads/feat
+}
+
+@test "a repo with no remote refuses an unmerged branch" {
+  git -C "$TMP/repo" remote remove origin
+  run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 4 ]
+  [ -d "$TMP/wt-feat" ]
+}
+
+@test "with origin unreachable the proof uses the last fetch, and the remote branch is left for later" {
+  merge_on_origin
+  git -C "$TMP/repo" fetch -q origin
+  git -C "$TMP/repo" remote set-url origin "$TMP/gone.git"
+  run --separate-stderr "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .fetched <<<"$output")" = false ]
+  [ "$(jq -r .remote_branch_deleted <<<"$output")" = false ]
+  [[ "$stderr" == *"cannot reach origin"* ]]
+  [ ! -d "$TMP/wt-feat" ]
+}
+
+@test "unreachable origin never turns an unmerged branch into a merged one" {
+  git -C "$TMP/repo" remote set-url origin "$TMP/gone.git"
+  run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 4 ]
+}
+
+@test "dependent branches and the old tip are reported for a stack" {
+  git -C "$TMP/repo" worktree add -q -b child "$TMP/wt-child" feat
+  echo c >"$TMP/wt-child/child"
+  git -C "$TMP/wt-child" add child
+  git -C "$TMP/wt-child" commit -q -m child
+  tip=$(git -C "$TMP/repo" rev-parse --short feat)
+  merge_on_origin
+  run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .branch_tip <<<"$output")" = "$tip" ]
+  [ "$(jq -r '.dependents[0].branch' <<<"$output")" = child ]
+  [ "$(jq -r '.dependents[0].worktree' <<<"$output")" = "$TMP/wt-child" ]
+}
+
+@test "a branch nobody builds on reports no dependents" {
+  merge_on_origin
+  run "$BRANCH_MERGED" -C "$TMP/repo" feat
+  [ "$(jq -c .dependents <<<"$output")" = '[]' ]
 }
 
 # --- the old name -----------------------------------------------------------------------------------
