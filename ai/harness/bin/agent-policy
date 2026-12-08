@@ -1,0 +1,57 @@
+#!/bin/sh
+# agent-policy: print the resolved development policy. A command, so any harness or subagent can run it.
+#
+#   agent-policy show [--repo DIR]
+#   agent-policy get <key> [--default V] [--skill S] [--target F] [--repo DIR]
+#
+# Repo defaults to the current directory (its git root, or the main checkout of a worktree). Reads the global
+# policy from $AGENTS_POLICY_GLOBAL, else ~/.config/agents/policy.md, then the repo's .agents/policy.md.
+# Exit 0 ok, 1 key not set (no --default), 2 policy error or bad usage, 3 loader or python3 missing.
+# It never guesses a value: on any non-zero exit stdout is empty. The loader is the one next to this script;
+# no environment variable redirects it.
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
+loader="$here/../skills/policy/policy_loader.py"
+
+[ -f "$loader" ] || { echo "agent-policy: policy_loader.py not found next to this script" >&2; exit 3; }
+command -v python3 >/dev/null 2>&1 || { echo "agent-policy: python3 not found" >&2; exit 3; }
+
+usage() { echo "usage: agent-policy show|get <key> [--default V] [--skill S] [--target F] [--repo DIR]" >&2; exit 2; }
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+case $cmd in show | get) ;; *) usage ;; esac
+repo=$(pwd)
+key=""
+if [ "$cmd" = get ]; then
+  [ $# -ge 1 ] || usage
+  key=$1
+  shift
+fi
+
+# --repo is ours; the other flags rotate to the back of "$@" and pass to the loader.
+n=$#
+while [ "$n" -gt 0 ]; do
+  case $1 in
+    --repo) [ "$n" -ge 2 ] || usage; repo=$2; shift 2; n=$((n - 2)) ;;
+    --default | --skill | --target) [ "$n" -ge 2 ] || usage; set -- "$@" "$1" "$2"; shift 2; n=$((n - 2)) ;;
+    *) usage ;;
+  esac
+done
+
+if [ "$cmd" = show ]; then
+  [ $# -eq 0 ] || usage
+  set -- --json
+else
+  set -- --get "$key" --strict "$@"
+fi
+
+[ -d "$repo" ] || { echo "agent-policy: not a directory: $repo" >&2; exit 2; }
+exec python3 "$loader" "$repo" "$@"

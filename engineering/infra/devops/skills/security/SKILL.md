@@ -76,7 +76,7 @@ Default chain, with no policy needed:
 2. `security-audit` (cloudflare/security-audit-skill): full source-first audit.
 
 A policy may override the chain. Check `.agents/policy.md` for an ordered `handoff` list in
-the `security` section (see the `policy` skill). If one exists, it replaces the default:
+the `security` section (read it with `agent-policy get security.handoff`). If one exists, it replaces the default:
 
 ```yaml
 security:

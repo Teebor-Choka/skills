@@ -3,7 +3,7 @@ name: policy
 description: The shared .agents/policy format and loader. A skill reads its configuration from here instead of hardcoding a process constant; the policy is optional, layered (global + per-repo override), open (any key), and resolves to a reasonable basic default when absent. Reference for skill authors.
 disable-model-invocation: true
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 Skills read process configuration — how to interact, how to ground, what practices apply — from a
@@ -54,6 +54,9 @@ paths:
     mode: team
 ```
 
+A `paths:` rule matches the directory, its git root, or the main checkout of its worktree, so a worktree
+elsewhere keeps the policy of its repo. `paths` is not a valid key in a workflow's own policy.
+
 ## Per-file overrides
 
 Scope a setting to the files it applies to — not a separate policy file per directory. A `files:` map
@@ -86,6 +89,22 @@ default:
 
 These are not exhaustive — a skill may read any other key and supply its own default. Keys for the
 opt-in parallel path (`substrate`, `comms`) are read only when `mode: team`.
+
+## Read it with a command
+
+Run `agent-policy`, not this skill: the skill is reference for authors and cannot be loaded by a model. The
+command works in every harness and in a dispatched subagent.
+
+```
+agent-policy show [--repo DIR]                                   # the resolved policy, JSON
+agent-policy get <key> [--default V] [--skill S] [--target F] [--repo DIR]
+```
+
+The repo is the current directory's git root, or the main checkout of a linked worktree. Exit 0 ok, 1 key not
+set and no `--default`, 2 policy error or bad usage, 3 loader or python3 missing. Stdout is empty on every
+non-zero exit: stop and report, never guess a value. `mode`, `interaction` and `gate` are checked against
+their allowed values. The loader is the one beside the command and no variable redirects it;
+`AGENTS_POLICY_GLOBAL` still names the global policy file. Install it by putting `ai/harness/bin` on `PATH`.
 
 ## How a skill reads config
 

@@ -660,8 +660,8 @@ def test_policy_keys_are_kebab_case_at_every_depth(root, policy, prefix):
     assert has(errs, prefix), shown(errs, prefix)
 
 
-@pytest.mark.parametrize("key", ["locked", "files"])
-def test_policy_reserves_locked_and_files(root, key):
+@pytest.mark.parametrize("key", ["locked", "files", "paths"])
+def test_policy_reserves_locked_files_and_paths(root, key):
     errs = check_manifest(root, with_policy({key: ["mode"]}))
     assert has(errs, f"manifest: workflows.retro.policy.{key}: is reserved"), errs
     # only at the top level: a section may hold a key of that name
