@@ -1,7 +1,7 @@
 # harness
 
 How agent sessions run: the shared work board (`assign`, `pull`), the build `tracker`, the `.agents/policy`
-settings (`policy`), session hygiene (`session-hygiene`), and hooks that every session of a user with the
+settings (`policy`, read with the `agent-policy` command), session hygiene (`session-hygiene`), and hooks that every session of a user with the
 plugin enabled runs. The manifest is `hooks/manifest.json`; `hooks/hooks.json` is generated from it
 (`scripts/render-hooks.sh ai/harness` from the repo root).
 

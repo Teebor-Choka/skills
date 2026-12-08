@@ -217,6 +217,38 @@ def _enforce_locks(resolved, alone, keys, provenance):
                 del section[head]
 
 
+def _find_git(path):
+    """Find the repo of `path` without running git: (checkout root, main checkout root) or (None, None).
+
+    Walks up to the first `.git`. A linked worktree's `.git` is a file naming its gitdir, whose `commondir`
+    leads to the main repository, so every worktree of a repo shares one identity for `paths:` rules."""
+    d = os.path.realpath(path)
+    while True:
+        g = os.path.join(d, ".git")
+        if os.path.isdir(g):
+            return d, d
+        if os.path.isfile(g):
+            try:
+                with open(g, encoding="utf-8") as f:
+                    text = f.read().strip()
+                if not text.startswith("gitdir:"):
+                    return d, d
+                gd = os.path.realpath(os.path.join(d, text[len("gitdir:"):].strip()))
+                cfile = os.path.join(gd, "commondir")
+                if not os.path.isfile(cfile):
+                    return d, d  # a submodule: its gitdir is its own
+                with open(cfile, encoding="utf-8") as f:
+                    common = os.path.realpath(os.path.join(gd, f.read().strip()))
+            except OSError:
+                return d, d
+            main = os.path.dirname(common) if os.path.basename(common) == ".git" else d
+            return d, main
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None, None
+        d = parent
+
+
 def resolve(repo_path, global_path=None, enforce_locks=True):
     """Resolve a policy object for repo_path: baseline < global < local, per key.
 
@@ -237,16 +269,18 @@ def resolve(repo_path, global_path=None, enforce_locks=True):
         _overlay(resolved, g, provenance, "global")
     # The user's own `paths:` rules (glob -> overrides) apply to a repo whose path matches, between
     # global and local. Only the global file is read for them: a project cannot scope itself.
+    top, main = _find_git(repo_path)
     rules = resolved.pop("paths", None)
     provenance.pop("paths", None)
     if isinstance(rules, dict):
-        repo = os.path.realpath(repo_path)
+        # A path rule matches the directory asked about, its checkout root or the main checkout of its worktree.
+        where = {os.path.realpath(repo_path), top or os.path.realpath(repo_path), main or os.path.realpath(repo_path)}
         hits = [(g_, over) for g_, over in rules.items()
-                if isinstance(over, dict) and fnmatch.fnmatch(repo, os.path.expanduser(g_))]
+                if isinstance(over, dict) and any(fnmatch.fnmatch(w, os.path.expanduser(g_)) for w in where)]
         for g_, over in sorted(hits, key=lambda h: _glob_specificity(os.path.expanduser(h[0]))):
             _overlay(resolved, over, provenance, "global:paths")
     alone = copy.deepcopy(resolved)
-    local = _load_file(os.path.join(repo_path, ".agents", "policy.md"))
+    local = _load_file(os.path.join(top or repo_path, ".agents", "policy.md"))
     if local is not None:
         local.pop("paths", None)
         _overlay(resolved, local, provenance, "local")
@@ -294,6 +328,10 @@ def get(resolved, key, skill=None, target=None, default=None):
 
 
 # ---------------------------------------------------------------- cli + selfcheck
+
+# Keys whose value a skill acts on: checked by `--get --strict`, so repo text cannot pose as one.
+ENUMS = {"mode": {"single", "team"}, "interaction": {"batch", "dialog"}, "gate": {"plain", "tests", "rubric"}}
+
 
 def _selfcheck():
     import tempfile
@@ -364,6 +402,9 @@ def main(argv=None):
     ap.add_argument("--get", dest="key", default=None)
     ap.add_argument("--skill", default=None)
     ap.add_argument("--target", default=None, help="the file a skill acts on (for per-file rules)")
+    ap.add_argument("--default", default=None, help="printed when --get finds no such key")
+    ap.add_argument("--strict", action="store_true",
+                    help="--get: an absent key prints nothing and exits 1 (no 'None'); enum keys are checked")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
@@ -377,7 +418,22 @@ def main(argv=None):
         print(f"POLICY ERROR: {e}", file=sys.stderr)
         return 2
     if args.key:
-        print(get(resolved, args.key, skill=args.skill, target=args.target))
+        val = get(resolved, args.key, skill=args.skill, target=args.target, default=_MISSING)
+        if val is _MISSING:
+            if args.default is not None:
+                print(args.default)
+            elif args.strict:
+                print(f"POLICY: no value for {args.key}", file=sys.stderr)
+                return 1
+            else:
+                print(None)
+            return 0
+        allowed = ENUMS.get(args.key)
+        if args.strict and allowed is not None and val not in allowed:
+            print(f"POLICY ERROR: {args.key}: {str(val)[:40]!r} is not one of {', '.join(sorted(allowed))}",
+                  file=sys.stderr)
+            return 2
+        print(val)
     elif args.json:
         print(json.dumps(resolved, indent=2, sort_keys=True))
     else:

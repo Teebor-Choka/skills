@@ -33,8 +33,8 @@ PER = ("item", "run", "unit")
 WORKFLOW_SUFFIXES = (".yaml", ".yml", ".json")
 MAX_LISTS = 16
 # A workflow policy is rendered into a policy file the harness policy loader reads back: only values that loader
-# returns unchanged are allowed. `locked` is written by the renderer; `files` (per-file globs) is not supported.
-POLICY_RESERVED = ("locked", "files")
+# returns unchanged are allowed. `locked` is written by the renderer; `files` (per-file globs) is not supported; `paths` (global path rules) is read only from the user policy, never from a workflow.
+POLICY_RESERVED = ("locked", "files", "paths")
 POLICY_DEPTH = 4
 POLICY_MAX_ITEMS = 64
 POLICY_MAX_CHARS = 1000

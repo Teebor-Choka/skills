@@ -6,10 +6,10 @@ the policy says it lives, then hand off. Dispatch, execution and integration bel
 
 ## Destination (policy-driven)
 
-Read `work.tracker` from `.agents/policy` via the `policy` skill:
+Read `work.tracker` from the policy with `agent-policy`:
 
 ```
-policy_loader.py <repo> --get work.tracker
+agent-policy get work.tracker
 ```
 
 The value selects a **binding** (`github`, `gitlab`, `jira`, `beads`, …) that resolves the abstract

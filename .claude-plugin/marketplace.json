@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Public AI agent skills — practical skills spanning multiple domains, from engineering, idea validation all the way to knowledge management.",
-    "version": "8.4.0"
+    "version": "8.5.0"
   },
   "plugins": [
     {
@@ -15,7 +15,7 @@
       "source": "./ai/harness",
       "strict": true,
       "metadata": {
-        "version": "3.4.0"
+        "version": "3.5.0"
       }
     },
     {
@@ -78,7 +78,7 @@
       "source": "./engineering/design",
       "strict": true,
       "metadata": {
-        "version": "6.0.3"
+        "version": "6.0.4"
       }
     },
     {
@@ -123,7 +123,7 @@
       "source": "./engineering/tools/ows",
       "strict": true,
       "metadata": {
-        "version": "2.1.0"
+        "version": "2.1.1"
       }
     },
     {
