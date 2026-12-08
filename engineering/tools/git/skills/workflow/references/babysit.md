@@ -15,8 +15,11 @@ changed. Use `pr-state` for a single look.
    and a heartbeat. On Claude Code that is `Monitor {command: "scripts/babysit --heartbeat 600
 <branch>", timeout_ms: 1800000, description: "babysit PR N"}` (load it first with `ToolSearch
 select:Monitor`; its schema is deferred). Add `persistent: true` only when the schema offers it:
-   some versions cap the watch at 30 minutes. The watcher picks the forge from origin's host (or `--forge`), loads only that backend, makes one API call
-   a minute and prints only changes, one JSON line each:
+   some versions cap the watch at 30 minutes. The watcher picks the forge from origin's host (or `--forge`), loads only that backend, polls once a
+   minute and prints only changes, one JSON line each. Polling is the base. On GitHub the wait between polls
+   also ends early when `gh event listen` reports an event (merge, review, push, conflict, CI), so a change
+   shows up in seconds; the poll then reads the real state, and a missed event costs at most one interval.
+   `--no-wake` turns the early wake off:
    `snapshot`, `comment`, `thread`, `review`, `checks`, `merge`, `enqueued`, `enqueue_failed`,
    `heartbeat`, then `merged`, `closed` or `error`. Its header documents the fields. `--heartbeat`
    adds a status line after that many quiet seconds; set it when someone wants periodic progress.

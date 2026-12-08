@@ -9,6 +9,8 @@ set -euo pipefail
 verb=$1
 dir=$2
 branch=$3
+# No wake-up signal here: babysit polls on its interval.
+[ "$verb" != wait ] || exit 127
 command -v glab >/dev/null 2>&1 || { echo "glab is required for GitLab" >&2; exit 127; }
 
 if [ "$verb" = ready ]; then
