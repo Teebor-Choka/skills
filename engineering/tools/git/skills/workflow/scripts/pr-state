@@ -59,7 +59,7 @@ jq -r --argjson run "$run" '
     "threads=\($open)", "merge=\($p.mergeStateStatus)", "queue=\($queue)",
     "head=\($c.oid[0:7])", "checks=\($checks)", "run=\($rs)",
     "next: " + (
-      if $p.state != "OPEN" then "run pr-landed (PR is \($p.state | ascii_downcase))"
+      if $p.state != "OPEN" then "run branch-merged (PR is \($p.state | ascii_downcase))"
       elif $p.isDraft then "finish the work, then start babysit (marks it ready)"
       elif $queue != "none" then "queued: wait for the merged event; if mergeQueueEntry goes null while OPEN, enqueue again"
       elif $open > 0 then "address and resolve \($open) open thread(s): a later commit does not resolve them"

@@ -107,7 +107,7 @@
         checks = {
           formatting = treefmtEval.config.build.check self;
 
-          # The git workflow scripts (babysit, pr-landed, pr-state) against stub forge CLIs.
+          # The git workflow scripts (babysit, branch-merged, pr-state) against stub forge CLIs.
           git-workflow =
             pkgs.runCommand "git-workflow-tests"
               {

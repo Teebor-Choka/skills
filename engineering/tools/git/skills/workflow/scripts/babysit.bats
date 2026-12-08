@@ -30,6 +30,10 @@ case "$*" in
     [ -z "${GH_STUB_READY_FAIL:-}" ] || { echo "cannot mark ready" >&2; exit 1; }
     exit 0
     ;;
+  "event listen"*)
+    echo "$*" >>"$GH_STUB_DIR/listen"
+    exit "${GH_STUB_LISTEN_RC:-1}"
+    ;;
   "pr merge"* | "mr merge"*)
     echo "$*" >>"$GH_STUB_DIR/merge"
     [ -z "${GH_STUB_MERGE_FAIL:-}" ] || { echo "cannot enqueue" >&2; exit 1; }
@@ -235,14 +239,143 @@ events() { jq -r .event <<<"$output" | paste -sd' ' -; }
   [ "$output" = '{"event":"merged"}' ]
 }
 
-@test "merged is handed to pr-landed by default and its result forwarded" {
+@test "merged is handed to branch-merged by default and its result forwarded" {
   git -C "$TMP/repo" remote remove origin
   resp 1 'state="MERGED"'
   run "$BABYSIT" -i 1 --quiet --forge github -C "$TMP/repo"
-  # The temp repo has no origin, so pr-landed's own refusal proves the hand-off happened.
+  # The temp repo has no origin, so branch-merged's own refusal proves the hand-off happened.
   [ "$status" -eq 1 ]
   [ "$(sed -n 1p <<<"$output")" = '{"event":"merged"}' ]
   [ "$(sed -n 2p <<<"$output" | jq -r .error)" = "cannot determine the default branch (no origin/HEAD, origin/main or origin/master)" ]
+}
+
+# A local bare origin holding feat, so branch-merged gets as far as checking its target branch.
+local_origin() {
+  git init -q --bare "$TMP/o.git"
+  git -C "$TMP/repo" remote set-url origin "$TMP/o.git"
+  git -C "$TMP/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m init
+  git -C "$TMP/repo" push -q origin feat
+}
+
+@test "merged is handed to branch-merged with the change's base branch as --into" {
+  local_origin
+  resp 1 'state="MERGED"' 'baseRefName="release/1"'
+  run "$BABYSIT" -i 1 --quiet --forge github -C "$TMP/repo"
+  [ "$status" -eq 2 ]
+  [[ "$(sed -n 2p <<<"$output" | jq -r .error)" == *"origin/release/1"* ]]
+}
+
+@test "a GitLab merge request's target branch becomes --into" {
+  local_origin
+  glresp 1 'state="merged"' 'targetBranch="release/1"'
+  run "$BABYSIT" -i 1 --quiet --forge gitlab -C "$TMP/repo"
+  [ "$status" -eq 2 ]
+  [[ "$(sed -n 2p <<<"$output" | jq -r .error)" == *"origin/release/1"* ]]
+}
+
+# --- the wake-up signal: gh event listen ends the wait early, polling stays the base -----------------
+
+@test "a forge event ends the wait early, and the poll still reads the state" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  resp 1
+  resp 2 'state="MERGED"'
+  start=$(date +%s)
+  run "$BABYSIT" -i 20 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"event":"merged"}' ]
+  [ $(( $(date +%s) - start )) -lt 10 ]
+  [ -s "$GH_STUB_DIR/listen" ]
+}
+
+@test "the listen call names the PR, the events and the interval as its timeout" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  resp 1
+  resp 2 'state="MERGED"'
+  run "$BABYSIT" -i 20 --no-land --quiet -C "$TMP/repo" --forge github
+  line=$(sed -n 1p "$GH_STUB_DIR/listen")
+  [[ "$line" == *"--resource https://github.com/o/r/pull/7"* ]]
+  [[ "$line" == *"com.github.pull_request.state.changed.v1"* ]]
+  [[ "$line" == *"com.github.pull_request.check_suite.status.changed.v1"* ]]
+  [[ "$line" == *"com.github.pull_request.review.submitted.v1"* ]]
+  [[ "$line" == *"com.github.pull_request.head.changed.v1"* ]]
+  [[ "$line" == *"--timeout 20s"* ]]
+}
+
+@test "a listen timeout (exit 8) is just the end of the interval: the poll runs" {
+  export GH_STUB_LISTEN_RC=8 BABYSIT_WAKE_GAP=0
+  resp 1
+  resp 2 'state="MERGED"'
+  run "$BABYSIT" -i 20 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"event":"merged"}' ]
+}
+
+@test "a failing listen is tried once, then the plain interval takes over" {
+  export GH_STUB_LISTEN_RC=1
+  resp 1
+  resp 2
+  resp 3 'state="MERGED"'
+  run "$BABYSIT" -i 1 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$GH_STUB_DIR/listen")" -eq 1 ]
+}
+
+@test "a failing listen still waits out the interval before the next poll" {
+  export GH_STUB_LISTEN_RC=1
+  resp 1
+  resp 2 'state="MERGED"'
+  start=$(date +%s)
+  run "$BABYSIT" -i 3 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ $(( $(date +%s) - start )) -ge 3 ]
+}
+
+@test "--no-wake never calls listen" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  resp 1
+  resp 2 'state="MERGED"'
+  run "$BABYSIT" -i 1 --no-wake --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ ! -e "$GH_STUB_DIR/listen" ]
+}
+
+@test "events cannot cause a hot loop: wakes are at least BABYSIT_WAKE_GAP apart" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=2
+  resp 1
+  resp 2 'state="MERGED"'
+  start=$(date +%s)
+  run "$BABYSIT" -i 30 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ $(( $(date +%s) - start )) -ge 2 ]
+  [ $(( $(date +%s) - start )) -lt 10 ]
+}
+
+@test "no listen without a change request URL" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  resp 1 'url=null'
+  resp 2 'state="MERGED"' 'url=null'
+  run "$BABYSIT" -i 1 --no-land --quiet -C "$TMP/repo" --forge github
+  [ "$status" -eq 0 ]
+  [ ! -e "$GH_STUB_DIR/listen" ]
+}
+
+@test "a backend without a wait verb (GitLab) keeps polling on the interval" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  git -C "$TMP/repo" remote set-url origin git@gitlab.com:o/r.git
+  glresp 1
+  glresp 2 'state="merged"'
+  run "$BABYSIT" -i 1 --no-land --quiet -C "$TMP/repo"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"event":"merged"}' ]
+  [ ! -e "$GH_STUB_DIR/listen" ]
+}
+
+@test "listen output never reaches the event stream" {
+  export GH_STUB_LISTEN_RC=0 BABYSIT_WAKE_GAP=0
+  resp 1
+  resp 2 'state="MERGED"'
+  run "$BABYSIT" -i 20 --no-land -C "$TMP/repo" --forge github
+  [[ "$output" != *"cloudevents"* && "$output" != *"listening"* ]]
 }
 
 @test "usage errors exit 2" {

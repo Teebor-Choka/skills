@@ -68,16 +68,34 @@ After a PR merges, retarget and rebase its children, one level at a time, parent
 
 ## After a PR merges
 
-This skill ships the cleanup scripts in `scripts/`. Run `scripts/pr-landed`: it fast-forwards the
-default branch, removes the merged branch's worktree, and deletes the local and remote branch
-(squash-merge aware, refuses a dirty worktree). Read the old tip for any children first (stack step 1).
+This skill ships the cleanup scripts in `scripts/`. Run `scripts/branch-merged` after every merge, a PR
+or a plain merge. Git decides everything; `gh` or `glab` only help to name the target branch, and nothing
+they say is trusted until git proves it.
+
+1. It fetches origin so the remote-tracking branches are current. An unreachable origin is a warning: it
+   goes on with the last fetch, which can only under-prove. With no `origin` remote the local branches
+   stand in for origin's.
+2. It finds the target, the branch the change was merged into. `--into <base>` names it (`babysit` passes the
+   PR's or MR's base). Otherwise the first of these that holds the change wins: the forge CLI's base
+   (skip with `--no-forge`), `git config branch.<name>.gh-merge-base`, the default branch, then an
+   integration branch of origin (`git config branch-merged.targets`, default `release/*`, `hotfix/*`,
+   `maint/*`, `stable/*`, `develop`). `target_source` says which.
+3. It proves `origin/<target>` holds the change: `proof` is `ancestor` for a merge and `tree` for a squash
+   or rebase. A deleted remote branch is no proof, nor is a merge into some other branch. No proof is exit 4;
+   `--force` skips only the proof.
+4. It fast-forwards a local copy of the target (never creating one), removes the branch's worktree and
+   deletes the local and remote branch.
+
+The JSON lists `dependents`, the local branches built on this one with their worktrees, and `branch_tip`,
+the old tip: rebase a child with `git rebase --onto <target> <branch_tip> <child>` (stack step 1).
+`scripts/pr-landed` is the old name and still works.
 
 To wait for a PR to land and then clean up in one step **on GitHub**, run
 `scripts/babysit --quiet [BRANCH]`: it prints nothing until the PR is merged, closed or
-unreachable, and on a merge hands off to `pr-landed`. Use `gh run watch` to follow a specific CI
+unreachable, and on a merge hands off to `branch-merged`. Use `gh run watch` to follow a specific CI
 run. `babysit` needs the forge's CLI (`gh`, `glab`) and a backend in `scripts/forges/`;
-`pr-landed` itself is remote-agnostic (pure git), so on a forge without a backend just run
-`pr-landed` once the branch has merged.
+`branch-merged` itself is remote-agnostic (pure git), so on a forge without a backend just run
+`branch-merged` once the branch has merged.
 
 ## Multi-repo stacks
 

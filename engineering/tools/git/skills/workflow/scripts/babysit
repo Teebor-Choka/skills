@@ -3,21 +3,31 @@
 # only what needs action.
 #
 #   babysit [-i|--interval SECONDS] [--heartbeat SECONDS] [--max-errors N] [-C DIR]
-#           [--forge NAME] [--quiet] [--no-land] [--once] [BRANCH]
+#           [--forge NAME] [--quiet] [--no-land] [--no-wake] [--once] [BRANCH]
 #
 # The engine knows no forge. It resolves a forge name (--forge, else `git config babysit.forge`,
 # else the backend whose name appears in origin's host) and only then runs forges/<name>, so a
-# new forge is one new file there. A backend implements three verbs, each exiting 127 when its CLI
+# new forge is one new file there. A backend implements three verbs (and may add a fourth), each exiting 127 when its CLI
 # is missing:
 #
 #   forges/<name> ready DIR BRANCH   mark the change request ready (out of draft)
 #   forges/<name> merge DIR BRANCH   enqueue the change request for merge (e.g. auto-merge)
+#   forges/<name> wait DIR BRANCH SECONDS URL   optional: return as soon as the change request may have
+#                                    changed (an event from the forge), or after SECONDS. A wake-up
+#                                    signal only; see "Waking early" below. 127 = not supported.
 #   forges/<name> fetch DIR BRANCH   print one JSON object, nothing when no change request exists:
 #
-#   {state: OPEN|MERGED|CLOSED, draft, head: <commit sha>, merge: CLEAN|BEHIND|DIRTY|BLOCKED|..., decision,
+#   {state: OPEN|MERGED|CLOSED, draft, base: <target branch>, url: <change request URL>, head: <commit sha>, merge: CLEAN|BEHIND|DIRTY|BLOCKED|..., decision,
 #    checks: SUCCESS|FAILURE|PENDING|null, failing: [name],
 #    threads: [{id, path, line, last, author, self, body}]   (unresolved only; last = newest note)
 #    comments: [{id, author, self, body}], reviews: [{id, author, self, state, body}]}
+#
+# Waking early: polling is the base and never stops. After each poll babysit waits for --interval seconds, or
+# less when the backend's `wait` verb returns sooner because the forge sent an event (GitHub: gh event
+# listen, for merged, closed, review, push, conflict and CI). The next poll then reads the real state, so an
+# event that is missed, repeated or empty costs at most one interval. Wakes are at least
+# $BABYSIT_WAKE_GAP seconds apart (default 5). A backend with no `wait`, or one that fails, is asked no
+# more and the plain interval applies; --no-wake skips it from the start.
 #
 # Each poll is diffed against a state file under the repo's git dir, so a restarted watch (e.g. a
 # re-armed background monitor) never re-emits old events. stdout is the event stream, one compact
@@ -35,7 +45,8 @@
 #   enqueued   auto-merge requested (see babysit.automerge below)
 #   enqueue_failed  the merge-verb call itself failed             {error}
 #   heartbeat  only with --heartbeat, after that many seconds without any other event
-#   merged     merged; then pr-landed cleans up (its JSON line follows) unless --no-land
+#   merged     merged; then branch-merged proves it against the change's base branch and cleans up
+#              (its JSON line follows) unless --no-land
 #   closed     closed unmerged; exit 5
 #   error      --max-errors consecutive failed polls (forge, auth, nothing found), or a missing
 #              forge CLI at once; exit 1
@@ -55,11 +66,11 @@
 # globally, and never infer a grant from a single approval.
 #
 # --quiet prints only merged/closed/error (and heartbeats if asked): a silent wait for the merge.
-# After `merged` the sibling pr-landed runs and its JSON line and exit code are forwarded;
+# After `merged` the sibling branch-merged runs and its JSON line and exit code are forwarded;
 # --no-land skips that and exits 0.
 #
 # This is a CHEAP shell poll (no model tokens): run it in the background and react to its lines.
-# Exit: pr-landed's on a merge (0 with --no-land), 5 closed unmerged, 1 error, 2 usage.
+# Exit: branch-merged's on a merge (0 with --no-land), 5 closed unmerged, 1 error, 2 usage.
 # --once polls a single time and exits 0.
 set -euo pipefail
 
@@ -73,6 +84,10 @@ max_errors=5
 dir=.
 forge=
 once=
+wake=1
+wake_gap=${BABYSIT_WAKE_GAP:-5}
+cr_base=
+cr_url=
 quiet=
 land=1
 readied=
@@ -86,6 +101,7 @@ while [ $# -gt 0 ]; do
     -C)              [ $# -ge 2 ] || { usage >&2; exit 2; }; dir=$2; shift 2 ;;
     --forge)         [ $# -ge 2 ] || { usage >&2; exit 2; }; forge=$2; shift 2 ;;
     --once)          once=1; shift ;;
+    --no-wake)       wake=0; shift ;;
     --quiet)         quiet=1; shift ;;
     --no-land)       land=; shift ;;
     -h | --help)     usage; exit 0 ;;
@@ -170,6 +186,8 @@ poll() {
   jq -c --argjson prev "$prev" 'if .merge == "UNKNOWN" and $prev != null then .merge = $prev.merge else . end' \
     <<<"$cur" >"$state_file.tmp" && mv "$state_file.tmp" "$state_file"
   cr_state=$(jq -r .state <<<"$cur")
+  cr_base=$(jq -r '.base // empty' <<<"$cur")
+  cr_url=$(jq -r '.url // empty' <<<"$cur")
   # Babysitting means up for review: take a draft out of draft once per run.
   if [ -z "$readied" ] && [ "$cr_state" = OPEN ] && [ "$(jq -r .draft <<<"$cur")" = true ]; then
     readied=1
@@ -194,6 +212,25 @@ poll() {
   summary=$(jq -c '{state, merge, decision, checks, failing, unresolved: (.threads | length)}' <<<"$cur")
 }
 
+# Wait for the next poll: the interval, or less when the backend signals a change (see "Waking early").
+nap() {
+  local t0 rc=0 spent
+  case $interval in '' | *[!0-9]*) sleep "$interval"; return 0 ;; esac
+  if [ "$wake" -eq 1 ] && [ -n "$cr_url" ]; then
+    t0=$(date +%s)
+    "$backend" wait "$dir" "$branch" "$interval" "$cr_url" >/dev/null 2>&1 || rc=$?
+    spent=$(( $(date +%s) - t0 ))
+    if [ "$rc" -eq 0 ]; then
+      [ "$spent" -ge "$wake_gap" ] || sleep $(( wake_gap - spent ))
+      return 0
+    fi
+    wake=0 # unsupported or failing: from now on the plain interval
+    [ "$spent" -ge "$interval" ] || sleep $(( interval - spent ))
+    return 0
+  fi
+  sleep "$interval"
+}
+
 fail() { jq -cn --arg e "$last_error" '{event: "error", error: $e}'; exit 1; }
 
 errors=0
@@ -208,7 +245,8 @@ while :; do
       MERGED)
         rm -f "$state_file"
         echo '{"event":"merged"}'
-        [ -z "$land" ] || exec "$here/pr-landed" -o json -C "$dir" "$branch"
+        # The change was merged into the change request's base, which is not always the default branch.
+        [ -z "$land" ] || exec "$here/branch-merged" -o json -C "$dir" ${cr_base:+--into "$cr_base"} "$branch"
         exit 0
         ;;
       CLOSED) rm -f "$state_file"; echo '{"event":"closed"}'; exit 5 ;;
@@ -222,5 +260,5 @@ while :; do
     errors=$((errors + 1))
     if [ "$rc" -eq 2 ] || [ -n "$once" ] || [ "$errors" -ge "$max_errors" ]; then fail; fi
   fi
-  sleep "$interval"
+  nap
 done

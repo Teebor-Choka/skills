@@ -290,7 +290,7 @@ def poll_advice():
         "ToolSearch select:Monitor); it prints only the changes you must act on (comments, threads, "
         "reviews, checks, behind/dirty, merged). Without `persistent` the watcher expires after 30 "
         "minutes and you pay a full-context turn to re-arm it. For a silent wait-for-merge, "
-        f"`{babysit} --quiet` hands off to `pr-landed`."
+        f"`{babysit} --quiet` hands off to `branch-merged`."
     )
 
 

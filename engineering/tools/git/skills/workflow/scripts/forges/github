@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# forges/github <fetch|ready|merge> DIR BRANCH: print the babysit change-request model for
-# BRANCH's GitHub PR, mark it ready, or enqueue it for merge.
+# forges/github <fetch|ready|merge|wait> DIR BRANCH: print the babysit change-request model for
+# BRANCH's GitHub PR, mark it ready, enqueue it for merge, or wait for a change signal.
 # Contract (shared by every forges/* backend; see babysit's header): fetch prints one JSON object,
 # nothing when no PR exists; exit 127 when the CLI is missing, other nonzero on failure.
 set -euo pipefail
@@ -9,6 +9,21 @@ verb=$1
 dir=$2
 branch=$3
 command -v gh >/dev/null 2>&1 || { echo "gh is required for GitHub" >&2; exit 127; }
+
+if [ "$verb" = wait ]; then
+  # forges/github wait DIR BRANCH SECONDS URL: return when the PR may have changed, or after SECONDS.
+  # A wake-up signal only: it says nothing about what changed, and babysit still polls. gh reports a
+  # timeout as exit 8; anything else (an old gh, GitHub Enterprise, a dropped subscription) is a
+  # failure, and babysit then stops asking.
+  seconds=${4:-}
+  url=${5:-}
+  [ -n "$seconds" ] && [ -n "$url" ] || exit 127
+  rc=0
+  gh event listen --resource "$url" --timeout "${seconds}s" \
+    --event com.github.pull_request.state.changed.v1,com.github.pull_request.review.submitted.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1,com.github.pull_request.check_suite.status.changed.v1 \
+    >/dev/null 2>&1 || rc=$?
+  case $rc in 0 | 8) exit 0 ;; *) exit 1 ;; esac
+fi
 
 if [ "$verb" = ready ]; then
   cd "$dir" && exec gh pr ready "$branch"
@@ -26,7 +41,7 @@ query='query($owner: String!, $name: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(headRefName: $branch, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
-        state isDraft mergeStateStatus reviewDecision
+        state isDraft mergeStateStatus reviewDecision baseRefName url
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) { nodes {
           __typename
           ... on CheckRun { name conclusion status }
@@ -49,7 +64,7 @@ jq -c '
   | .data.repository.pullRequests.nodes[0] // empty
   | (.commits.nodes[0].commit.statusCheckRollup // {state: null, contexts: {nodes: []}}) as $roll
   | {
-      state, draft: .isDraft, merge: .mergeStateStatus, decision: .reviewDecision,
+      state, draft: .isDraft, merge: .mergeStateStatus, decision: .reviewDecision, base: .baseRefName, url,
       head: .commits.nodes[0].commit.oid,
       checks: $roll.state,
       failing: [$roll.contexts.nodes[]
