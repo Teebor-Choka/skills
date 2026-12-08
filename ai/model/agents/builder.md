@@ -1,6 +1,6 @@
 ---
 name: builder
-description: Implement a specified change: write code, tests or docs, follow an agreed plan, do routine debugging. Use when the design is settled and the work is to build it.
+description: "Implement a specified change: write code, tests or docs, follow an agreed plan, do routine debugging. Use when the design is settled and the work is to build it."
 tier: execution
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
