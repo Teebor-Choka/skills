@@ -84,6 +84,25 @@ barely move detection.
   "-aware/-local" coinages. Keep only an established shared term, a code identifier, or
   spell it out. Density matters: several per paragraph fail even if each passes alone.
 
+## Reader-fit tells
+
+Added from Wikipedia "Signs of AI writing" and the humanizer skill (blader/humanizer, MIT).
+Treat each as a tell only when the text shows it, and rewrite from the reader's need.
+
+- **Arguing with no one** — "To be clear", "A tempting approach would be", a false
+  alternative the reader never proposed, then a rebuttal. Fix: state the claim and drop the
+  imagined opponent.
+- **Wrong-reader reply** — a thread or PR reply that rebuilds background the reader already
+  has before it gives the answer. Fix: lead with the decision or result, then only the
+  context the reader lacks.
+- **Document narration** — text that describes how it was written ("flagged rather than
+  guessed", "added to replace the old row", a legend for the report's own sections). Fix:
+  report the finding, not the method. Keep a method note only when the reader must act on it.
+- **Heading echo** — the first sentence under a heading restates it. Fix: start with the
+  first new fact.
+- **Borrowed authority** — a list of prestige outlets or unnamed experts in place of one
+  checkable source. Fix: name one source with its date, or cut.
+
 ## Structural and narrative layer (do this first, it matters most)
 
 Surface cleanups barely move structural detectors. These are the shape-level tells.
