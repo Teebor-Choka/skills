@@ -13,6 +13,8 @@ A load is accepted only in a shape the harness writes, found by parsing each tra
   - an assistant `tool_use` named Skill whose input `skill` is the skill or an alias (optional `plugin:` prefix)
   - a user message whose own text (a string, or a text block, never a tool_result) starts with
     `<command-message>skill</command-message>` (the slash-command tag)
+  - an Antigravity transcript row from the model whose `tool_calls` hold a `read_file` of the skill's SKILL.md:
+    `.../<plugin>/skills/<name>/SKILL.md` for `plugin:name`, or `.../skills/<alias>/SKILL.md` for an alias
 Text inside a tool result, assistant text or a command string never counts. The "Base directory for this
 skill" banner never counts either: a user can type it, so it could forge the gate.
 
@@ -37,7 +39,24 @@ def _matchers(skill, aliases):
     names = _names(skill, aliases)
     call = re.compile(rf"(?:[\w.-]+:)?(?:{names})")
     tag = re.compile(rf"\s*<command-message>(?:[\w.-]+:)?(?:{names})</command-message>")
-    return call, tag
+    plugin, _, bare = skill.rpartition(":")
+    dirs = [f"{re.escape(plugin)}/skills/{re.escape(bare)}"] if plugin else [f"skills/{re.escape(bare)}"]
+    dirs += [f"skills/{re.escape(a)}" for a in aliases]
+    skill_file = re.compile(rf"(?:^|/)(?:{'|'.join(dirs)})/SKILL\.md$")
+    return call, tag, skill_file
+
+
+def _is_agy_load(entry, skill_file):
+    """Antigravity has no Skill tool: the agent reads SKILL.md. The harness writes the model's tool calls into
+    the row; the path arrives JSON-quoted. Only a model row's read_file counts, never a command or user text."""
+    if entry.get("source") != "MODEL" or not isinstance(entry.get("tool_calls"), list):
+        return False
+    for tc in entry["tool_calls"]:
+        args = tc.get("args") if isinstance(tc, dict) and tc.get("name") == "read_file" else None
+        path = args.get("Path") if isinstance(args, dict) else None
+        if isinstance(path, str) and skill_file.search(path.strip().strip('"')):
+            return True
+    return False
 
 
 def _user_texts(message):
@@ -50,7 +69,9 @@ def _user_texts(message):
                 yield block["text"]
 
 
-def _is_load(entry, call, tag):
+def _is_load(entry, call, tag, skill_file):
+    if _is_agy_load(entry, skill_file):
+        return True
     message = entry.get("message")
     if not isinstance(message, dict):
         return False
@@ -70,7 +91,7 @@ def _is_load(entry, call, tag):
 
 def scan(path, skill, aliases=()):
     """True/False for a readable transcript, None when it cannot be read. Streams it line by line."""
-    call, tag = _matchers(skill, aliases)
+    call, tag, skill_file = _matchers(skill, aliases)
     try:
         with open(path, "rb") as f:
             for line in f:
@@ -80,7 +101,7 @@ def scan(path, skill, aliases=()):
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and _is_load(entry, call, tag):
+                if isinstance(entry, dict) and _is_load(entry, call, tag, skill_file):
                     return True
     except OSError:
         return None

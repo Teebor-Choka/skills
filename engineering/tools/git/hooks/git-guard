@@ -659,7 +659,7 @@ def workflow_loaded(data, state_dir=None):
     return True if found is None else found
 
 
-WORKFLOW_REASON = ("load the git:workflow skill first (Skill tool, skill: git:workflow), then retry this command. "
+WORKFLOW_REASON = ("load the git:workflow skill first (Skill tool, skill: git:workflow; Antigravity: read_file its SKILL.md), then retry this command. "
                    "It holds the branch naming <nick>/<type>/<component>/<description>, worktree, commit and PR rules")
 
 
