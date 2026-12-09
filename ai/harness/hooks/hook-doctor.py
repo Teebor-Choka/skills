@@ -8,7 +8,7 @@ Usage: hook-doctor.py [--check] [--settings FILE ...] [plugin-root ...]
   plugin roots   arguments, else AGENT_PLUGIN_ROOTS (path-separator list), else the plugin that holds this
                  script. For each: hooks/manifest.json parses and follows the manifest rules (id, event,
                  script, enforce, tools, matcher), every script it names exists and is executable, and every
-                 command in hooks/hooks.json points at an existing, executable file.
+                 command in hooks/hooks.json (Antigravity: hooks.json at the plugin root) points at an existing, executable file.
   settings files --settings flags, else AGENT_SETTINGS_FILES (path-separator list). Nothing is read from
                  ~/.claude unless you name it. Every hook command in them must resolve.
 A command's first word is checked: $VARS and ~ are expanded, a path must exist, a bare name must be on PATH.
@@ -140,12 +140,33 @@ def command_problems(doc, label, plugin_root=None):
                     yield f"{label} [{event}]: {target} is not on PATH"
 
 
+def antigravity_doc(doc):
+    """Claude-shaped {"hooks": {event: [group]}} from an Antigravity root hooks.json, or None when doc is not
+    that layout: named groups {name: {event: [handler or {matcher, hooks}]}}, flat handlers wrapped as groups."""
+    if not isinstance(doc, dict) or "hooks" in doc or not doc:
+        return None
+    events = {}
+    for group in doc.values():
+        if not isinstance(group, dict):
+            return None
+        for event, items in group.items():
+            if not isinstance(items, list):
+                return None
+            events.setdefault(event, []).extend(
+                i if isinstance(i, dict) and "hooks" in i else {"hooks": [i]} for i in items)
+    return {"hooks": events}
+
+
 def hooks_json_problems(root):
-    doc, err = load(os.path.join(root, "hooks", "hooks.json"))
+    path = os.path.join(root, "hooks", "hooks.json")
+    label = "hooks/hooks.json"
+    if not os.path.exists(path) and os.path.exists(os.path.join(root, "hooks.json")):
+        path, label = os.path.join(root, "hooks.json"), "hooks.json"  # Antigravity keeps it at the plugin root
+    doc, err = load(path)
     if err:
-        yield f"hooks/hooks.json {err}"
+        yield f"{label} {err}"
         return
-    yield from command_problems(doc, "hooks/hooks.json", root)
+    yield from command_problems((label == "hooks.json" and antigravity_doc(doc)) or doc, label, root)
 
 
 def paths(var):

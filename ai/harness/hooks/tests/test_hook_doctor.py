@@ -113,6 +113,29 @@ class HookDoctor(unittest.TestCase):
         self.assertIn("hooks.json", r.stdout)
         self.assertIn("gone.sh", r.stdout)
 
+    def agy_plugin(self, command):
+        """Antigravity layout: hooks.json at the plugin root, named group, flat and grouped handlers."""
+        root = self.plugin(scripts=("hooks/a.sh", "hooks/b.py"))
+        os.remove(os.path.join(root, "hooks", "hooks.json"))
+        doc = {"harness": {
+            "PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": command}]}],
+            "SessionStart": [{"type": "command", "command": command, "timeout": 10}]}}
+        with open(os.path.join(root, "hooks.json"), "w") as f:
+            json.dump(doc, f)
+        return root
+
+    def test_antigravity_root_hooks_json_is_found_and_clean(self):
+        root = self.agy_plugin(f"{sys.executable} --version")
+        r = self.run_hook(root)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_antigravity_root_hooks_json_target_must_exist(self):
+        root = self.agy_plugin("/nonexistent/node --event tool.before")
+        r = self.run_hook(root)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("/nonexistent/node does not exist", r.stdout)
+        self.assertNotIn("hooks/hooks.json does not exist", r.stdout)
+
     def test_manifest_that_is_not_json_is_reported(self):
         r = self.run_hook(self.plugin(raw_manifest="{"))
         self.assertEqual(r.returncode, 1)
