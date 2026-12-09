@@ -39,4 +39,6 @@ A skill never names a skill from another repo. Cross-repo binding goes through `
 - Prose follows the [unslop](./communication/writing/skills/unslop/SKILL.md) skill.
 - `direnv allow` once per worktree installs the pre-commit hooks (treefmt, skills validator,
   shellcheck, actionlint, zizmor). Run `pre-commit run --all-files` to check everything.
-- Land changes through a pull request, never a direct push to `main`.
+- Under policy `mode: team`, land changes through a pull request, never a direct push to `main`. Under
+  `mode: single` (`agent-policy get mode`), open no PR: after the checks pass, `git merge --ff-only`
+  into `main` and push with the owner's approval.

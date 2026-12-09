@@ -17,13 +17,16 @@ reviewable. The detail lives in the references; read the one for what you're doi
 
 These hold on every change, even when git is incidental to a larger task:
 
-- **Never `git push origin main`** (or the target repo's default branch) directly. Work on a
-  worktree/PR branch and open a PR. Scale the ceremony to the change, but never commit to main.
+- **Read the policy mode first** (`agent-policy get mode`). Under `team`, never `git push origin main`
+  (or the target repo's default branch) directly: work on a worktree/PR branch and open a PR. Under
+  `single`, request and open no PR: work on a worktree branch, run the repo's checks, `git merge
+--ff-only` into the default branch, push it with the user's approval (`git-guard` asks), then run
+  `branch-merged`. Scale the ceremony to the change, and never commit on the default branch.
 - **Never `git add -A` / `git add .`** — stage explicit paths by name, or `git add -u`. Blanket
   adds have swept generated artifacts into commits (a backup tarball, a `nix build` result
   symlink) and picked up worktree subdirectories as git submodules.
 - **Never `gh pr merge` or create/push a tag without explicit, in-the-moment approval.** Branch,
-  commit, push, and open draft PRs freely; stop before merge or tag. An earlier "merge and tag"
+  commit, push, and (under `team`) open draft PRs freely; stop before merge or tag. An earlier "merge and tag"
   OK does not carry forward to later PRs or releases — ask per action. This binds subagents too:
   a subagent never runs `gh pr merge` or creates/pushes a tag, whatever its task says (a runaway
   one once merged four PRs unapproved). When installed, a `PreToolUse` `git-guard` hook blocks
@@ -75,6 +78,9 @@ A repo owned by a personal account has no issue types (`issueTypes` is `null`); 
 file there instead of silently skipping the type.
 
 ## Pull requests
+
+Under `mode: single` skip this section and the next: no PR exists, so nothing is opened, updated or
+babysat.
 
 Draft-PR conventions, the after-every-push update rule, the review-thread reply/resolve
 procedure, stacked-PR retargeting, and multi-repo stacks are in `references/pull-requests.md`. Read
