@@ -46,7 +46,9 @@ class ScheduleWakeupGuard(unittest.TestCase):
             with self.subTest(reason=reason):
                 r = self.call(reason=reason, prompt=reason)
                 self.assertEqual(decision(r), "deny")
-                self.assertIn("Monitor", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+                reason = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("Monitor", reason)
+                self.assertIn("Antigravity", reason)  # the wait advice names a route for every harness
 
     def test_plain_words_do_not_deny(self):
         for text in ("watch", "check back on the build", "wait", "babysit"):

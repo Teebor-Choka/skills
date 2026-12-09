@@ -27,7 +27,9 @@ class AskQuestionGuard(unittest.TestCase):
             with self.subTest(ti=ti):
                 r = self.call(ti)
                 self.assertEqual(decision(r), "deny")
-                self.assertIn("Monitor", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+                reason = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("Monitor", reason)
+                self.assertIn("Antigravity", reason)  # the wait advice names a route for every harness
 
     def test_real_question_passes(self):
         self.assertIsNone(decision(self.call({"questions": [{"question": "a?"}]})))

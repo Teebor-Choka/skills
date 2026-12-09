@@ -222,6 +222,7 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(os.path.join(scripts, "babysit"), reason)
             self.assertIn(os.path.join(scripts, "pr-state"), reason)
             self.assertIn("persistent", reason)  # the Monitor call shape that avoids re-arming every 30 minutes
+            self.assertIn("Antigravity: a background run_command", reason)  # a harness with no Monitor still has a route
 
     def test_poll_denial_without_the_skill_names_it_by_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

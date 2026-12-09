@@ -12,9 +12,10 @@ import re
 import sys
 
 WAIT_ON = re.compile(r"gh\s+(pr|issue|run)\b|\bsleep\s+\d|subagent|sub-agent", re.I)
-REASON = ("A timer wake re-reads your whole context to learn nothing changed. Run a watcher that prints "
-          "only changes under Monitor (load it with ToolSearch select:Monitor), or end the turn: hand-backs "
-          "and task notifications wake you. If the board shows no change since the last tick, reply `idle` "
+REASON = ("A timer wake re-reads your whole context to learn nothing changed. Run a watcher in the background "
+          "that prints only changes (Claude Code: Monitor, loaded first with ToolSearch select:Monitor; "
+          "Antigravity: a background run_command that exits on the first change, whose finish message wakes you), "
+          "or end the turn: hand-backs and task notifications wake you. If the board shows no change since the last tick, reply `idle` "
           "and stop scheduling wakes.")
 
 

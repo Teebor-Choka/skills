@@ -29,7 +29,7 @@ class PostCompact(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "SessionStart")
-        self.assertIn("Re-Read a file before you Edit", out["additionalContext"])
+        self.assertIn("Re-read a file before you edit", out["additionalContext"])
 
     def test_e7_output_is_identical_with_and_without_jq(self):
         self.assertEqual(json.loads(subprocess.run([HOOK], input="{}", capture_output=True, text=True).stdout)
@@ -39,7 +39,7 @@ class PostCompact(unittest.TestCase):
         self.assertEqual(run()["hookEventName"], "SessionStart")
 
     def test_keeps_the_file_state_reminder(self):
-        self.assertIn("Re-Read a file before you Edit", run()["additionalContext"])
+        self.assertIn("Re-read a file before you edit", run()["additionalContext"])
 
     def test_reminds_about_deferred_tools(self):
         ctx = run()["additionalContext"]

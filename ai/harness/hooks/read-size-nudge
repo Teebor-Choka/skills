@@ -27,6 +27,7 @@ DENY_THRESHOLD = 40 * 1024
 SOURCE_EXTS = {".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".java", ".kt", ".scala",
                ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".sol", ".lua", ".zig",
                ".sh", ".nix"}
+CLAUDE_ENTRY = re.compile(rb'"type":\s*"(?:user|assistant|tool_use)"')  # a Claude transcript line; Antigravity rows have none
 GRAPH_PREFIX = b"mcp__codebase-memory-mcp__"  # cheap pre-filter before parsing a line
 # files that are not text to read in slices: a whole-file Read is how a PDF, image or notebook is read
 BINARY_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff", ".svg", ".ipynb",
@@ -77,12 +78,16 @@ def _tool_names(obj):
 
 def graph_used(transcript_path):
     """True when an assistant tool_use line of the whole transcript names a graph tool (streamed, so a long
-    session is scanned fully and quoted text in tool results never matches). None when it cannot be read."""
+    session is scanned fully and quoted text in tool results never matches). None when it cannot be read, or
+    when it holds no Claude-shaped entry at all (another harness's transcript: the scan cannot know)."""
     if not isinstance(transcript_path, str):
         return None
+    claude_shaped = False
     try:
         with open(transcript_path, "rb") as f:
             for raw in f:
+                if not claude_shaped and CLAUDE_ENTRY.search(raw):
+                    claude_shaped = True
                 if GRAPH_PREFIX not in raw:
                     continue
                 try:
@@ -93,7 +98,7 @@ def graph_used(transcript_path):
                     return True
     except OSError:
         return None
-    return False
+    return False if claude_shaped else None
 
 
 def in_git_work_tree(path):
@@ -121,9 +126,10 @@ def deny_reason(tool_input, transcript_path, size_of=os.path.getsize, which=shut
     if graph_used(transcript_path) is not False:
         return ""
     return (f"{os.path.basename(path)} is {size // 1024} KB and this repo is indexed. No code-graph tool has run "
-            "this session. Run ToolSearch select:mcp__codebase-memory-mcp__search_graph,"
-            "mcp__codebase-memory-mcp__get_code_snippet, then locate the symbol with search_graph and read it "
-            "with get_code_snippet. To read the file itself, pass offset and limit.")
+            "this session. Load the code-graph tools (Claude Code: ToolSearch select:mcp__codebase-memory-mcp__search_graph,"
+            "mcp__codebase-memory-mcp__get_code_snippet; a harness that does not defer tools: call them "
+            "directly), then locate the symbol with search_graph and read it with get_code_snippet. To read "
+            "the file itself, pass offset and limit (Antigravity: StartLine and EndLine).")
 
 
 def nudge(tool_input, session, tmpdir, size_of=os.path.getsize, which=shutil.which):

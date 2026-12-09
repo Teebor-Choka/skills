@@ -12,8 +12,10 @@ CONCISE = ("Report concisely: lead with the answer or findings, drop preamble, r
            "closers, no sycophancy. Keep every exact string, error, path, and caveat intact. Return only what "
            "the task asked for.")
 RULES = (" Never wait with a foreground `sleep` (5 s or less is fine) and never poll `gh pr view` or "
-         "`gh pr checks`: use run_in_background, or Monitor with an until-loop (Monitor is deferred: load it "
-         "first with ToolSearch select:Monitor). In a worktree use one plain command per Bash call: no `cd X;`, "
+         "`gh pr checks`: run the wait as a background command (Claude Code: run_in_background; Antigravity: "
+         "run_command with a short WaitMsBeforeAsync), or watch with an until-loop (Claude Code: Monitor, a "
+         "deferred tool, so load it first with ToolSearch select:Monitor). In a worktree use one plain shell "
+         "command per call: no `cd X;`, "
          "`$(...)`, `bash -c`, eval, or variable-built command names; use `git -C <path>`, and put multi-step "
          "logic in a script file you write first and then run.")
 

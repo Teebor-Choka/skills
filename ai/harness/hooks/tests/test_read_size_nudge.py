@@ -75,6 +75,14 @@ class GraphFirstDeny(unittest.TestCase):
         return json.dumps({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t9", "name": name, "input": {}}]}})
 
+    def test_antigravity_transcript_is_unknown_so_the_read_passes(self):
+        """The scan only understands Claude transcripts: another harness's transcript fails open, as documented."""
+        self.write_transcript(
+            json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "go"}),
+            json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "read_file", "args": {"Path": "/x/a.rs"}}]}))
+        self.assertEqual(self.deny(), "")
+
     def test_graph_call_at_the_start_of_a_huge_transcript_is_still_seen(self):
         with open(self.transcript, "w") as f:
             f.write(self.assistant_call("mcp__codebase-memory-mcp__search_graph") + "\n")
@@ -214,7 +222,7 @@ class GraphClaims(unittest.TestCase):
 
     def test_deny_claims_indexed_only_when_the_binary_exists(self):
         with open(os.path.join(self.tmp, "t.jsonl"), "w") as f:
-            f.write("{}\n")
+            f.write(OTHER_CALL + "\n")  # a Claude transcript with no graph call
         t = os.path.join(self.tmp, "t.jsonl")
         big = os.path.join(self.tmp, "x.rs")
         with open(big, "w") as f:

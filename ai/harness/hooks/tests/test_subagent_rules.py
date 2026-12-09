@@ -27,11 +27,12 @@ class SubagentRules(unittest.TestCase):
         self.assertIn("5 s or less is fine", ctx)  # the hook allows a short settle pause
         self.assertIn("run_in_background", ctx)
         self.assertIn("ToolSearch select:Monitor", ctx)  # Monitor is deferred: load it first
+        self.assertIn("Antigravity: run_command with a short WaitMsBeforeAsync", ctx)  # every harness gets a route
         self.assertIn("gh pr checks", ctx)  # no polling of PR state
 
     def test_teaches_the_worktree_command_rules(self):
         ctx = run()["additionalContext"]
-        self.assertIn("one plain command per Bash call", ctx)
+        self.assertIn("one plain shell command per call", ctx)
         self.assertIn("git -C", ctx)
         self.assertIn("script file", ctx)
 
