@@ -166,5 +166,56 @@ class SkillLoaded(unittest.TestCase):
         self.assertTrue(all("/" not in n for n in os.listdir(self.state)))
 
 
+def agy_call(name, **args):
+    """An Antigravity transcript row: a MODEL step carrying tool_calls."""
+    return {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{"name": name, "args": args}]}
+
+
+PLUGIN_SKILL = "/Users/u/.gemini/config/plugins/git/skills/workflow/SKILL.md"
+
+
+class AntigravitySkillLoad(unittest.TestCase):
+    """Antigravity loads a skill by reading its SKILL.md; the transcript records a read_file tool call."""
+    setUp, write, check = SkillLoaded.setUp, SkillLoaded.write, SkillLoaded.check
+
+    def test_read_of_the_plugin_skill_file_is_a_load(self):
+        self.assertTrue(self.check(self.write("t.jsonl", agy_call("read_file", Path=PLUGIN_SKILL)), sid="a"))
+
+    def test_json_quoted_path_and_a_line_range_still_count(self):
+        entry = agy_call("read_file", Path=f'"{PLUGIN_SKILL}"', StartLine="1", EndLine="40")
+        self.assertTrue(self.check(self.write("t.jsonl", entry), sid="b"))
+
+    def test_loose_skill_dir_named_by_an_alias_is_a_load(self):
+        entry = agy_call("read_file", Path="/Users/u/.gemini/config/skills/git-workflow/SKILL.md")
+        self.assertTrue(self.check(self.write("t.jsonl", entry), sid="c"))
+
+    def test_other_plugin_or_other_skill_is_not_a_load(self):
+        for path in ("/h/.gemini/config/plugins/organization/skills/workflow/SKILL.md",
+                     "/h/.gemini/config/plugins/git/skills/other/SKILL.md",
+                     "/h/.gemini/config/plugins/git/skills/workflow/references/x.md",
+                     "/h/.gemini/config/plugins/git/skills/workflow/SKILL.md.bak"):
+            with self.subTest(path=path):
+                self.assertFalse(self.check(self.write("t.jsonl", agy_call("read_file", Path=path)), sid=path))
+
+    def test_only_a_model_read_file_call_counts(self):
+        rows = {
+            "run_command": agy_call("run_command", CommandLine=f"cat {PLUGIN_SKILL}"),
+            "edit_file": agy_call("edit_file", Path=PLUGIN_SKILL),
+            "write_file": agy_call("write_file", Path=PLUGIN_SKILL),
+            "user row": {"source": "USER_EXPLICIT", "type": "USER_INPUT",
+                         "tool_calls": [{"name": "read_file", "args": {"Path": PLUGIN_SKILL}}]},
+            "prose": {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": f"I read {PLUGIN_SKILL}"},
+        }
+        for label, row in rows.items():
+            with self.subTest(label=label):
+                self.assertFalse(self.check(self.write("t.jsonl", row), sid=label))
+
+    def test_malformed_tool_calls_are_skipped(self):
+        for calls in ("x", [None], [{"name": "read_file", "args": "x"}], [{"name": "read_file", "args": {"Path": 3}}]):
+            with self.subTest(calls=calls):
+                row = {"source": "MODEL", "tool_calls": calls}
+                self.assertFalse(self.check(self.write("t.jsonl", row), sid=str(calls)))
+
+
 if __name__ == "__main__":
     unittest.main()
