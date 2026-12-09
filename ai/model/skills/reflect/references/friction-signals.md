@@ -40,7 +40,7 @@ notifications). With `--run`, an entry whose `uuid` an earlier transcript of
 the run already holds is skipped, so a continuation that repeats its parent's
 turns does not count them twice. Each
 moment has the **jsonl line** (`line`), a `kind`, and an `excerpt`; run-level
-moments also name their `file`. Open a moment with `Read` at that line offset,
+moments also name their `file`. Open a moment by reading the file at that line offset (Claude Code: `Read`),
 or `sed -n '<line>p' <session>`. A revisit or repeated-command anchor carries
 the line of its first occurrence, so every moment points at a real line.
 

@@ -87,7 +87,7 @@ class LongCommandExpectation(unittest.TestCase):
         for cmd in SLOW:
             with self.subTest(cmd=cmd):
                 text = self.context(self.run_hook(payload(cmd, session="slow-" + str(abs(hash(cmd))))))
-                for needle in ("expected duration", "deadline", "run_in_background"):
+                for needle in ("expected duration", "deadline", "run_in_background", "Antigravity"):
                     self.assertIn(needle, text)
 
     def test_e4_here_string_and_shift_do_not_start_a_heredoc(self):

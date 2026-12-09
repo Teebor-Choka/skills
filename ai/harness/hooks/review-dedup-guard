@@ -151,7 +151,8 @@ def decide(tool_input, session, tmpdir, nested=False):
     n = counts.get(pr, 0)
     if n >= DENY_AT:
         return "deny", (f"PR #{pr} has already had {n - 1} reviewer spawns in this session. Use their results, "
-                        "or message the running reviewer with SendMessage, instead of starting another.")
+                        "or message the running reviewer (Claude Code: SendMessage; Antigravity: send_message), instead of "
+                        "starting another.")
     if n == ASK_AT:
         return "ask", (f"PR #{pr} was already sent to a reviewer {n - 1} times in this session. Approve only if "
                        "this is a deliberate extra angle; otherwise wait for those results or pick another PR.")

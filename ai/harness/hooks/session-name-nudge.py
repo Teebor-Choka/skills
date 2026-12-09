@@ -16,7 +16,7 @@ import sys
 
 NTH_PROMPT = 3
 NUDGE = ("This session has no name. Suggest one to the user in the form <repo>-<issue-or-topic>-<role> "
-         "(for example hooks-session-hygiene-builder) and ask them to run /rename with it, so the session "
+         "(for example hooks-session-hygiene-builder) and ask them to rename the session with it (Claude Code: /rename), so the session "
          "can be found and addressed later. Say this once; do not ask again.")
 
 

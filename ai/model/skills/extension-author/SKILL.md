@@ -97,7 +97,10 @@ These keep one `SKILL.md` working everywhere. Full rationale in `references/auth
 - **The body is plain instructions.** Do not hard-code a specific agent's tool calls (the
   Task tool, an @-agent mention, the skill() tool) in the portable body; describe the intent
   ("delegate research to a subagent") and let each adapter wire the mechanism. The exact
-  patterns to avoid are in `references/authoring.md`.
+  patterns to avoid are in `references/authoring.md`. Where a harness has no equivalent, or the agent
+  needs the concrete route, state the intent first and add a labelled hint per harness, for example
+  "ask a multiple-choice question (Claude Code: AskUserQuestion; Antigravity: ask_question)".
+  `scripts/validate_skill.py` warns on a Claude Code tool name that carries no such label.
 - **Reference files by relative path**; assume only a POSIX shell and the languages you
   bundle in `scripts/`. Don't assume a particular model or provider.
 

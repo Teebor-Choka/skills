@@ -10,6 +10,9 @@ Validates the portable contract shared by Claude Code, Codex, OpenCode, and oh-m
 Warnings (do not fail the build) flag portability risks:
 - frontmatter keys outside the portable set (name, description, license, compatibility, metadata).
 - agent-specific tool calls in the body (Task(, @"... (agent)", skill({) that break cross-agent use.
+- a Claude Code tool name (ToolSearch, AskUserQuestion, SendMessage, ScheduleWakeup, TaskStop, `Monitor`,
+  "Skill tool", "Agent tool", "Bash tool") with no "Claude Code" on the same or the previous line: say what
+  the agent should do, and label the Claude Code mechanism as a hint ("Claude Code: ...").
 - a body longer than 500 lines.
 
 Exit code 0 if every skill passes the hard checks (warnings allowed), else 1.
@@ -26,6 +29,23 @@ NONPORTABLE_BODY = [
     (re.compile(r'@"[^"]*\(agent\)"'), '@"name (agent)" mention'),
     (re.compile(r"\bskill\(\{"), "skill({ ... }) call"),
 ]
+
+
+CLAUDE_TOOLS = re.compile(
+    r"\b(?:ToolSearch|AskUserQuestion|SendMessage|ScheduleWakeup|TaskStop)\b|`Monitor`|\b(?:Skill|Agent|Bash) tool\b"
+)
+
+
+def unlabelled_claude_tools(body):
+    """Names of Claude Code tools used on a line that does not say it is a Claude Code hint (same or previous line)."""
+    lines = (body or "").splitlines()
+    found = []
+    for i, line in enumerate(lines):
+        context = line + (lines[i - 1] if i else "")
+        if "Claude Code" in context:
+            continue
+        found += [m.group(0).strip("`") for m in CLAUDE_TOOLS.finditer(line)]
+    return sorted(set(found))
 
 
 def split_frontmatter(text):
@@ -103,6 +123,13 @@ def validate(skill_dir):
     for rx, label in NONPORTABLE_BODY:
         if rx.search(body or ""):
             warnings.append(f"body contains an agent-specific {label} — describe the intent instead, bind it in an adapter")
+
+    leaked = unlabelled_claude_tools(body)
+    if leaked:
+        warnings.append(
+            f"body names Claude Code tools without saying so ({', '.join(leaked)}) — describe the intent and "
+            'label the mechanism as a hint, e.g. "(Claude Code: AskUserQuestion; Antigravity: ask_question)"'
+        )
 
     n = len((body or "").splitlines())
     if n > 500:

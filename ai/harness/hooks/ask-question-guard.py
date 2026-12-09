@@ -8,7 +8,9 @@ Tests: hooks/tests/test_ask_question_guard.py.
 import json
 import sys
 
-REASON = "Nothing to ask. To wait, use Monitor (load it with ToolSearch select:Monitor); to stop, end the turn."
+REASON = ("Nothing to ask. To wait, run a background watcher (Claude Code: Monitor, loaded first with "
+          "ToolSearch select:Monitor; Antigravity: a background run_command whose finish message wakes you); "
+          "to stop, end the turn.")
 
 
 def main():

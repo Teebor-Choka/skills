@@ -29,8 +29,9 @@ _SLOW_SUBCOMMANDS = {
 }
 
 ADVICE = ("This foreground command is slow. Before you run it, say in one line the expected duration and a hard "
-          "deadline (for example: about 5 min, stop at 10 min). Prefer run_in_background with a timeout, then "
-          "check its output, over waiting in the foreground. If the deadline passes, check progress and report; "
+          "deadline (for example: about 5 min, stop at 10 min). Prefer running it in the background with a "
+          "timeout (Claude Code: run_in_background; Antigravity: run_command with a short WaitMsBeforeAsync), "
+          "then check its output, over waiting in the foreground. If the deadline passes, check progress and report; "
           "do not keep waiting.")
 
 

@@ -225,7 +225,8 @@ def main():
     if analyze_create(command):
         emit(
             "Opening a PR: babysit it until it merges. Once it exists, start git:workflow's "
-            "`scripts/babysit` in the background (under Monitor on Claude Code, re-armed on expiry) and "
+            "`scripts/babysit` as a background watcher (Claude Code: under Monitor, persistent; Antigravity: a "
+            "background run_command, re-armed after each finish message) and "
             "act on each event it prints; see the skill's \"Babysitting a PR until it merges\"."
         )
         return
@@ -285,9 +286,10 @@ def poll_advice():
     pr_state = os.path.join(d, "pr-state") if d else "scripts/pr-state"
     return (
         "Watching a PR? Don't poll `gh pr view`/`gh pr checks` yourself. For one read (reviewDecision, "
-        f"open threads, merge queue, run vs head SHA, next action) run `{pr_state}` once. To wait, start "
-        f"Monitor {{command: \"{babysit} --heartbeat 600 <branch>\", persistent: true}} (load it first with "
-        "ToolSearch select:Monitor); it prints only the changes you must act on (comments, threads, "
+        f"open threads, merge queue, run vs head SHA, next action) run `{pr_state}` once. To wait, run "
+        f"`{babysit} --heartbeat 600 <branch>` as a background watcher (Claude Code: Monitor {{command: "
+        f"\"{babysit} --heartbeat 600 <branch>\", persistent: true}}, loaded first with ToolSearch "
+        "select:Monitor; Antigravity: a background run_command, re-armed after each finish message); it prints only the changes you must act on (comments, threads, "
         "reviews, checks, behind/dirty, merged). Without `persistent` the watcher expires after 30 "
         "minutes and you pay a full-context turn to re-arm it. For a silent wait-for-merge, "
         f"`{babysit} --quiet` hands off to `branch-merged`."
