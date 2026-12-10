@@ -23,7 +23,7 @@ python3 $S/ows.py floors WORKFLOW [--manifest MANIFEST] [--json]
 python3 $S/ows.py validate --catalog METRICS [--catalog MORE] --manifest MANIFEST WORKFLOW... [--json]
 ```
 
-- `tasks`: every task in pre-order. Text: `key<TAB>kind[<TAB>floor]`. JSON rows add `by`, `role`, `brief`,
+- `tasks`: every task in pre-order. Text: `key<TAB>kind[<TAB>floor]`. JSON rows add `by`, `bucket`, `role`, `brief`,
   `acceptance`, `metrics` and `calls`.
 - `floors`: the floor tasks. With `--manifest`, a call to a workflow whose manifest entry lists floors counts too.
 - `validate`: prints `ERROR: <file>: <location>: <message>` per error; silent when valid. `--json` prints

@@ -20,9 +20,19 @@ import sys
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 POLICY = re.compile(r"^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$")
 COMMAND = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
+CRITERIA_VER = re.compile(r"^v?[0-9]+(\.[0-9]+){0,2}(-[a-z0-9]+)?$")
 CTRL = re.compile(r"[\x00-\x1f\x7f]")
 OWNER = "owner"
 BY = ("code", "human", "model")
+BUCKETS = ("create", "rule", "pick", "irreversible")
+BUCKET_BY = {"create": "model", "rule": "code", "pick": "model", "irreversible": "human"}
+PICK_MODES = ("shadow", "automatic")
+PICK_CONFIDENCE = ("logprobs", "vote")
+PICK_KEYS = {"choices", "exit", "threshold", "fallback", "criteria_version", "mode",
+             "confidence", "samples", "shadow_floor", "min_shadow_samples"}
+PICK_REQUIRED = ("choices", "exit", "threshold", "fallback", "criteria_version", "mode")
+FALLBACK_KEYS = {"role", "model", "threshold", "human_floor", "brief"}
 TASK_KEYS = ("call", "do", "emit", "for", "fork", "listen", "raise", "run", "set", "switch", "try", "wait")
 LEAF = ("step", "call", "gate", "emit")
 ROOT_KEYS = ("document", "input", "output", "timeout", "schedule", "evaluate", "do")
@@ -35,15 +45,15 @@ WRAPPERS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "env", "exec", "eval", "
 RESERVED_VARS = {"accepted", "authorization", "context", "input", "output", "runtime", "secrets", "task",
                  "workflow", "events"}
 DUR_MS = {"days": 86400000, "hours": 3600000, "minutes": 60000, "seconds": 1000, "milliseconds": 1}
-ORG_KEYS = {"by", "role", "metrics", "acceptance", "brief", "floor", "to", "network", "signer"}
-LEAF_KEYS = {"by", "role", "metrics", "acceptance", "brief", "floor"}
+ORG_KEYS = {"by", "role", "bucket", "pick", "model", "metrics", "acceptance", "brief", "floor", "to", "network", "signer"}
+LEAF_KEYS = {"by", "role", "bucket", "metrics", "acceptance", "brief", "floor"}
 ALLOWED = {k: LEAF_KEYS for k in LEAF}
-ALLOWED["step"] = LEAF_KEYS | {"network"}
+ALLOWED["step"] = LEAF_KEYS | {"network", "pick", "model"}
 ALLOWED["gate"] = LEAF_KEYS | {"signer"}
 ALLOWED["escalation"] = {"to", "metrics"}
 for _k in ("container", "branch", "assign", "wait"):
     ALLOWED[_k] = {"metrics"}
-REQUIRED = {k: ("by", "role", "metrics", "acceptance") for k in LEAF}
+REQUIRED = {k: ("by", "role", "bucket", "metrics", "acceptance") for k in LEAF}
 REQUIRED["escalation"] = ("to",)
 RUN_FORMS = ("container", "script", "shell", "workflow")
 A_FLOOR = "a floor"
@@ -354,6 +364,113 @@ def _acceptance_errors(items, p, kind, roles, checks, by, errs):
                 errs.append(f"{loc}.sample: must be a number in (0, 1]")
 
 
+def _check_model_id(v, loc, errs):
+    if not (isinstance(v, str) and MODEL_ID.fullmatch(v)
+            and not v.lower().endswith((":latest", "@latest")) and v.lower() != "latest"):
+        errs.append(f"{loc}: must be a pinned model id (non-empty, no whitespace or ':latest')")
+        return False
+    return True
+
+
+def _is_closed_choice_schema(task):
+    sch = _map(_map(task.get("output")).get("schema")).get("document")
+    if not isinstance(sch, dict):
+        return False
+    if sch.get("type") == "string":
+        enum = sch.get("enum")
+        return isinstance(enum, list) and len(enum) >= 2 and all(isinstance(x, str) for x in enum)
+    if sch.get("type") == "object":
+        props = sch.get("properties")
+        if isinstance(props, dict) and len(props) == 1:
+            only = next(iter(props.values()))
+            if isinstance(only, dict) and only.get("type") == "string":
+                enum = only.get("enum")
+                return isinstance(enum, list) and len(enum) >= 2 and all(isinstance(x, str) for x in enum)
+    return False
+
+
+def _pick_errors(pk, p, o, roles, errs):
+    loc = f"{p}: metadata.org.pick"
+    if not isinstance(pk, dict):
+        errs.append(f"{loc}: must be a map")
+        return
+    for k in pk:
+        if k not in PICK_KEYS:
+            errs.append(f"{loc}: unknown key '{k}'")
+    for k in PICK_REQUIRED:
+        if k not in pk:
+            errs.append(f"{loc}.{k}: required for bucket pick")
+    valid_choices = None
+    if "choices" in pk:
+        ch = pk["choices"]
+        if (isinstance(ch, list) and len(ch) >= 2
+                and all(isinstance(c, str) and c.strip() and not CTRL.search(c) for c in ch)
+                and len(set(ch)) == len(ch)):
+            valid_choices = ch
+        else:
+            errs.append(f"{loc}.choices: must be a list of at least 2 unique non-empty strings")
+    if "exit" in pk:
+        ex = pk["exit"]
+        if valid_choices is not None:
+            if not (isinstance(ex, str) and ex in valid_choices):
+                errs.append(f"{loc}.exit: must be one of choices")
+        elif not (isinstance(ex, str) and ex.strip() and not CTRL.search(ex)):
+            errs.append(f"{loc}.exit: must be one of choices")
+    if "threshold" in pk and not (_num(pk["threshold"]) and 0 < pk["threshold"] <= 1):
+        errs.append(f"{loc}.threshold: must be a number in (0, 1]")
+    if "criteria_version" in pk:
+        cv = pk["criteria_version"]
+        if not (isinstance(cv, str) and CRITERIA_VER.fullmatch(cv)):
+            errs.append(f"{loc}.criteria_version: must be a version like 1.0.0")
+    if "mode" in pk and not _str_in(pk["mode"], PICK_MODES):
+        errs.append(f"{loc}.mode: {_r(pk['mode'])} is not one of shadow, automatic")
+    if "confidence" in pk and not _str_in(pk["confidence"], PICK_CONFIDENCE):
+        errs.append(f"{loc}.confidence: {_r(pk['confidence'])} is not one of logprobs, vote")
+    if "samples" in pk:
+        if pk.get("confidence") != "vote":
+            errs.append(f"{loc}.samples: only allowed when confidence is vote")
+        elif not (_int(pk["samples"]) and 2 <= pk["samples"] <= 20):
+            errs.append(f"{loc}.samples: must be an integer from 2 to 20")
+    if "shadow_floor" in pk and not (_num(pk["shadow_floor"]) and 0 < pk["shadow_floor"] <= 1):
+        errs.append(f"{loc}.shadow_floor: must be a number in (0, 1]")
+    if "min_shadow_samples" in pk and not (_int(pk["min_shadow_samples"]) and pk["min_shadow_samples"] >= 1):
+        errs.append(f"{loc}.min_shadow_samples: must be a positive integer")
+    if "fallback" in pk:
+        fb = pk["fallback"]
+        floc = f"{loc}.fallback"
+        if not isinstance(fb, dict):
+            errs.append(f"{floc}: must be a map")
+            return
+        for k in fb:
+            if k not in FALLBACK_KEYS:
+                errs.append(f"{floc}: unknown key '{k}'")
+        if "role" not in fb and "human_floor" not in fb:
+            errs.append(f"{floc}: must declare role, human_floor, or both")
+        if "role" in fb:
+            if fb["role"] == OWNER:
+                errs.append(f"{floc}.role: use human_floor for owner, not role")
+            elif not _str_in(fb["role"], roles):
+                errs.append(f"{floc}.role: unknown role {_r(fb['role'])}")
+            if "model" not in fb:
+                errs.append(f"{floc}.model: required when role is set")
+            elif _check_model_id(fb["model"], f"{floc}.model", errs):
+                if isinstance(o.get("model"), str) and fb["model"].strip().lower() == o["model"].strip().lower():
+                    errs.append(f"{floc}.model: must differ from the primary model")
+            if "threshold" in fb:
+                if not (_num(fb["threshold"]) and 0 < fb["threshold"] <= 1):
+                    errs.append(f"{floc}.threshold: must be a number in (0, 1]")
+                if "human_floor" not in fb:
+                    errs.append(f"{floc}.human_floor: required when fallback.threshold is set")
+            if "brief" in fb and not _relpath(fb["brief"], "briefs/", ".md"):
+                errs.append(f"{floc}.brief: must be a relative path under briefs/ ending .md")
+        else:
+            for k in ("model", "threshold", "brief"):
+                if k in fb:
+                    errs.append(f"{floc}.{k}: requires fallback.role")
+        if "human_floor" in fb and not _str_in(fb["human_floor"], roles):
+            errs.append(f"{floc}.human_floor: unknown role {_r(fb['human_floor'])}")
+
+
 def _org_errors(task, p, kind, catalog, roles, ctx, errs):
     """Check `metadata.org` of one task. Returns the org map, or None when the map itself is unusable."""
     meta = task.get("metadata")
@@ -381,6 +498,31 @@ def _org_errors(task, p, kind, catalog, roles, ctx, errs):
             errs.append(f"{p}: metadata.org.{k}: required for kind {kind}")
     if "by" in o and o["by"] not in BY:
         errs.append(f"{p}: metadata.org.by: {_r(o['by'])} is not one of code, human, model")
+    if "bucket" in o:
+        if not _str_in(o["bucket"], BUCKETS):
+            errs.append(f"{p}: metadata.org.bucket: {_r(o['bucket'])} is not one of create, rule, pick, irreversible")
+        else:
+            if o.get("by") in BY and o["by"] != BUCKET_BY[o["bucket"]]:
+                errs.append(f"{p}: metadata.org.bucket: bucket '{o['bucket']}' requires by {BUCKET_BY[o['bucket']]}")
+            if o["bucket"] == "pick" and kind != "step":
+                errs.append(f"{p}: metadata.org.bucket: bucket 'pick' is allowed only on kind step")
+    if "model" in o and kind == "step":
+        if o.get("by") in BY and o["by"] != "model":
+            errs.append(f"{p}: metadata.org.model: only allowed on a by: model task")
+        else:
+            _check_model_id(o["model"], f"{p}: metadata.org.model", errs)
+    if kind == "step":
+        if o.get("bucket") == "pick":
+            if "model" not in o:
+                errs.append(f"{p}: metadata.org.model: required for bucket pick")
+            if "pick" not in o:
+                errs.append(f"{p}: metadata.org.pick: required for bucket pick")
+            else:
+                _pick_errors(o["pick"], p, o, roles, errs)
+        elif "pick" in o:
+            errs.append(f"{p}: metadata.org.pick: only allowed when bucket is pick")
+        if o.get("bucket") == "create" and _is_closed_choice_schema(task):
+            errs.append(f"{p}: metadata.org.bucket: output.schema is a closed choice list; use bucket 'pick' instead of 'create'")
     for k in ("role", "to"):
         if k in o and not _str_in(o[k], roles):
             errs.append(f"{p}: metadata.org.{k}: unknown role {_r(o[k])}")
@@ -427,6 +569,9 @@ def _step_errors(task, p, o, errs):
         errs.append(f"{p}: run.shell.command: '{cmd}' is a shell or wrapper and is refused")
         return
     if cmd != "agent-run":
+        if o.get("by") == "model" or o.get("bucket") in ("create", "pick"):
+            errs.append(f"{p}: metadata.org.bucket: non-agent-run command '{cmd}' is deterministic code; "
+                        "use bucket 'rule' and by 'code'")
         return
     if "brief" not in o:
         errs.append(f"{p}: metadata.org.brief: required for agent-run")
