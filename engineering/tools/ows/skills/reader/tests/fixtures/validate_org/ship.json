@@ -33,6 +33,7 @@
         "metadata": {
           "org": {
             "by": "model",
+            "bucket": "create",
             "role": "pm",
             "brief": "briefs/frame.md",
             "metrics": ["escalations"],
@@ -65,6 +66,7 @@
         "metadata": {
           "org": {
             "by": "model",
+            "bucket": "create",
             "role": "lead",
             "brief": "briefs/spec.md",
             "floor": true,
@@ -93,6 +95,7 @@
         "metadata": {
           "org": {
             "by": "code",
+            "bucket": "rule",
             "role": "ci",
             "metrics": ["wrong-failures"],
             "acceptance": [
@@ -126,6 +129,7 @@
         "metadata": {
           "org": {
             "by": "model",
+            "bucket": "create",
             "role": "architect",
             "brief": "briefs/plan.md",
             "metrics": ["escalations"],
@@ -169,6 +173,7 @@
                     "metadata": {
                       "org": {
                         "by": "code",
+                        "bucket": "rule",
                         "role": "lead",
                         "metrics": ["escalations"],
                         "acceptance": [
@@ -194,6 +199,7 @@
               "metadata": {
                 "org": {
                   "by": "code",
+                  "bucket": "rule",
                   "role": "ci",
                   "metrics": ["rounds"],
                   "acceptance": [
@@ -236,6 +242,7 @@
         "metadata": {
           "org": {
             "by": "model",
+            "bucket": "create",
             "role": "reviewer",
             "brief": "briefs/review.md",
             "floor": true,
@@ -274,6 +281,7 @@
         "metadata": {
           "org": {
             "by": "human",
+            "bucket": "irreversible",
             "role": "owner",
             "floor": true,
             "metrics": ["escalations", "decision-time"],
@@ -298,6 +306,7 @@
         "metadata": {
           "org": {
             "by": "code",
+            "bucket": "rule",
             "role": "ci",
             "metrics": ["cycle-time"],
             "acceptance": [
@@ -322,6 +331,7 @@
         "metadata": {
           "org": {
             "by": "code",
+            "bucket": "rule",
             "role": "ci",
             "metrics": ["report-gaps"],
             "acceptance": [
@@ -348,6 +358,7 @@
         "metadata": {
           "org": {
             "by": "model",
+            "bucket": "create",
             "role": "improver",
             "metrics": ["proposals"],
             "acceptance": [

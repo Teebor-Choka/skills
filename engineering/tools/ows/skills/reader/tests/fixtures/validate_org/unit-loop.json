@@ -36,6 +36,7 @@
               "metadata": {
                 "org": {
                   "by": "model",
+                  "bucket": "create",
                   "role": "worker",
                   "brief": "briefs/red.md",
                   "metrics": ["tests-added"],
@@ -61,6 +62,7 @@
               "metadata": {
                 "org": {
                   "by": "code",
+                  "bucket": "rule",
                   "role": "ci",
                   "metrics": ["wrong-failures"],
                   "acceptance": [
@@ -83,6 +85,7 @@
               "metadata": {
                 "org": {
                   "by": "model",
+                  "bucket": "create",
                   "role": "worker",
                   "brief": "briefs/green.md",
                   "metrics": ["diff-size"],
@@ -108,6 +111,7 @@
               "metadata": {
                 "org": {
                   "by": "code",
+                  "bucket": "rule",
                   "role": "ci",
                   "metrics": ["rounds"],
                   "acceptance": [
@@ -133,6 +137,7 @@
               "metadata": {
                 "org": {
                   "by": "model",
+                  "bucket": "create",
                   "role": "reviewer",
                   "brief": "briefs/peer-review.md",
                   "metrics": ["rounds", "review-findings"],
