@@ -40,6 +40,7 @@ def tasks(doc):
             "key": n["path"],
             "kind": n["kind"],
             "by": org.get("by"),
+            "bucket": org.get("bucket"),
             "role": org.get("role"),
             "brief": org.get("brief"),
             "floor": org.get("floor") is True,

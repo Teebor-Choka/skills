@@ -61,15 +61,29 @@ The **kind** comes from the task key and is never declared:
 
 ### `metadata.org` per kind
 
-| Kind                                    | Required                              | Also allowed                |
-| --------------------------------------- | ------------------------------------- | --------------------------- |
-| `step`                                  | `by`, `role`, `metrics`, `acceptance` | `brief`, `floor`, `network` |
-| `call`, `emit`                          | `by`, `role`, `metrics`, `acceptance` | `brief`, `floor`            |
-| `gate`                                  | `by`, `role`, `metrics`, `acceptance` | `brief`, `floor`, `signer`  |
-| `escalation`                            | `to`                                  | `metrics`                   |
-| `container`, `branch`, `assign`, `wait` |                                       | `metrics`                   |
+| Kind                                    | Required                                        | Also allowed                                 |
+| --------------------------------------- | ----------------------------------------------- | -------------------------------------------- |
+| `step`                                  | `by`, `role`, `bucket`, `metrics`, `acceptance` | `brief`, `floor`, `network`, `model`, `pick` |
+| `call`, `emit`                          | `by`, `role`, `bucket`, `metrics`, `acceptance` | `brief`, `floor`                             |
+| `gate`                                  | `by`, `role`, `bucket`, `metrics`, `acceptance` | `brief`, `floor`, `signer`                   |
+| `escalation`                            | `to`                                            | `metrics`                                    |
+| `container`, `branch`, `assign`, `wait` |                                                 | `metrics`                                    |
 
 - `by`: `code`, `human` or `model`. Role `owner` requires `by: human`.
+- `bucket`: `create` (`by: model`), `rule` (`by: code`), `pick` (`by: model`, kind `step` only), or `irreversible` (`by: human`).
+  A `by: model` step that runs a non-`agent-run` command is refused (use `rule`/`code`); a `create` step whose inline `output.schema.document` is a closed choice enum is refused (use `pick`).
+- `model`: pinned model id on a `by: model` step (no whitespace, not `:latest` or `latest`). Required for `bucket: pick`.
+- `pick`: required map when `bucket: pick` (refused otherwise):
+  - `choices`: list of at least 2 unique non-empty strings.
+  - `exit`: one of `choices` (escalates regardless of confidence).
+  - `threshold`: finite number in `(0, 1]`.
+  - `criteria_version`: version string such as `1.0.0`.
+  - `mode`: `shadow` or `automatic`.
+  - `confidence` (optional): `logprobs` (default) or `vote`.
+  - `samples` (optional, `vote` only): integer from 2 to 20.
+  - `shadow_floor` (optional): finite number in `(0, 1]`.
+  - `min_shadow_samples` (optional): positive integer.
+  - `fallback`: map declaring `role` (known role, not `owner`, with a distinct pinned `model`, optional `brief` under `briefs/*.md`, and optional `threshold` in `(0, 1]` requiring `human_floor`), `human_floor` (`owner` or a known role), or both.
 - `role`, `to`, `signer`: a role in `manifest.roles`, or `owner`.
 - `metrics`: a non-empty list of unique catalog metric names.
 - `brief`: a relative path under `briefs/` ending `.md`.

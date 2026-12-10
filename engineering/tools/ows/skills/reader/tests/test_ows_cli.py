@@ -65,11 +65,12 @@ def test_library_tasks_lists_keys_kinds_and_floors_in_pre_order():
 
 def test_library_tasks_rows_carry_the_org_fields():
     rows = {r["key"]: r for r in ows.tasks(ows.load(SHIP))}
-    assert rows["frame"] == {"key": "frame", "kind": "step", "by": "model", "role": "pm", "brief": "briefs/frame.md",
-                             "floor": False, "acceptance": [{"rubric": "criteria/frame.md", "judge": "lead"}],
+    assert rows["frame"] == {"key": "frame", "kind": "step", "by": "model", "bucket": "create", "role": "pm",
+                             "brief": "briefs/frame.md", "floor": False,
+                             "acceptance": [{"rubric": "criteria/frame.md", "judge": "lead"}],
                              "metrics": ["escalations"], "calls": None}
     assert rows["build/units/implement"]["calls"] == "unit-loop"
-    assert rows["build"]["by"] is None and rows["build"]["metrics"] is None
+    assert rows["build"]["by"] is None and rows["build"]["bucket"] is None and rows["build"]["metrics"] is None
 
 
 def test_library_floors_without_and_with_a_manifest():

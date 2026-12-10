@@ -155,7 +155,7 @@ def join_gate(type_, correlate=None, name="join"):
     if correlate:
         one["correlate"] = correlate
     return {name: {"listen": {"to": {"one": one}}, "timeout": {"after": {"hours": 1}},
-                     "metadata": {"org": {"by": "code", "role": "lead", "metrics": ["escalations"],
+                     "metadata": {"org": {"by": "code", "bucket": "rule", "role": "lead", "metrics": ["escalations"],
                                           "acceptance": [{"check": "workers-done"}]}}}}
 
 
@@ -977,7 +977,7 @@ def test_json_nesting_of_exactly_512_loads_and_513_does_not(tmp_path):
 def pm_gate():
     return {"pm-accepts": {"listen": {"to": {"one": {"with": {"type": "org.pm-decided"}}}},
                            "timeout": {"after": {"days": 1}},
-                           "metadata": {"org": {"by": "human", "role": "pm", "signer": "pm", "metrics": ["escalations"],
+                           "metadata": {"org": {"by": "human", "bucket": "irreversible", "role": "pm", "signer": "pm", "metrics": ["escalations"],
                                                 "acceptance": [{"human": "pm accepts"}]}}}}
 
 
@@ -1019,7 +1019,7 @@ U3_CASES = [
     ("signer-owner-ok", SHIP, lambda d: org(d, "release-gate").__setitem__("signer", "owner"), None, MAN),
     ("signer-makes-decision-gate", SHIP,
      lambda d: d["do"].append({"g": {"listen": {"to": {"any": [{"with": {"type": "org.x"}}]}}, "timeout": {"after": {"hours": 1}},
-                                     "metadata": {"org": {"by": "code", "role": "lead", "signer": "lead",
+                                     "metadata": {"org": {"by": "code", "bucket": "rule", "role": "lead", "signer": "lead",
                                                           "metrics": ["escalations"], "acceptance": [{"check": "workers-done"}]}}}}),
      "g: listen.to: a decision gate listens with to.one only", MAN),
 ]
@@ -1105,3 +1105,149 @@ def test_alarm_fails_a_block_that_hangs():
         with alarm(1):
             time.sleep(5)
     assert signal.alarm(0) == 0
+
+
+# four-bucket step sort, pick cascade and pinned model, cases W120 to W141
+def _pick_step(name="classify", **pick_over):
+    pk = {
+        "choices": ["bug", "feature", "other"],
+        "exit": "other",
+        "threshold": 0.85,
+        "criteria_version": "1.0.0",
+        "mode": "shadow",
+        "fallback": {
+            "role": "lead",
+            "model": "claude-sonnet-4-6-20260201",
+            "threshold": 0.70,
+            "human_floor": "owner",
+        },
+    }
+    pk.update(pick_over)
+    return {name: {
+        "run": {"shell": {"command": "agent-run", "arguments": ["--isolated"]}},
+        "metadata": {"org": {
+            "by": "model",
+            "bucket": "pick",
+            "role": "pm",
+            "model": "qwen2.5:7b",
+            "brief": "briefs/frame.md",
+            "metrics": ["escalations"],
+            "acceptance": [{"check": "spec-shape"}],
+            "pick": pk,
+        }},
+    }}
+
+
+def _add_pick(d, **pick_over):
+    d["do"].insert(0, _pick_step(**pick_over))
+
+
+def _mut_pick(fn):
+    def f(d):
+        _add_pick(d)
+        fn(org(d, "classify"))
+    return f
+
+
+BUCKET_PICK_CASES = [
+    ("W120-missing-bucket", SHIP, lambda d: org(d, "frame").pop("bucket"),
+     "frame: metadata.org.bucket: required for kind step", MAN),
+    ("W120-missing-bucket-call", SHIP, lambda d: org(d, "implement").pop("bucket"),
+     "build/units/implement: metadata.org.bucket: required for kind call", MAN),
+    ("W120-missing-bucket-gate", SHIP, lambda d: org(d, "release-gate").pop("bucket"),
+     "release-gate: metadata.org.bucket: required for kind gate", MAN),
+    ("W120-missing-bucket-emit", SHIP, lambda d: org(d, "report").pop("bucket"),
+     "report: metadata.org.bucket: required for kind emit", MAN),
+    ("W121-bad-bucket", SHIP, lambda d: org(d, "frame").__setitem__("bucket", "llm"),
+     "frame: metadata.org.bucket: 'llm' is not one of create, rule, pick, irreversible", MAN),
+    ("W121-bucket-on-container", SHIP, lambda d: find(d, "build").__setitem__("metadata", {"org": {"bucket": "rule"}}),
+     "build: metadata.org.bucket: not allowed on kind container", MAN),
+    ("W122-bucket-by-mismatch-rule", SHIP, lambda d: org(d, "frame").__setitem__("bucket", "rule"),
+     "frame: metadata.org.bucket: bucket 'rule' requires by code", MAN),
+    ("W122-bucket-by-mismatch-create", SHIP, lambda d: org(d, "checks-fail").__setitem__("bucket", "create"),
+     "checks-fail: metadata.org.bucket: bucket 'create' requires by model", MAN),
+    ("W122-bucket-by-mismatch-irreversible", SHIP, lambda d: org(d, "checks-fail").__setitem__("bucket", "irreversible"),
+     "checks-fail: metadata.org.bucket: bucket 'irreversible' requires by human", MAN),
+    ("W123-pick-only-on-step", SHIP, lambda d: org(d, "retro").__setitem__("bucket", "pick"),
+     "retro: metadata.org.bucket: bucket 'pick' is allowed only on kind step", MAN),
+    ("W124-model-task-running-code", SHIP, lambda d: shell(d, "frame").__setitem__("command", "run-tests"),
+     "frame: metadata.org.bucket: non-agent-run command 'run-tests' is deterministic code; use bucket 'rule' and by 'code'", MAN),
+    ("W125-create-task-closed-enum-string", SHIP,
+     lambda d: find(d, "frame").__setitem__("output", {"schema": {"format": "json", "document": {"type": "string", "enum": ["a", "b"]}}}),
+     "frame: metadata.org.bucket: output.schema is a closed choice list; use bucket 'pick' instead of 'create'", MAN),
+    ("W125-create-task-closed-enum-object", SHIP,
+     lambda d: find(d, "frame").__setitem__("output", {"schema": {"format": "json", "document": {
+         "type": "object", "required": ["label"], "properties": {"label": {"type": "string", "enum": ["a", "b", "other"]}}
+     }}}),
+     "frame: metadata.org.bucket: output.schema is a closed choice list; use bucket 'pick' instead of 'create'", MAN),
+    ("W125-create-task-enum-plus-reason-ok", SHIP,
+     lambda d: find(d, "frame").__setitem__("output", {"schema": {"format": "json", "document": {
+         "type": "object", "required": ["decision", "reason"],
+         "properties": {"decision": {"type": "string", "enum": ["approve", "reject"]}, "reason": {"type": "string"}}
+     }}}),
+     None, MAN),
+    ("W126-pick-ok-full", SHIP, _add_pick, None, MAN),
+    ("W126-pick-ok-human-only", SHIP, lambda d: _add_pick(d, fallback={"human_floor": "owner"}), None, MAN),
+    ("W126-pick-ok-vote", SHIP, lambda d: _add_pick(d, confidence="vote", samples=5), None, MAN),
+    ("W126-pick-ok-automatic", SHIP, lambda d: _add_pick(d, mode="automatic", shadow_floor=0.98, min_shadow_samples=50), None, MAN),
+    ("W127-pick-missing-pick-map", SHIP, _mut_pick(lambda o: o.pop("pick")),
+     "classify: metadata.org.pick: required for bucket pick", MAN),
+    ("W127-pick-map-on-create", SHIP, lambda d: org(d, "frame").__setitem__("pick", {}),
+     "frame: metadata.org.pick: only allowed when bucket is pick", MAN),
+    ("W128-pick-missing-threshold", SHIP, _mut_pick(lambda o: o["pick"].pop("threshold")),
+     "classify: metadata.org.pick.threshold: required for bucket pick", MAN),
+    ("W128-pick-bad-threshold-zero", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("threshold", 0)),
+     "classify: metadata.org.pick.threshold: must be a number in (0, 1]", MAN),
+    ("W128-pick-bad-threshold-bool", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("threshold", True)),
+     "classify: metadata.org.pick.threshold: must be a number in (0, 1]", MAN),
+    ("W129-pick-missing-fallback", SHIP, _mut_pick(lambda o: o["pick"].pop("fallback")),
+     "classify: metadata.org.pick.fallback: required for bucket pick", MAN),
+    ("W129-pick-empty-fallback", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("fallback", {})),
+     "classify: metadata.org.pick.fallback: must declare role, human_floor, or both", MAN),
+    ("W130-pick-fallback-role-owner", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("fallback", {"role": "owner", "model": "x"})),
+     "classify: metadata.org.pick.fallback.role: use human_floor for owner, not role", MAN),
+    ("W130-pick-fallback-unknown-role", SHIP, _mut_pick(lambda o: o["pick"]["fallback"].__setitem__("role", "ghost")),
+     "classify: metadata.org.pick.fallback.role: unknown role 'ghost'", MAN),
+    ("W131-pick-fallback-missing-model", SHIP, _mut_pick(lambda o: o["pick"]["fallback"].pop("model")),
+     "classify: metadata.org.pick.fallback.model: required when role is set", MAN),
+    ("W131-pick-fallback-same-model", SHIP, _mut_pick(lambda o: o["pick"]["fallback"].__setitem__("model", "qwen2.5:7b")),
+     "classify: metadata.org.pick.fallback.model: must differ from the primary model", MAN),
+    ("W132-pick-fallback-threshold-without-human", SHIP,
+     _mut_pick(lambda o: o["pick"]["fallback"].pop("human_floor")),
+     "classify: metadata.org.pick.fallback.human_floor: required when fallback.threshold is set", MAN),
+    ("W132-pick-fallback-unknown-human-floor", SHIP,
+     _mut_pick(lambda o: o["pick"]["fallback"].__setitem__("human_floor", "nobody")),
+     "classify: metadata.org.pick.fallback.human_floor: unknown role 'nobody'", MAN),
+    ("W133-pick-choices-too-few", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("choices", ["other"])),
+     "classify: metadata.org.pick.choices: must be a list of at least 2 unique non-empty strings", MAN),
+    ("W133-pick-exit-not-in-choices", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("exit", "none")),
+     "classify: metadata.org.pick.exit: must be one of choices", MAN),
+    ("W134-pick-missing-criteria-version", SHIP, _mut_pick(lambda o: o["pick"].pop("criteria_version")),
+     "classify: metadata.org.pick.criteria_version: required for bucket pick", MAN),
+    ("W134-pick-bad-criteria-version", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("criteria_version", "bad version!")),
+     "classify: metadata.org.pick.criteria_version: must be a version like 1.0.0", MAN),
+    ("W135-pick-bad-mode", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("mode", "auto")),
+     "classify: metadata.org.pick.mode: 'auto' is not one of shadow, automatic", MAN),
+    ("W136-pick-bad-confidence", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("confidence", "self-report")),
+     "classify: metadata.org.pick.confidence: 'self-report' is not one of logprobs, vote", MAN),
+    ("W136-pick-samples-without-vote", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("samples", 5)),
+     "classify: metadata.org.pick.samples: only allowed when confidence is vote", MAN),
+    ("W136-pick-samples-too-small", SHIP, _mut_pick(lambda o: o["pick"].update({"confidence": "vote", "samples": 1})),
+     "classify: metadata.org.pick.samples: must be an integer from 2 to 20", MAN),
+    ("W137-pick-bad-shadow-floor", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("shadow_floor", 1.5)),
+     "classify: metadata.org.pick.shadow_floor: must be a number in (0, 1]", MAN),
+    ("W137-pick-bad-min-shadow-samples", SHIP, _mut_pick(lambda o: o["pick"].__setitem__("min_shadow_samples", 0)),
+     "classify: metadata.org.pick.min_shadow_samples: must be a positive integer", MAN),
+    ("W138-pick-missing-model", SHIP, _mut_pick(lambda o: o.pop("model")),
+     "classify: metadata.org.model: required for bucket pick", MAN),
+    ("W139-model-latest-refused", SHIP, _mut_pick(lambda o: o.__setitem__("model", "qwen2.5:latest")),
+     "classify: metadata.org.model: must be a pinned model id (non-empty, no whitespace or ':latest')", MAN),
+    ("W139-model-on-code-refused", SHIP, lambda d: org(d, "checks-fail").__setitem__("model", "qwen2.5:7b"),
+     "checks-fail: metadata.org.model: only allowed on a by: model task", MAN),
+    ("W140-model-on-create-ok", SHIP, lambda d: org(d, "frame").__setitem__("model", "claude-haiku-4-5-20251001"), None, MAN),
+]
+
+
+@pytest.mark.parametrize("case", BUCKET_PICK_CASES, ids=[c[0] for c in BUCKET_PICK_CASES])
+def test_bucket_and_pick_cases(case):
+    check_cases([case])
