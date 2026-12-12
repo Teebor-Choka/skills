@@ -22,10 +22,10 @@ The agent coaches and verifies. The human holds every secret. This split is the 
 
 **Privacy, Post-Quantum, and Post-AI notices.** Tell the user before the first step: (1) prefer an air-gapped local
 model, because serials, fingerprints, identity, paths, and outputs stay in session context; (2) YubiKey 5 is classical
-ECC/RSA only, so combine it with symmetric AES-256 fallbacks, KeePassXC (KDBX 4 Argon2id + OTP Slot 2 `--touch`), or
-SOPS `shamir_threshold: 2` for post-quantum confidentiality at rest; (3) on workstations running autonomous AI agents,
-avoid ambient authority (prefer `Touch: On`, disable `ControlPersist` on privileged hosts, and isolate agent sandboxes
-from credential sockets). Details: `references/post-quantum-keepassxc.md`.
+ECC/RSA only, so combine it with symmetric AES-256 fallbacks, a symmetric password vault (KDBX 4 / KeePass with OTP
+Slot 2 `--touch`, or Bitwarden with FIDO2), or SOPS `shamir_threshold: 2` for post-quantum confidentiality at rest;
+(3) on workstations running autonomous AI agents, avoid ambient authority (prefer `Touch: On`, disable `ControlPersist`
+on privileged hosts, and isolate agent sandboxes from credential sockets). Details: `references/post-quantum-vault.md`.
 
 ## Operating contract
 
@@ -98,15 +98,15 @@ Read `references/state.md` for the full done-means list; every item must hold be
 
 ## References
 
-| File                                   | Read when                                                                          |
-| -------------------------------------- | ---------------------------------------------------------------------------------- |
-| `references/ceremony.md`               | Preparing or running the ceremony, or answering "which window wants which secret". |
-| `references/daily-machine.md`          | After the ceremony: tools, import, SSH, GitHub, Git signing, daily habits.         |
-| `references/recovery.md`               | A key is lost, broken or stolen, or a subkey expires or needs a new date.          |
-| `references/post-quantum-keepassxc.md` | Post-quantum + post-AI posture, KeePassXC Slot 2 offload, and symmetric fallbacks. |
-| `references/team.md`                   | Scope is a team: registry, release gate, offboarding, rehearsal.                   |
-| `references/known-gaps.md`             | A step behaves differently than written, or before publishing changes.             |
-| `references/sources.md`                | Citing or re-checking a claim.                                                     |
+| File                               | Read when                                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- |
+| `references/ceremony.md`           | Preparing or running the ceremony, or answering "which window wants which secret".       |
+| `references/daily-machine.md`      | After the ceremony: tools, import, SSH, GitHub, Git signing, daily habits.               |
+| `references/recovery.md`           | A key is lost, broken or stolen, or a subkey expires or needs a new date.                |
+| `references/post-quantum-vault.md` | Post-quantum + post-AI posture, vault offload (KDBX 4 / Bitwarden), symmetric fallbacks. |
+| `references/team.md`               | Scope is a team: registry, release gate, offboarding, rehearsal.                         |
+| `references/known-gaps.md`         | A step behaves differently than written, or before publishing changes.                   |
+| `references/sources.md`            | Citing or re-checking a claim.                                                           |
 
 `tests/rehearse-ceremony.sh` and `tests/rehearse-steps.sh` rehearse the scripts with stubs and a software keyring (no card).
 `tests/hardware-yubikey.sh` runs read-only checks against a plugged-in YubiKey when `YKHK_ALLOW_HARDWARE_TESTS=1` is set.
