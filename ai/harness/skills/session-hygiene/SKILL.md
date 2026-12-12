@@ -1,6 +1,6 @@
 ---
 name: session-hygiene
-description: Handle the harness session nudges and write a handoff file when a session gets large. Use when a hook asks you to hand off or name the session, when context passes 700K tokens, when a session has compacted twice, or before ending a long session.
+description: Handle the harness session nudges and write a handoff file when a session gets large. Use when a hook asks you to hand off, when context passes 700K tokens, when a session has compacted twice, or before ending a long session.
 license: MIT
 compatibility: any
 ---
@@ -21,8 +21,8 @@ Cost per turn rises with context size. At about 700K tokens, or after a second c
 
 ## Name the session
 
-When the name nudge fires, suggest `<repo>-<issue-or-topic>-<role>` and ask the user to run `/rename`
-with it. Ask once.
+The `session-name-nudge` hook names an unnamed session itself, as `<directory>-<goal-words>`. Do not ask
+the user to name it. A name the user sets with `/rename` stays; never rename over it.
 
 ## Before a slow command
 

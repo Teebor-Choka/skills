@@ -25,7 +25,7 @@ All 13 hook scripts run for every user who enables the plugin, the personal sess
 | `post-compact-reminder`   | session start (`compact`)             | Reminds the agent that file and plan state are gone.                                                                                                                             |
 | `subagent-rules`          | subagent start                        | Gives every subagent the concision, wait (no foreground `sleep`, no PR polling) and worktree command rules; subagents inherit neither CLAUDE.md nor the output style.            |
 | `context-reset-nudge`     | prompt submit                         | Asks for a handoff note at 700K and 800K context tokens and at the second compaction.                                                                                            |
-| `session-name-nudge`      | prompt submit                         | Warns once, at the third prompt, when the session has no name.                                                                                                                   |
+| `session-name-nudge`      | prompt submit                         | Names an unnamed session `<directory>-<goal-words>` on the first prompt that states a goal (third prompt at the latest). Never renames a titled session.                         |
 
 ## Session hook configuration
 
