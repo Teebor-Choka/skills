@@ -6,6 +6,19 @@
       "tools": ["agent.spawn"],
       "script": "hooks/model-tier-guard.py",
       "enforce": "block"
+    },
+    {
+      "id": "freehand-gate",
+      "event": "tool.before",
+      "matcher": "Skill",
+      "script": "hooks/freehand-gate.py",
+      "enforce": "block"
+    },
+    {
+      "id": "freehand-gate-prompt",
+      "event": "prompt.submit",
+      "script": "hooks/freehand-gate.py",
+      "enforce": "block"
     }
   ]
 }

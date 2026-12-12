@@ -28,6 +28,7 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 |                | `reflect`           | Mine sessions for agent struggles and propose fixes                         |
 |                | `tiers`             | Route each subagent to the cheapest model tier (agents, guard hook)         |
 |                | `decision-cascade`  | Move pick-from-known-answers calls to a cheap classifier, escalate the rest |
+|                | `freehand`          | Minimal-scaffolding mode, only on a reasoning-tier model (gate hook)        |
 | `writing`      | `unslop`            | Remove AI tells from prose                                                  |
 |                | `prose-craft`       | Compose and tighten prose                                                   |
 |                | `voice-style`       | Always-on plain-voice output style and its `unslop-mode` command            |
