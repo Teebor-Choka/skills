@@ -356,6 +356,92 @@ class TestWiring(unittest.TestCase):
         self.assertTrue(os.access(HOOK, os.X_OK))
 
 
+def cli(model, **env):
+    return run_hook(args=("--model", model), raw="", env=env)
+
+
+class TestShippedMap(unittest.TestCase):
+    """The tiers.json that ships: Anthropic, Google, OpenAI and Chinese-lab models, on any harness."""
+
+    ALLOWED = (
+        "claude-opus-5-5", "claude-opus-5-5[1m]", "claude-fable-5-2",
+        "us.anthropic.claude-opus-5-5-20260101-v1:0",
+        "gemini-3-pro-preview", "gemini-2.5-pro", "google/gemini-2.5-pro-exp-03-25",
+        "gpt-5", "gpt-5-2025-08-07", "o3",
+        "deepseek-reasoner", "deepseek/deepseek-r1-0528",
+        "z-ai/glm-4.6", "glm-4.7", "glm-5",
+        "kimi-k2-thinking", "moonshotai/kimi-k2.5",
+        "qwen3-max", "qwen3-235b-a22b-thinking-2507",
+    )
+    REFUSED = (
+        "claude-sonnet-5-5", "claude-haiku-5-5",
+        "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash",
+        "gpt-5-mini", "gpt-5-nano", "gpt-5-chat-latest",
+        "deepseek-chat", "glm-4.5-air", "glm-4.6-flash", "glm-4.6v",
+        "kimi-k2-instruct", "qwen-flash", "qwen3-coder-plus", "minimax-m2",
+        "mystery-model-1",
+    )
+
+    def test_reasoning_models_pass_on_every_harness(self):
+        for harness in ("claude", "opencode", "codex", "omp"):
+            for model in self.ALLOWED:
+                with self.subTest(harness=harness, model=model):
+                    r = cli(model, AGENT_HARNESS=harness)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_other_models_are_refused(self):
+        for model in self.REFUSED:
+            with self.subTest(model=model):
+                r = cli(model)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(model, r.stderr)
+
+    def test_refusal_for_an_unknown_model_lists_what_is_accepted(self):
+        r = cli("mystery-model-1")
+        for name in ("opus", "gemini-3-pro", "deepseek-reasoner", "glm-5"):
+            self.assertIn(name, r.stderr)
+
+    def test_no_name_sits_in_two_tiers(self):
+        with open(os.path.join(PLUGIN, "tiers.json")) as f:
+            families = json.load(f)["families"]
+        seen = {}
+        for tier, names in families.items():
+            for name in names:
+                self.assertIsInstance(name, str)
+                self.assertTrue(name.strip(), tier)
+                self.assertNotIn(name, seen, f"{name} in {seen.get(name)} and {tier}")
+                seen[name] = tier
+
+
+class TestMapForms(Base):
+    def go_cli(self, model, data, **env):
+        path = self.write("map.json", json.dumps(data))
+        return cli(model, AGENT_TIERS_FILE=path, **env)
+
+    def test_unlisted_suffix_of_a_reasoning_name_is_not_reasoning(self):
+        data = {"tiers": {"reasoning": {"claude": "gpt-5"}}}
+        self.assertEqual(self.go_cli("gpt-5-nano", data).returncode, 1)
+        self.assertEqual(self.go_cli("gpt-5-2025-08-07", data).returncode, 0)
+        self.assertEqual(self.go_cli("openai/gpt-5-latest", data).returncode, 0)
+
+    def test_families_apply_when_the_harness_entry_is_todo(self):
+        data = {"tiers": {"reasoning": {"claude": "TODO"}}, "families": {"reasoning": ["glm-5"]}}
+        self.assertEqual(self.go_cli("glm-5", data).returncode, 0)
+
+    def test_longest_name_wins_across_families_and_harness(self):
+        data = {"tiers": {"reasoning": {"claude": "glm-4"}}, "families": {"light": ["glm-4-air"]}}
+        r = self.go_cli("glm-4-air", data)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("light", r.stderr)
+
+    def test_malformed_families_refuse_instead_of_crashing(self):
+        for bad in ("glm-5", 5, {"reasoning": "glm-5"}, {"reasoning": [5, None]}):
+            with self.subTest(bad=bad):
+                r = self.go_cli("glm-5", {"tiers": {}, "families": bad})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("refused", r.stderr)
+
+
 class TestSkillText(unittest.TestCase):
     def test_skill_is_short_and_declares_the_gate(self):
         path = os.path.join(PLUGIN, "skills", "freehand", "SKILL.md")

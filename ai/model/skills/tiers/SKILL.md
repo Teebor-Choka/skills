@@ -35,6 +35,15 @@ model gets its tier's model. For `claude`, a tier the map leaves absent falls ba
 opus. When the map is unreadable or holds no model for the harness, the hook fails open and says so in one
 line. Point `AGENT_TIERS_FILE` at another file to test a map.
 
+`families` is a second, harness-independent list per tier, for harnesses that run a model of any lab
+(opencode, codex, omp). It ships with Anthropic, Google, OpenAI, DeepSeek, z.ai (GLM), Moonshot (Kimi),
+Qwen and MiniMax names. The `freehand` gate reads it; `model-tier-guard` ignores it. A name matches a
+model id when its dash-separated parts occur in the id as one run and only version noise follows (digits,
+`v1`, `latest`, `preview`, `exp`, `beta`, `free`, `thinking`, `1m`), so `gpt-5` does not match
+`gpt-5-nano`. Where two names fit, the longer one decides. List a new model under the tier you judge it
+to be; an unlisted model has no tier. Reasoning means a flagship thinking model, so a hybrid or unrated
+model stays out until you add it.
+
 Each agent file declares its tier in a `tier:` frontmatter key. Its `tools:` list uses Claude Code tool
 names (`Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write`). The per-harness agent adapter, which would map
 the tier and the tools to another harness's names, is not built yet.

@@ -13,12 +13,14 @@ The session model, in order: AGENT_MODEL (env), `model` in the payload, the late
 transcript, else unknown. A subagent (payload `agent_id`) skips the first two and reads its own transcript,
 never the parent's. Entries named like "<synthetic>" and, outside a subagent, sidechain entries are skipped.
 A `/model` command after the last reply makes the model unknown, because a switch writes no assistant entry.
-The tier map is tiers.json (AGENT_TIERS_FILE, AGENT_HARNESS, default "claude"). A session model matches a mapped
-name when the dash-separated parts of the mapped name occur in the id as one run: "opus" matches
-"claude-opus-5-5" and "claude-opus-5-5[1m]". When several tiers match, the longest mapped name decides, so a
-reasoning name that is a prefix of a lighter one ("gpt-5" and "gpt-5-mini") cannot let the lighter one in.
-A model outside the map, such as fable, is refused, because the map is the one place that says which models
-are the reasoning tier.
+The tier map is tiers.json (AGENT_TIERS_FILE, AGENT_HARNESS, default "claude"). A tier names its models in two
+places: the harness entry (`tiers.<tier>.<harness>`, one name) and `families.<tier>` (a list of names that hold
+on every harness, because opencode or codex can run a model of any lab). A session model matches a mapped name
+when the dash-separated parts of the name occur in the id as one run and only version noise follows the run
+(digits, `v1`, latest, preview, exp, beta, free, thinking, 1m): "opus" matches "claude-opus-5-5" and
+"claude-opus-5-5[1m]", "gpt-5" does not match "gpt-5-nano". When several tiers match, the longest mapped name
+decides, so "gpt-5" and "gpt-5-mini" cannot be confused. A model outside the map is refused, because the map is
+the one place that says which models are the reasoning tier.
 
 Harnesses without hooks run `freehand-gate.py --model <id>`: exit 0 when allowed, 1 with the reason on stderr.
 Tests: hooks/tests/test_freehand_gate.py.
@@ -31,6 +33,7 @@ import sys
 SKILL = re.compile(r"/?(?:[\w.-]+:)?freehand", re.IGNORECASE)  # any plugin prefix, a stray leading slash
 COMMAND = re.compile(r"\s*/(?:[\w.-]+:)?freehand(?:\s|$)", re.IGNORECASE)
 MODEL_SWITCH = "<command-name>/model</command-name>"
+NOISE = re.compile(r"\d+|v\d+|1m|latest|preview|exp|beta|free|thinking")  # words that do not change the model
 DEFAULT_MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tiers.json")
 TIERS = ("reasoning", "execution", "light", "speed")
 
@@ -40,25 +43,38 @@ def words(name):
 
 
 def match_length(model, mapped):
-    """Number of parts of `mapped` when its parts occur in `model` as one run, else 0."""
+    """Number of parts of `mapped` when its parts occur in `model` as one run followed only by version noise,
+    else 0. A prefix of the id may be anything (a lab, a route); an unlisted variant ("-nano") is no match."""
     want, have = words(mapped), words(model)
     n = len(want)
-    if n and any(have[i:i + n] == want for i in range(len(have) - n + 1)):
-        return n
+    for i in range(len(have) - n + 1):
+        if n and have[i:i + n] == want and all(NOISE.fullmatch(w) for w in have[i + n:]):
+            return n
     return 0
 
 
 def load_tiers():
-    """({tier: mapped model}, harness, path). Raises on an unreadable map."""
+    """({tier: [mapped models]}, harness, path). Raises on an unreadable or malformed map."""
     harness = os.environ.get("AGENT_HARNESS") or "claude"
     path = os.environ.get("AGENT_TIERS_FILE") or DEFAULT_MAP
     with open(path) as f:
-        tiers = json.load(f)["tiers"]
+        data = json.load(f)
+    tiers, families = data["tiers"], data.get("families", {})
+    if not isinstance(families, dict):
+        raise ValueError("families is not an object")
     found = {}
     for tier in TIERS:
-        value = tiers.get(tier, {}).get(harness) if isinstance(tiers.get(tier), dict) else None
+        names = []
+        entry = tiers.get(tier)
+        value = entry.get(harness) if isinstance(entry, dict) else None
         if isinstance(value, str) and value and value != "TODO":
-            found[tier] = value
+            names.append(value)
+        listed = families.get(tier, [])
+        if not isinstance(listed, list) or not all(isinstance(n, str) and n.strip() for n in listed):
+            raise ValueError(f"families.{tier} is not a list of names")
+        names += [n for n in listed if n not in names]
+        if names:
+            found[tier] = names
     return found, harness, path
 
 
@@ -121,7 +137,7 @@ def verdict(model):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ("freehand refused: the tier map is missing or unreadable. Fix it or set AGENT_TIERS_FILE, then "
                 "retry.")
-    reasoning = tiers.get("reasoning")
+    reasoning = ", ".join(tiers.get("reasoning", []))
     if not reasoning:
         return (f"freehand refused: the tier map {path} has no reasoning model for harness {harness}. Set one "
                 f"(a TODO entry counts as none), then retry.")
@@ -129,17 +145,17 @@ def verdict(model):
         return ("freehand refused: cannot tell which model this session runs. Send one normal message first, "
                 "or set AGENT_MODEL, then retry.")
     # The longest mapped name that fits decides, so "gpt-5-mini" is its own tier, not the "gpt-5" one.
-    fits = sorted(((match_length(model, tiers[t]), t) for t in TIERS if t in tiers), reverse=True)
+    fits = sorted(((match_length(model, name), t) for t in TIERS for name in tiers.get(t, [])), reverse=True)
     fits = [f for f in fits if f[0]]
-    tier = fits[0][1] if fits and (len(fits) == 1 or fits[0][0] > fits[1][0]) else None
+    tier = fits[0][1] if fits and all(f[1] == fits[0][1] for f in fits if f[0] == fits[0][0]) else None
     if tier == "reasoning":
         return ""
     if tier:
         return (f"freehand refused: the session model {model} is tier {tier}. freehand needs the reasoning "
-                f"tier (model {reasoning} on harness {harness}). Switch the model, then retry.")
+                f"tier (models {reasoning}). Switch the model, then retry.")
     return (f"freehand refused: the session model {model} is not in the tier map {path} for harness "
-            f"{harness}, so it is not known to be the reasoning tier (model {reasoning}). Switch the model, "
-            f"then retry.")
+            f"{harness}, so it is not known to be the reasoning tier (models {reasoning}). Switch the model, "
+            f"or add this one to families.reasoning, then retry.")
 
 
 def reply(event, reason):
