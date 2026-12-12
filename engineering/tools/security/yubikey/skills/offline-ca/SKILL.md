@@ -29,8 +29,10 @@ Tails ceremony. Commands, flags, and stop conditions: `references/runbook.md`.
 
 ## Operating contract
 
-- **Privacy warning.** State before the first step that anything relayed into the session (serial numbers, subjects,
-  paths, command output) stays in session context. Prefer an air-gapped local model; relay only what a check needs.
+- **Privacy, Post-Quantum, and Post-AI notices.** State before starting: relayed serials, subjects, and outputs enter
+  session logs (prefer an air-gapped local model); classical P-384 roots face NIST IR 8547 deprecation after 2030 (use
+  Path B `ML-DSA-87` with symmetric AES-256 offline fallback for 10-year PQ roots); never touch root custody media from
+  workstations running autonomous AI agents.
 - **No secrets in chat or argv.** Never ask for, read, log, or pass on the command line any PIN, PUK, management key
   (`--pin`, `-P`, `--puk`, `-p`, `--new-pin`, `-n`, `--new-puk`, `--new-management-key`, `-m`), or backup passphrase.
   If a user pastes one, do not repeat it.

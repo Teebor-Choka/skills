@@ -26,3 +26,7 @@ Re-check time-sensitive details here before relying on them.
 - GitHub passkeys: https://docs.github.com/en/authentication/authenticating-with-a-passkey/about-passkeys
 - GitHub 2FA: https://docs.github.com/en/authentication/securing-your-account-with-two-factor-authentication-2fa/configuring-two-factor-authentication
 - GitHub commit verification: https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification
+- KeePassXC YubiKey OTP Slot 2 Challenge-Response & KDBX 4 (Argon2id + AES-256/ChaCha20): https://keepassxc.org/docs/
+- Google DeepMind CaMeL (defeating prompt injection via external capability boundaries, 2025): https://arxiv.org/abs/2503.18813
+- Anthropic threat intelligence & Project Glasswing / Claude Mythos cyber disclosures (2025-2026): https://www.anthropic.com
+- Yubico Firmware 5.8 / CTAP 2.3 human-in-the-loop authorization (2026): https://www.yubico.com

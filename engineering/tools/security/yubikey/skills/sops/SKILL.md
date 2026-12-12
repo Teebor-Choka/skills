@@ -26,8 +26,10 @@ Harvest-Now-Decrypt-Later (HNDL) targets under NIST IR 8547 (ECC/RSA deprecated 
 
 ## Operating contract
 
-- **Privacy warning.** State before starting that hostnames, GCP project IDs, key URIs, and paths enter session logs.
-  Prefer a local model when sensitive.
+- **Privacy, Post-Quantum, and Post-AI notices.** State before starting: hostnames, GCP project IDs, key URIs, and paths
+  enter session logs (prefer a local model when sensitive); Git-committed secrets require PQ-safe backends or Shamir
+  2-of-2; never expose `VAULT_TOKEN`, ADC, or `SOPS_AGE_KEY` to autonomous AI agent environments. Offload `age1pq1...`
+  private keys to KeePassXC (KDBX 4 + YubiKey OTP Slot 2 `--touch`) with an offline symmetric AES-256 recovery fallback.
 - **No secrets in chat, argv, or state.** Never ask for, print, log, or pass on the CLI any `VAULT_TOKEN`, ADC JSON,
   `AGE-SECRET-KEY-*`, PIN, passphrase, or decrypted output.
 - **State the trust boundary before starting** (details in `references/runbook.md`): ADC and `VAULT_TOKEN` are software
