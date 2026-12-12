@@ -42,9 +42,8 @@ on privileged hosts, and isolate agent sandboxes from credential sockets). Detai
   recollection: a claim that a step is done needs the read-back or the script's own check.
 - Use full 40-character fingerprints. Treat stray strings that look like `cccccd…` typed into a reply as noise from a touched
   key's OTP slot, and re-ask.
-- A prompt that names no secret is a guess. Ask the user to read the window title, or for a photo, before they type.
-- Format of every step to the user: a short explainer, the physical steps as a numbered list, then the progress bar
-  (`scripts/progress.sh`).
+- A prompt that names no secret is a guess. Ask the user to read the window title, or for a photo, before typing.
+- Format each step: a short explainer, numbered physical steps, then `scripts/progress.sh`.
 
 ## Who runs what
 
