@@ -20,11 +20,12 @@ MAP = {"tiers": {"light": {"claude": "haiku"}, "execution": {"claude": "sonnet"}
 
 
 def run_hook(payload=None, raw=None, env=None, args=()):
+    base = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}
     return subprocess.run(
         [sys.executable, HOOK, *args],
         input=raw if raw is not None else json.dumps(payload),
         capture_output=True, text=True, timeout=20,
-        env={**os.environ, "AGENT_HARNESS": "claude", **(env or {})},
+        env={**base, "AGENT_HARNESS": "claude", **(env or {})},
     )
 
 
@@ -130,6 +131,46 @@ class TestSkillTool(Base):
         self.assert_denied(self.go(self.skill_call(transcript=t), AGENT_MODEL=SONNET), SONNET)
         self.assert_silent(self.go(self.skill_call(transcript=self.transcript(SONNET)), AGENT_MODEL=OPUS))
 
+    def test_model_switch_after_the_last_reply_makes_the_model_unknown(self):
+        t = self.write("switch.jsonl", assistant(OPUS) + "\n" + json.dumps(
+            {"type": "user", "message": {"role": "user", "content":
+             "<command-name>/model</command-name>\n<command-args>sonnet</command-args>"}}) + "\n")
+        self.assert_denied(self.go(self.skill_call(transcript=t)), "cannot tell")
+        self.assert_blocked(self.go(self.prompt("/freehand", t)), "cannot tell")
+
+    def test_a_reply_after_the_switch_settles_the_model_again(self):
+        switch = json.dumps({"type": "user", "message": {"role": "user", "content":
+                             "<command-name>/model</command-name>"}})
+        t = self.write("switch2.jsonl", "\n".join([assistant(SONNET), switch, assistant(OPUS)]) + "\n")
+        self.assert_silent(self.go(self.skill_call(transcript=t)))
+
+    def test_prefix_case_whitespace_and_slash_variants_are_gated(self):
+        t = self.transcript(SONNET)
+        for skill in ("Freehand", " model:freehand ", "other:freehand", "/freehand", "FREEHAND"):
+            with self.subTest(skill=skill):
+                self.assert_denied(self.go(self.skill_call(skill, t)), SONNET)
+
+    def test_prompt_variants_are_gated(self):
+        t = self.transcript(SONNET)
+        for text in ("  /freehand", "/Freehand x", "/other:freehand", "/freehand\nmore", "\n/freehand"):
+            with self.subTest(text=text):
+                self.assert_blocked(self.go(self.prompt(text, t)), SONNET)
+
+    def test_invalid_utf8_and_deep_nesting_never_crash_the_gate(self):
+        deep = '{"type":"assistant","message":' + "[" * 200000 + "\n"
+        t = self.write("bad.jsonl", "")
+        with open(t, "wb") as f:
+            f.write(b'\xff\xfe {"type":"assistant"}\n' + deep.encode() + assistant(OPUS).encode() + b"\n")
+        r = self.go(self.skill_call(transcript=t))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertTrue(r.stdout == "" or "deny" in r.stdout)
+
+    def test_internal_error_still_denies(self):
+        deep = '{"type":"assistant","message":' + "[" * 200000 + "}\n"
+        t = self.write("deep.jsonl", deep)
+        self.assert_denied(self.go(self.skill_call(transcript=t)), "gate failed")
+
     def test_other_skills_and_lookalikes_are_ignored(self):
         t = self.transcript(HAIKU)
         for skill in ("tiers", "model:tiers", "freehandle", "my-freehand", ""):
@@ -155,6 +196,29 @@ class TestSubagents(Base):
     def test_subagent_without_transcript_does_not_inherit_the_parent(self):
         parent = self.transcript(OPUS)
         self.assert_denied(self.go(self.skill_call(transcript=parent, agent_id="missing")), "cannot tell")
+
+    def test_env_and_payload_model_do_not_rescue_a_subagent(self):
+        parent = self.transcript(OPUS)
+        self.write("session/subagents/agent-a3.jsonl", assistant(HAIKU) + "\n")
+        call = self.skill_call(transcript=parent, agent_id="a3", model=OPUS)
+        self.assert_denied(self.go(call, AGENT_MODEL=OPUS), HAIKU)
+
+    def test_agent_id_cannot_climb_out_of_the_subagent_directory(self):
+        parent = self.transcript(SONNET)
+        self.write("elsewhere.jsonl", assistant(OPUS) + "\n")
+        self.assert_denied(self.go(self.skill_call(transcript=parent, agent_id="../../elsewhere")), "cannot tell")
+
+    def test_sidechain_lines_in_the_parent_are_not_the_session_model(self):
+        lines = [assistant(OPUS), json.dumps({"type": "assistant", "isSidechain": True,
+                                              "message": {"model": HAIKU}})]
+        t = self.write("side.jsonl", "\n".join(lines) + "\n")
+        self.assert_silent(self.go(self.skill_call(transcript=t)))
+
+    def test_subagent_transcript_lines_are_sidechain_and_still_count(self):
+        parent = self.transcript(OPUS)
+        line = json.dumps({"type": "assistant", "isSidechain": True, "message": {"model": HAIKU}})
+        self.write("session/subagents/agent-a4.jsonl", line + "\n")
+        self.assert_denied(self.go(self.skill_call(transcript=parent, agent_id="a4")), HAIKU)
 
 
 class TestTypedCommand(Base):
@@ -229,6 +293,43 @@ class TestCommandLine(Base):
         r = run_hook(raw="", env={"AGENT_TIERS_FILE": self.tiers}, args=("--model",))
         self.assertEqual(r.returncode, 1)
 
+    def test_equals_form_is_a_check_too(self):
+        r = run_hook(raw="", env={"AGENT_TIERS_FILE": self.tiers}, args=("--model=" + HAIKU,))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("light", r.stderr)
+        ok = run_hook(raw="", env={"AGENT_TIERS_FILE": self.tiers}, args=("--model=" + OPUS,))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+
+class TestMatching(Base):
+    """A mapped name is a run of parts inside the id, and the longest mapped name decides."""
+
+    def with_map(self, tiers, harness="codex"):
+        path = self.write("m2.json", json.dumps({"tiers": {t: {harness: m} for t, m in tiers.items()}}))
+        return {"AGENT_TIERS_FILE": path, "AGENT_HARNESS": harness}
+
+    def cli(self, model, env):
+        return run_hook(raw="", env=env, args=("--model", model))
+
+    def test_a_lighter_model_that_extends_the_reasoning_name_is_not_reasoning(self):
+        env = self.with_map({"reasoning": "gpt-5", "light": "gpt-5-mini"})
+        self.assertEqual(self.cli("gpt-5-mini", env).returncode, 1)
+        self.assertEqual(self.cli("gpt-5", env).returncode, 0)
+
+    def test_extension_of_reasoning_name_with_no_lighter_entry_still_counts(self):
+        env = self.with_map({"reasoning": "gpt-5"})
+        self.assertEqual(self.cli("gpt-5-2026-12-01", env).returncode, 0)
+
+    def test_parts_must_stay_together_and_in_order(self):
+        env = self.with_map({"reasoning": "claude-opus-5-5"})
+        self.assertEqual(self.cli("claude-opus-1-5", env).returncode, 1)
+        self.assertEqual(self.cli("5-5-opus-claude", env).returncode, 1)
+        self.assertEqual(self.cli("claude-opus-5-5-20261201", env).returncode, 0)
+
+    def test_same_name_in_two_tiers_is_ambiguous_and_refused(self):
+        env = self.with_map({"reasoning": "gpt-5", "execution": "gpt-5"})
+        self.assertEqual(self.cli("gpt-5", env).returncode, 1)
+
 
 class TestWiring(unittest.TestCase):
     def manifest(self):
@@ -245,10 +346,14 @@ class TestWiring(unittest.TestCase):
     def test_rendered_hooks_cover_both_events(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as f:
             rendered = json.load(f)["hooks"]
-        pre = [m for g in rendered.get("PreToolUse", []) for m in [g["matcher"]] if m == "Skill"]
-        self.assertEqual(pre, ["Skill"])
-        commands = json.dumps(rendered.get("UserPromptSubmit", []))
-        self.assertIn("freehand-gate.py", commands)
+        skill = [g for g in rendered.get("PreToolUse", []) if g.get("matcher") == "Skill"]
+        self.assertEqual(len(skill), 1)
+        self.assertIn("freehand-gate.py", json.dumps(skill[0]))
+        self.assertIn("freehand-gate.py", json.dumps(rendered.get("UserPromptSubmit", [])))
+
+    def test_script_is_executable(self):
+        # the rendered hook runs it by path; a missing bit is exit 126, which Claude Code does not block on
+        self.assertTrue(os.access(HOOK, os.X_OK))
 
 
 class TestSkillText(unittest.TestCase):
