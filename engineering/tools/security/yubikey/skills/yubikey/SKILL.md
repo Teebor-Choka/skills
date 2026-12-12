@@ -2,11 +2,13 @@
 name: yubikey
 description: >
   Set up, verify or repair YubiKey-backed SSH, GPG, FIDO2 and commit signing. Use only when
-  the user asks. Not for OTP, PIV smart-card login, other tokens, or generic SSH key rotation. For an offline CA root key on PIV, use the piv-ca skill.
+  the user asks. Not for OTP, PIV smart-card login, other tokens, or generic SSH key rotation.
+  For repository secrets with SOPS, use the sops skill. For an offline CA root (PIV or ML-DSA),
+  use the offline-ca skill.
 license: MIT
 compatibility: any
 metadata:
-  version: "0.3.0"
+  version: "1.0.0"
 ---
 
 # YubiKey hardware keys
@@ -28,7 +30,8 @@ A hosted model is acceptable only if the user accepts that exposure.
 - Never ask for, read, log, or store a PIN, Admin PIN, Reset Code, passphrase, or recovery code. The user types them at the
   prompt. If a user pastes one anyway, do not repeat it.
 - The agent has no terminal for prompts. Scripts that prompt run in the user's own terminal window (or on Tails). In
-  session, the agent asks each physical confirmation through the question dialog and runs only the non-interactive scripts.
+  session, ask each physical confirmation interactively (Claude Code: AskUserQuestion; Antigravity: ask_question) and
+  run only the non-interactive scripts.
 - Before every physical action (plug, unplug, touch, format, flash, write), wait for the user's answer. Never chain steps.
 - Ask for explicit confirmation immediately before each irreversible command: `keytocard`, `revkey`, `ykman openpgp reset`,
   `ykman fido reset`, key-attribute changes on a card that holds keys, primary-key revocation, destroying a backup.
@@ -57,7 +60,7 @@ Ask only for what is missing. Read `references/inputs.md` for the seven inputs (
 
 ## Quick start
 
-1. Ask Claude to set up YubiKey hardware keys. It asks the inputs, then walks the phases in order.
+1. Ask the agent to set up YubiKey hardware keys. It asks the inputs, then walks the phases in order.
    Read `references/quick-start.md` for the per-phase summary (steps 2 to 5) when the user asks for the overview.
 
 Type PINs and passphrases only in your own terminal or on Tails, never in the chat.
@@ -77,7 +80,7 @@ Each phase has an exit check. Do not start the next phase until it passes.
    of B2) and `c-check.sh` pass for every key; `ssh -T`
    greets the user with each key; GitHub shows the keys, the GPG key, and two security keys with recovery codes saved; a
    test signed commit shows `Good signature`.
-4. **D. SOPS and KMS** (optional, skippable; the `sops-kms` skill holds it and its exit check). Phase E does not wait for D.
+4. **D. SOPS secrets** (optional, skippable; the `sops` skill holds it and its exit check). Phase E does not wait for D.
 5. **E. Recovery readiness** (`references/recovery.md`). Exit: the user can say where the root key, stick 1, stick 2 and
    the recovery codes are, and has read the loss runbook once.
 
@@ -107,4 +110,5 @@ Read `references/state.md` for the full done-means list; every item must hold be
 | `references/sources.md`       | Citing or re-checking a claim.                                                     |
 
 `tests/rehearse-ceremony.sh` and `tests/rehearse-steps.sh` rehearse the scripts with stubs and a software keyring (no card).
-Run both after any script change.
+`tests/hardware-yubikey.sh` runs read-only checks against a plugged-in YubiKey when `YKHK_ALLOW_HARDWARE_TESTS=1` is set.
+Run both rehearsal scripts after any script change.

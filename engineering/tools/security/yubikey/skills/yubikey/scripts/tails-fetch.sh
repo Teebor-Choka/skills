@@ -19,7 +19,7 @@ if [ ! -f "$img" ]; then
   curl -fL --retry 3 -o "$img.part" "$url" || die "download failed"
   mv "$img.part" "$img"
 fi
-got=$(shasum -a 256 "$img" | cut -d' ' -f1)
+got=$(sha "$img" | cut -d' ' -f1)
 [ "$got" = "$sha" ] || die "sha256 mismatch: got $got, expected $sha"
 say "sha256 ok"
 
@@ -28,12 +28,13 @@ curl -fsSL -o tails-signing.key https://tails.net/tails-signing.key || die "cann
 GNUPGHOME=$(mktemp -d)
 export GNUPGHOME
 chmod 700 "$GNUPGHOME"
+trap 'gpgconf --kill all 2>/dev/null || true; rm -rf "$GNUPGHOME"' EXIT INT TERM
 gpg --batch --quiet --import tails-signing.key 2>/dev/null
 gpg --batch --with-colons --fingerprint 2>/dev/null | awk -F: '/^fpr:/ {print $10}' | grep -qx "$TAILS_FPR" ||
   die "signing key fingerprint is not $TAILS_FPR. Compare with https://tails.net/doc/about/openpgp_keys/"
 # VALIDSIG: field 3 is the signing (sub)key, the last field is the primary key fingerprint.
 gpg --batch --status-fd 1 --verify "$img.sig" "$img" 2>/dev/null |
-  awk -v p="$TAILS_FPR" '$2=="VALIDSIG" && $NF==p {ok=1} $2~/^(BADSIG|ERRSIG|REVKEYSIG)$/ {bad=1} END {exit !(ok && !bad)}' ||
+  awk -v p="$TAILS_FPR" '$2=="VALIDSIG" && $NF==p {ok=1} $2~/^(BADSIG|ERRSIG|REVKEYSIG|EXPSIG|EXPKEYSIG|KEYEXPIRED|SIGEXPIRED|KEYREVOKED)$/ {bad=1} END {exit !(ok && !bad)}' ||
   die "signature check failed"
 say "OpenPGP signature ok (key $TAILS_FPR)"
 say "Verified image: $out/$img"

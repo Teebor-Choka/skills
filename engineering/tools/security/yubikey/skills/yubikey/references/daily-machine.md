@@ -13,11 +13,12 @@ Phase C, after the ceremony. The agent can run the read-only checks. The user ty
 
 ## Tools
 
-Needed: GnuPG 2.2 or later, OpenSSH 8.4 or later **with FIDO2**, `ykman`, a pinentry. On macOS, Apple's `/usr/bin/ssh` and
-`ssh-keygen` cannot load FIDO2 keys ("Cannot download keys without provider"), so put a nixpkgs or Homebrew `openssh` ahead
-of it. The nixpkgs OpenSSH 10.5 loads the provider. On Nix, add `openssh`, `gnupg` and `yubikey-manager` to `home.packages`.
-On Debian or Ubuntu: `gnupg scdaemon pcscd yubikey-manager openssh-client pinentry-curses libu2f-udev`, with `pcscd` enabled and
-`disable-ccid` in `~/.gnupg/scdaemon.conf` (otherwise `ykman` and GnuPG fight for the key: "card busy").
+Needed: GnuPG 2.4 or later (and GPGME 2.3.1 or later for apps linking GPGME, fixing CVE-2026-129975), OpenSSH 10.0 or later
+**with FIDO2 and hybrid post-quantum KEX** (`mlkem768x25519-sha256`, default from OpenSSH 10.0; `WarnWeakCrypto` from 10.1),
+`ykman` 5.x, a pinentry. On macOS, Apple's `/usr/bin/ssh` and `ssh-keygen` cannot load FIDO2 keys ("Cannot download keys
+without provider"), so put a nixpkgs or Homebrew `openssh` ahead of it. On Nix, add `openssh`, `gnupg` and `yubikey-manager`
+to `home.packages`. On Debian or Ubuntu: `gnupg scdaemon pcscd yubikey-manager openssh-client pinentry-curses libu2f-udev`,
+with `pcscd` enabled and `disable-ccid` in `~/.gnupg/scdaemon.conf` (otherwise `ykman` and GnuPG fight for the key: "card busy").
 
 ## Import and check
 

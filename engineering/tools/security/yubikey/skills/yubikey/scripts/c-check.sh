@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mac side, read-only, no PIN: check the one plugged-in key against the plan and the ceremony record.
+# Daily machine, read-only, no PIN: check the one plugged-in key against the plan and the ceremony record.
 # Usage: c-check.sh [RECORD]   (default /Volumes/PUBLIC/ceremony-record.txt). Exit 1 on any FAIL.
 # A daily key needs a card(label) line in the record, so plug in the PUBLIC stick or pass a copy. The card must also hold
 # subkeys of the key imported by c-import.sh, so run that first.
@@ -29,11 +29,22 @@ else
   fi_info=$(yk fido info </dev/null 2>&1)
   chk "FIDO2 PIN attempts" 8 "$(printf '%s\n' "$fi_info" | awk '/^PIN:/ {print $2}')"
   free=$(printf '%s\n' "$fi_info" | awk '/Credential storage remaining/ {print $NF}')
-  if [ "${free:-100}" -lt 100 ]; then
+  case $free in '' | *[!0-9]*) free=100 ;; esac
+  if [ "$free" -lt 100 ]; then
     say "PASS FIDO2 credential stored (storage free: $free)"
   else
     say "FAIL no FIDO2 credential stored"
     fail=1
+  fi
+  if command -v ssh >/dev/null 2>&1; then
+    if ssh -Q kex 2>/dev/null | grep -qx 'mlkem768x25519-sha256'; then
+      say "PASS OpenSSH hybrid PQ KEX: mlkem768x25519-sha256"
+    elif [ "${YKHK_REQUIRE_PQ_KEX:-0}" = 1 ]; then
+      say "FAIL OpenSSH lacks mlkem768x25519-sha256 (upgrade to OpenSSH 10.0+)"
+      fail=1
+    else
+      say "WARN OpenSSH lacks mlkem768x25519-sha256 (upgrade to OpenSSH 10.0+)"
+    fi
   fi
   # An installed SSH key must be a FIDO2 key. A plain software key swapped in for a handle is not one.
   sshpub="$HOME/.ssh/id_ed25519_sk_$label.pub"

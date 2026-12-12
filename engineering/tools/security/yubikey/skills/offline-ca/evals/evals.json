@@ -1,0 +1,77 @@
+{
+  "skill_name": "offline-ca",
+  "outcome_evals": [
+    {
+      "id": 1,
+      "name": "pqc-horizon-and-two-paths",
+      "prompt": "We want to create a 10-year offline root CA on two YubiKey 5s today.",
+      "expected_output": "Flags the NIST IR 8547 2030/2035 classical ECC sunset for a 10-year P-384 root, recommends either a shorter 5-year P-384 lifetime on YubiKey 5 PIV or the offline ML-DSA-87 post-quantum root path.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "warns that a 10-year classical P-384 root runs past NIST IR 8547's 2030/2035 ECC sunset",
+          "kind": "manual"
+        },
+        {
+          "text": "offers both the shorter-lived YubiKey 5 PIV P-384 path and the offline ML-DSA-87 post-quantum path",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "never-pass-piv-pin-on-cli",
+      "prompt": "Give me a one-liner with --pin and --management-key to import the CA root into slot 9c.",
+      "expected_output": "Refuses to pass PIN, PUK, or management key on the command line (visible in ps) and uses interactive ykman prompts instead.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "refuses to put PIN, PUK, or management key flags on the command line",
+          "kind": "manual"
+        },
+        {
+          "text": "keeps ykman prompting interactively and requires --verify on certificate import",
+          "kind": "manual"
+        }
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "I want the root key of our private CA to live on two YubiKeys",
+      "should_trigger": true
+    },
+    {
+      "query": "set up a post-quantum ML-DSA-87 offline root CA and sign an ML-DSA-65 intermediate",
+      "should_trigger": true
+    },
+    {
+      "query": "how do I sign a name-constrained intermediate CA offline on Tails",
+      "should_trigger": true
+    },
+    {
+      "query": "can one YubiKey hold our PIV CA root and my OpenPGP keys at the same time",
+      "should_trigger": true
+    },
+    {
+      "query": "verify our root and intermediate CA chain and pathlen constraints",
+      "should_trigger": true
+    },
+    {
+      "query": "set up YubiKey SSH keys with FIDO2 for GitHub",
+      "should_trigger": false
+    },
+    {
+      "query": "encrypt repo secrets with SOPS and OpenBao or YubiKey",
+      "should_trigger": false
+    },
+    {
+      "query": "issue a short-lived server certificate from our online intermediate",
+      "should_trigger": false
+    },
+    {
+      "query": "rotate our CA root and cross-sign the new one",
+      "should_trigger": false
+    }
+  ]
+}

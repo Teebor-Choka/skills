@@ -179,14 +179,21 @@
               touch $out
             '';
 
-          # The yubikey rehearsals: the ceremony and step scripts against a stub ykman and ssh-keygen and a
-          # software keyring, no card. b4 needs a pty: util-linux `script` on Linux, the system one on darwin.
+          # The yubikey plugin rehearsals (yubikey, sops, offline-ca): run locally with real gnupg,
+          # openssh, sops, age, openbao, and openssl plus stub ykman/gcloud (no physical YubiKey).
+          # Hardware tests (tests/hardware-*.sh) are opt-in and skipped unless YKHK_ALLOW_HARDWARE_TESTS=1.
           yubikey =
             pkgs.runCommand "yubikey-tests"
               {
                 nativeBuildInputs = [
                   pkgs.gnupg
                   pkgs.openssh
+                  pkgs.sops
+                  pkgs.age
+                  pkgs.openbao
+                  pkgs.openssl
+                  pkgs.jq
+                  pkgs.git
                   pkgs.coreutils
                   pkgs.findutils
                   pkgs.diffutils
@@ -200,11 +207,16 @@
               ''
                 export HOME=$TMPDIR
                 ${pkgs.lib.optionalString pkgs.stdenv.isDarwin "export PATH=$PATH:/usr/bin # BSD script(1): nixpkgs ships none for darwin"}
-                cp -r ${self}/engineering/tools/security/yubikey/skills/yubikey skill
-                chmod -R u+w skill
-                patchShebangs skill
-                sh skill/tests/rehearse-ceremony.sh
-                sh skill/tests/rehearse-steps.sh
+                cp -r ${self}/engineering/tools/security/yubikey/skills skills
+                chmod -R u+w skills
+                patchShebangs skills
+                sh skills/yubikey/tests/rehearse-ceremony.sh
+                sh skills/yubikey/tests/rehearse-steps.sh
+                sh skills/yubikey/tests/hardware-yubikey.sh
+                bash skills/sops/tests/rehearse-sops.sh
+                sh skills/sops/tests/hardware-sops-yubikey.sh
+                bash skills/offline-ca/tests/rehearse-ca.sh
+                sh skills/offline-ca/tests/hardware-piv-ca.sh
                 touch $out
               '';
 

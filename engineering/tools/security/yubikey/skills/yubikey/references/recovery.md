@@ -56,7 +56,7 @@ Work on the other daily key meanwhile.
    to B8). Never copy credentials from the remaining key.
 7. Register the replacement on GitHub. Update the team registry if one exists (`team.md`).
 
-If the key was in a lost laptop, also revoke that laptop's credentials, including ADC (the `sops-kms` skill).
+If the key was in a lost laptop, also revoke that laptop's credentials, including ADC or OpenBao tokens (the `sops` skill).
 
 ## Both daily keys lost or stolen
 
@@ -120,7 +120,7 @@ expires cannot be retired when its revocation does not reach every verifier. Use
 command: only the script enforces this.
 
 1. Boot Tails offline, plug in stick 3, copy and check the scripts as in `ceremony.md` part B step 2, then run
-   `sh ~/scripts/renew-start.sh FINGERPRINT`. FINGERPRINT is the primary fingerprint from your paper record. The script
+   `sh ~/scripts/renew-start.sh FINGERPRINT /media/amnesia/PUBLIC DIGEST`. FINGERPRINT and DIGEST are from your paper record. The script
    builds the RAM keyring from `public.asc` and stops unless the stick holds exactly that one primary key. Then plug in the
    root card and run `gpg --card-status`.
 2. List the subkeys and copy the full 40-character fingerprint of each one to change:

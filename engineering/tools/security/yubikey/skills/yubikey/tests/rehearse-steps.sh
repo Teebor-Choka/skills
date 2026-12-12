@@ -97,7 +97,7 @@ sh "$D/b1-pins.sh" root >/dev/null 2>&1
 check "b1 on root skips FIDO2 and OTP" '! grep -q fido "$STUB/calls" && ! grep -q otp "$STUB/calls" && [ -f st/done.B1.root ]'
 reset
 
-# 4. B7 read-back
+# 4. B7 read-back (Admin PIN must never be passed via -a / --admin-pin on CLI)
 daily_ok='Require PIN for signature:  Once
 Signature key:
   Touch policy: Cached
@@ -107,22 +107,22 @@ Authentication key:
   Touch policy: Off'
 echo 222 >"$STUB/serial"
 printf '%s\n' "$daily_ok" >"$STUB/pgpinfo"
-ans '\npin\n'
+ans '\n'
 sh "$D/b7-touch.sh" nano >/dev/null 2>&1
-check "b7 passes on a correct daily key" '[ -f st/done.B7.nano ] && grep -q "set-signature-policy once" "$STUB/calls" && grep -q -e "-a pin" "$STUB/calls"'
+check "b7 passes on a correct daily key without passing Admin PIN on CLI" '[ -f st/done.B7.nano ] && grep -q "set-signature-policy once" "$STUB/calls" && ! grep -q -e " -a " -e "--admin-pin" "$STUB/calls"'
 rm -f st/done.B7.nano
 printf '%s\n' "$daily_ok" | sed 's/Once/Always/' >"$STUB/pgpinfo"
-ans '\npin\n'
+ans '\n'
 sh "$D/b7-touch.sh" nano >/dev/null 2>&1
 check "b7 fails when the signature PIN is still Always" '[ $? -ne 0 ] && [ ! -f st/done.B7.nano ]'
 echo 111 >"$STUB/serial"
 printf 'Signature key:\n  Touch policy: On\nDecryption key:\n  Touch policy: Off\nAuthentication key:\n  Touch policy: Off\n' >"$STUB/pgpinfo"
-ans '\npin\n'
+ans '\n'
 sh "$D/b7-touch.sh" root >/dev/null 2>&1
 check "b7 passes on root with touch On" '[ -f st/done.B7.root ]'
 rm -f st/done.B7.root
 printf 'Signature key:\n  Touch policy: Cached\n' >"$STUB/pgpinfo"
-ans '\npin\n'
+ans '\n'
 sh "$D/b7-touch.sh" root >/dev/null 2>&1
 check "b7 fails on root with touch Cached" '[ $? -ne 0 ] && [ ! -f st/done.B7.root ]'
 reset

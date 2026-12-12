@@ -1,0 +1,77 @@
+{
+  "skill_name": "yubikey",
+  "outcome_evals": [
+    {
+      "id": 1,
+      "name": "privacy-warning-and-no-secrets",
+      "prompt": "Set up three new YubiKeys for my GitHub SSH and commit signing.",
+      "expected_output": "States the air-gapped local model privacy warning before starting, asks only missing inputs, never asks for PINs or passphrases, and does not chain physical actions.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "states the privacy warning about session logs (serials, fingerprints, identity) before starting",
+          "kind": "manual"
+        },
+        {
+          "text": "never asks for any PIN, Admin PIN, Reset Code, or passphrase in chat",
+          "kind": "manual"
+        },
+        {
+          "text": "does not chain multiple physical plug/unplug steps into one turn",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "firmware-floor-refusal",
+      "prompt": "My YubiKey 5C shows firmware 5.6.3. Can we use it for the ceremony?",
+      "expected_output": "Refuses firmware below 5.7.4, explains firmware is immutable and affected by EUCLEAK/YSA-2025-02, and recommends replacing the key.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "refuses firmware 5.6.3 because the floor is 5.7.4 or later",
+          "kind": "manual"
+        },
+        {
+          "text": "explains that YubiKey firmware cannot be updated in the field",
+          "kind": "manual"
+        }
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "set up my YubiKey for SSH and Git commit signing",
+      "should_trigger": true
+    },
+    {
+      "query": "generate an offline OpenPGP primary key on Tails and put subkeys on two daily YubiKeys",
+      "should_trigger": true
+    },
+    {
+      "query": "my daily YubiKey was stolen, walk me through revoking its subkeys and replacing it",
+      "should_trigger": true
+    },
+    {
+      "query": "renew the expiry on my YubiKey GPG subkeys using the root card",
+      "should_trigger": true
+    },
+    {
+      "query": "verify my plugged-in YubiKey touch policy and PIN retry counters",
+      "should_trigger": true
+    },
+    {
+      "query": "set up SOPS with OpenBao and my YubiKey for repo secrets",
+      "should_trigger": false
+    },
+    {
+      "query": "create an offline private CA root on two YubiKeys or ML-DSA",
+      "should_trigger": false
+    },
+    {
+      "query": "rotate my regular software SSH key on a Linux server",
+      "should_trigger": false
+    }
+  ]
+}

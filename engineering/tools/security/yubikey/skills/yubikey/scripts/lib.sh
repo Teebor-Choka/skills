@@ -74,7 +74,11 @@ nix_bin() {
   done
   return 1
 }
-yk() { run_tool ykman yubikey-manager "$@"; }
+# Unset Python overrides so a Nix dev-shell PYTHONPATH for another Python minor version cannot break ykman's cryptography import.
+yk() { (
+  unset PYTHONPATH PYTHONHOME
+  run_tool ykman yubikey-manager "$@"
+); }
 
 # ver_ge A B: true when version A >= B
 ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]; }
@@ -93,7 +97,7 @@ A2|Tails stick
 A3|Format sticks
 B|Ceremony
 C|Daily machine
-D|SOPS and KMS (optional, sops-kms skill)
+D|SOPS secrets (optional, sops skill)
 E|Recovery
 LIST
 }

@@ -12,6 +12,8 @@ need_done "B1.$root"
 ask_card "$root"
 cs=$(gpg --card-status 2>/dev/null)
 attrs() { printf '%s\n' "$cs" | awk -F': *' '/^Key attributes/ {print $2; exit}' | awk '{print $1}'; }
+holds_keys() { printf '%s\n' "$cs" | grep -E '^(Signature|Encryption|Authentication) key' | grep -vq '\[none\]'; }
+if holds_keys; then die "$root already holds OpenPGP keys. Moving the primary key or changing attributes would overwrite them. Stop and check."; fi
 if [ "$(attrs)" != ed25519 ]; then
   say "The root card's Signature slot is '$(attrs)'. Set it to Curve25519 first:"
   say "    admin   then   key-attr   then pick ECC and Curve 25519 for the Signature slot, Admin PIN, then quit"
