@@ -56,6 +56,13 @@ chmod +x "$tmp/stub-good/ykman" "$tmp/stub-old/ykman"
 ok "ca-check-env passes with modern ykman + OpenSSL 3.5+" 0 "$(PATH="$tmp/stub-good:$PATH" sh "$scripts/ca-check-env.sh" --mode both >/dev/null 2>&1 && echo 0 || echo 1)"
 ok "ca-check-env fails closed when ykman lacks --verify" 1 "$(PATH="$tmp/stub-old:$PATH" sh "$scripts/ca-check-env.sh" --mode p384 >/dev/null 2>&1 && echo 0 || echo 1)"
 
+mkdir -p "$tmp/net-on" "$tmp/net-off"
+printf '#!/bin/sh\necho "default via 10.0.0.1 dev eth0"\n' >"$tmp/net-on/ip"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/net-off/ip"
+chmod +x "$tmp/net-on/ip" "$tmp/net-off/ip"
+ok "ca-check-env --require-offline fails when default route exists" 1 "$(PATH="$tmp/net-on:$tmp/stub-good:$PATH" sh "$scripts/ca-check-env.sh" --require-offline --mode mldsa87 >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "ca-check-env --require-offline passes with no default route" 0 "$(PATH="$tmp/net-off:$tmp/stub-good:$PATH" sh "$scripts/ca-check-env.sh" --require-offline --mode mldsa87 >/dev/null 2>&1 && echo 0 || echo 1)"
+
 echo "=== 2. Path A: P-384 Root CA -> Name-Constrained Intermediate -> Leaf ==="
 mkdir -p "$tmp/p384"
 sh "$scripts/ca-init-root.sh" --algo p384 --cn "Test P384 Root CA" --outdir "$tmp/p384" --days 1825 >/dev/null

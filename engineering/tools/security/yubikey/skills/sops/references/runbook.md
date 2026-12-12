@@ -160,6 +160,23 @@ sops secrets/prod.yaml
 Read without writing files: `sops --decrypt secrets/prod.yaml` or `sops exec-env secrets/prod.yaml 'your-app'`.
 Add `*.dec.yaml`, `*.dec.json`, and `secrets/*.plain.*` to `.gitignore`.
 
+### 5a. Ephemeral decryption from a password vault (no `keys.txt` on disk)
+
+When your hybrid PQ `age1pq1...` private key is stored inside a high-trust vault (`vault-high.kdbx` or Bitwarden)
+instead of `~/.config/sops/age/keys.txt`, invoke `sops` through `scripts/sops-exec-vault.sh` so `SOPS_AGE_KEY` exists
+only for that single `sops` process and never touches disk or agent shells:
+
+```sh
+# KeePass / KDBX 4 (with YubiKey OTP Slot 2)
+sh scripts/sops-exec-vault.sh --provider keepassxc --db ~/vault-high.kdbx --entry sops/age-pq --yubikey 2 -- sops --decrypt secrets/prod.yaml
+
+# Bitwarden (notes or custom field)
+sh scripts/sops-exec-vault.sh --provider bitwarden --item "sops-age-pq" -- sops secrets/prod.yaml
+```
+
+The wrapper refuses any command other than `sops` after `--` so a caller cannot pass `env` or `printenv` to dump
+`SOPS_AGE_KEY`.
+
 Guard every commit against accidental cleartext:
 
 ```sh

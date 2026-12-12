@@ -5,7 +5,7 @@
 use_gnupghome
 need_fpr
 need_done B4
-BACKUP=${YKHK_BACKUP_DIR:-/media/amnesia/BACKUP}
+BACKUP=${YKHK_BACKUP_DIR:-$(default_mount BACKUP)}
 PERSIST=${YKHK_PERSIST_DIR:-$HOME/Persistent}
 
 ch=

@@ -18,8 +18,11 @@ echo "ykman $*" >> "$STUB/calls"
 case "$1 $2" in
   "list --serials") cat "$STUB/serial" ;;
   "openpgp info") cat "$STUB/pgpinfo" ;;
-  "info ") printf "Firmware version: 5.7.4\n" ;;
+  "info ") printf "Firmware version: %s\n" "$(cat "$STUB/fw" 2>/dev/null || echo 5.7.4)" ;;
   "fido info") cat "$STUB/fidoinfo" ;;
+  "otp info") cat "$STUB/otpinfo" 2>/dev/null || printf "Slot 1: empty\nSlot 2: empty\n" ;;
+  "otp delete") [ -f "$STUB/otp_mutate" ] && [ "$3" = 1 ] && sed -i.bak 's/Slot 1: programmed/Slot 1: empty/' "$STUB/otpinfo" ;;
+  "otp chalresp") [ -f "$STUB/otp_mutate" ] && sed -i.bak 's/Slot 2: empty/Slot 2: programmed/' "$STUB/otpinfo" ;;
   "openpgp keys") [ "$3" = set-touch ] && [ "$4" = --help ] && echo "  -a, --admin-pin TEXT" ;;
 esac
 exit 0
@@ -40,7 +43,8 @@ HOME=$T/home
 YKHK_STATE=$T/st
 STUB=$STUB
 YKHK_GPG_EXTRA='--batch --pinentry-mode loopback --passphrase tp'
-export PATH HOME YKHK_STATE STUB YKHK_GPG_EXTRA
+YKHK_ALLOW_ONLINE=1
+export PATH HOME YKHK_STATE STUB YKHK_GPG_EXTRA YKHK_ALLOW_ONLINE
 printf '1\troot\troot\t111\t5.7.4\tyes\n2\tdaily\tnano\t222\t5.7.4\tyes\n3\tdaily\tnfc\t333\t5.7.4\tyes\n' >st/devices.tsv
 fail=0
 check() { if eval "$2"; then echo "PASS $1"; else
@@ -440,6 +444,112 @@ touch st/done.B0
 ans 'y\ny\ny\n' # each step script reopens the answer file from its start
 sh "$D/go.sh" >gs.out 2>&1
 check "go.sh stops when the card state does not match after a step" '[ $? -ne 0 ] && grep -q "FAIL PIN counters" gs.out && grep -q "card state" gs.out'
+
+# 11. fw-check.sh: firmware floor and immutability audit (no devices.tsv needed)
+reset
+echo 222 >"$STUB/serial"
+echo 5.6.3 >"$STUB/fw"
+sh "$D/fw-check.sh" >fw.out 2>&1
+check "fw-check fails below 5.7.0 (EUCLEAK)" '[ $? -ne 0 ] && grep -q "YSA-2024-03" fw.out && grep -q "immutable" fw.out'
+echo 5.7.3 >"$STUB/fw"
+sh "$D/fw-check.sh" >fw.out 2>&1
+check "fw-check fails on 5.7.3 (YSA-2025-02)" '[ $? -ne 0 ] && grep -q "YSA-2025-02" fw.out && grep -q "immutable" fw.out'
+echo 5.7.4 >"$STUB/fw"
+sh "$D/fw-check.sh" >fw.out 2>&1
+check "fw-check passes on 5.7.4" '[ $? -eq 0 ] && grep -q "PASS firmware 5.7.4" fw.out'
+echo 5.8.0 >"$STUB/fw"
+sh "$D/fw-check.sh" >fw.out 2>&1
+check "fw-check passes on 5.8.0" '[ $? -eq 0 ] && grep -q "PASS firmware 5.8.0" fw.out && grep -q "5.8+" fw.out'
+printf '111\n222\n' >"$STUB/serial"
+sh "$D/fw-check.sh" >fw.out 2>&1
+check "fw-check fails when 2 YubiKeys are connected" '[ $? -ne 0 ] && grep -q "found 2 YubiKeys" fw.out'
+rm -f "$STUB/fw"
+
+# 12. b1b-vault-slot2.sh: OTP Slot 2 --touch without secret on CLI argv
+reset
+printf '1\troot\troot\t111\t5.7.4\tyes\n2\tdaily\tnano\t222\t5.7.4\tyes\n' >st/devices.tsv
+echo 222 >"$STUB/serial"
+printf 'Slot 1: programmed\nSlot 2: empty\n' >"$STUB/otpinfo"
+: >"$STUB/otp_mutate"
+ans '\ny\ny\n'
+sh "$D/b1b-vault-slot2.sh" nano >b1b.out 2>&1
+check "b1b deletes slot 1, programs slot 2 with --touch, no secret in argv" '[ $? -eq 0 ] && [ -f st/done.B1b.nano ] && grep -q "otp delete 1" "$STUB/calls" && grep -qx "ykman otp chalresp --touch 2" "$STUB/calls"'
+rm -f st/done.B1b.nano "$STUB/calls"
+printf 'Slot 1: programmed\nSlot 2: empty\n' >"$STUB/otpinfo"
+ans '\nn\n'
+sh "$D/b1b-vault-slot2.sh" nano >b1b.out 2>&1
+check "b1b refuses when user declines deleting programmed slot 1" '[ $? -ne 0 ] && [ ! -f st/done.B1b.nano ] && ! grep -q "otp chalresp" "$STUB/calls"'
+rm -f "$STUB/calls"
+printf 'Slot 1: empty\nSlot 2: programmed\n' >"$STUB/otpinfo"
+ans '\nn\n'
+sh "$D/b1b-vault-slot2.sh" nano >b1b.out 2>&1
+check "b1b refuses to overwrite programmed slot 2 without confirmation" '[ $? -ne 0 ] && [ ! -f st/done.B1b.nano ] && ! grep -q "otp chalresp" "$STUB/calls"'
+rm -f "$STUB/otp_mutate" "$STUB/calls"
+printf 'Slot 1: empty\nSlot 2: empty\n' >"$STUB/otpinfo"
+ans '\ny\n'
+sh "$D/b1b-vault-slot2.sh" nano >b1b.out 2>&1
+check "b1b fails when read-back shows slot 2 still empty" '[ $? -ne 0 ] && [ ! -f st/done.B1b.nano ] && grep -q "read-back failed" b1b.out'
+
+# 13. Post-AI touch policy (--post-ai) and OTP Slot 2 check (--check-otp-slot2)
+reset
+printf '1\troot\troot\t111\t5.7.4\tyes\n2\tdaily\tnano\t222\t5.7.4\tyes\n' >st/devices.tsv
+echo 222 >"$STUB/serial"
+daily_post_ai='Require PIN for signature:  Once
+Signature key:
+  Touch policy: On
+Decryption key:
+  Touch policy: On
+Authentication key:
+  Touch policy: Off'
+printf '%s\n' "$daily_post_ai" >"$STUB/pgpinfo"
+ans '\n'
+sh "$D/b7-touch.sh" --post-ai nano >/dev/null 2>&1
+check "b7 --post-ai sets sig on and enc on without CLI Admin PIN" '[ $? -eq 0 ] && [ -f st/done.B7.nano ] && grep -q "set-touch sig on" "$STUB/calls" && grep -q "set-touch enc on" "$STUB/calls" && ! grep -q -e " -a " -e "--admin-pin" "$STUB/calls"'
+rm -f st/done.B7.nano
+printf '%s\n' "$daily_ok" >"$STUB/pgpinfo"
+ans '\n'
+sh "$D/b7-touch.sh" --post-ai nano >/dev/null 2>&1
+check "b7 --post-ai fails when card still reports Cached Off Off" '[ $? -ne 0 ] && [ ! -f st/done.B7.nano ]'
+{
+  pins 3 3 3
+  printf '%s\n' "$daily_post_ai"
+} >"$STUB/pgpinfo"
+YKHK_POST_AI=1 sh "$D/assert-card.sh" B7.nano >as.out 2>&1
+check "assert-card B7 passes On On Off under YKHK_POST_AI=1" '[ $? -eq 0 ]'
+{
+  pins 3 3 3
+  printf '%s\n' "$daily_ok"
+} >"$STUB/pgpinfo"
+YKHK_POST_AI=1 sh "$D/assert-card.sh" B7.nano >as.out 2>&1
+check "assert-card B7 fails Cached Off Off under YKHK_POST_AI=1" '[ $? -ne 0 ] && grep -q "FAIL touch policy" as.out'
+
+# c-check --post-ai and --check-otp-slot2 (reuse mac1 keyring imported in section 6)
+mkdir -m 700 "$T/mac_ai"
+GNUPGHOME=$T/mac_ai sh "$D/c-import.sh" "$F" ci_stick >/dev/null 2>&1
+{
+  pins 3 3 3
+  printf '%s\n' "$daily_post_ai"
+} >"$STUB/pgpinfo"
+printf 'Slot 1: empty\nSlot 2: programmed\n' >"$STUB/otpinfo"
+GNUPGHOME=$T/mac_ai YKHK_CARD_FPRS="$good" sh "$D/c-check.sh" --post-ai --check-otp-slot2 rec.txt >cc.out 2>&1
+check "c-check --post-ai --check-otp-slot2 passes hardened key" '[ $? -eq 0 ] && grep -q "PASS OTP Slot 1: empty" cc.out && grep -q "PASS OTP Slot 2: programmed" cc.out'
+printf 'Slot 1: programmed\nSlot 2: programmed\n' >"$STUB/otpinfo"
+GNUPGHOME=$T/mac_ai YKHK_CARD_FPRS="$good" sh "$D/c-check.sh" --post-ai --check-otp-slot2 rec.txt >cc.out 2>&1
+check "c-check --check-otp-slot2 fails when Slot 1 is programmed" '[ $? -ne 0 ] && grep -q "FAIL OTP Slot 1" cc.out'
+printf 'Slot 1: empty\nSlot 2: empty\n' >"$STUB/otpinfo"
+GNUPGHOME=$T/mac_ai YKHK_CARD_FPRS="$good" sh "$D/c-check.sh" --post-ai --check-otp-slot2 rec.txt >cc.out 2>&1
+check "c-check --check-otp-slot2 fails when Slot 2 is empty" '[ $? -ne 0 ] && grep -q "FAIL OTP Slot 2" cc.out'
+GNUPGHOME=$T/mac_ai gpgconf --kill all 2>/dev/null
+
+# 14. Portable offline check (Tails/Linux ip + macOS/BSD route)
+mkdir -p "$T/net-ip-on" "$T/net-ip-off"
+printf '#!/bin/sh\necho "default via 192.168.1.1 dev eth0"\n' >"$T/net-ip-on/ip"
+printf '#!/bin/sh\nexit 0\n' >"$T/net-ip-off/ip"
+chmod +x "$T/net-ip-on/ip" "$T/net-ip-off/ip"
+YKHK_ALLOW_ONLINE=0 PATH="$T/net-ip-on:$PATH" sh -c ". $D/lib.sh; require_offline" >/dev/null 2>&1
+check "require_offline fails when ip reports a default route" '[ $? -ne 0 ]'
+YKHK_ALLOW_ONLINE=0 PATH="$T/net-ip-off:$PATH" sh -c ". $D/lib.sh; require_offline" >/dev/null 2>&1
+check "require_offline passes when ip reports no default route" '[ $? -eq 0 ]'
 
 cd /
 rm -rf "$T"

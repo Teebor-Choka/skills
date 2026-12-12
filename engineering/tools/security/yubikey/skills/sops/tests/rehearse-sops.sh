@@ -252,5 +252,59 @@ export STUB_GCLOUD_LOG="$tmp/gcloud.log"
 ok "gcp-kms-setup refuses placeholder project" 1 "$(PATH="$tmp/stubs:$PATH" SOPS_ASSUME_YES=1 sh "$scripts/sops-gcp-kms-setup.sh" replace-with-project-id g@corp.com >/dev/null 2>&1 && echo 0 || echo 1)"
 ok "gcp-kms-setup runs both regions and validates" 0 "$(PATH="$tmp/stubs:$PATH" SOPS_ASSUME_YES=1 sh "$scripts/sops-gcp-kms-setup.sh" real-proj-123 team@corp.com europe-west1 us-central1 >/dev/null 2>&1 && grep -q 'europe-west1' "$STUB_GCLOUD_LOG" && grep -q 'us-central1' "$STUB_GCLOUD_LOG" && echo 0 || echo 1)"
 
+echo "=== 7. sops-exec-vault.sh (ephemeral SOPS_AGE_KEY from KeePassXC / Bitwarden) ==="
+mkdir -p "$tmp/vault-stubs" "$tmp/vault-work"
+: >"$tmp/vault-work/vault.kdbx"
+cat >"$tmp/vault-stubs/keepassxc-cli" <<'EOF'
+#!/bin/sh
+echo "keepassxc-cli $*" >>"$STUB_KP_LOG"
+cat "$STUB_VAULT_SECRET"
+EOF
+cat >"$tmp/vault-stubs/bw" <<'EOF'
+#!/bin/sh
+if [ "$1 $2" = "get notes" ]; then
+  cat "$STUB_VAULT_SECRET"
+elif [ "$1 $2" = "get item" ]; then
+  val=$(cat "$STUB_VAULT_SECRET")
+  jq -n --arg v "$val" '{fields: [{name: "age_key", value: $v}]}'
+else
+  exit 1
+fi
+EOF
+chmod +x "$tmp/vault-stubs/"*
+
+export STUB_KP_LOG="$tmp/kp.log"
+export STUB_VAULT_SECRET="$tmp/pq1.key"
+: >"$STUB_KP_LOG"
+cd "$tmp/repo-pq" || exit 1
+
+kp_out=$(env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_FILE PATH="$tmp/vault-stubs:$PATH" \
+  sh "$scripts/sops-exec-vault.sh" --provider keepassxc --db "$tmp/vault-work/vault.kdbx" --entry sops/age-pq --yubikey 2 \
+  -- sops --decrypt secrets/prod.yaml 2>&1)
+ok "sops-exec-vault keepassxc decrypts PQ age file" "db_pass: pq-secret-value" "$kp_out"
+ok "sops-exec-vault keepassxc passes -y 2" 1 "$(grep -c -- ' -y 2 ' "$STUB_KP_LOG")"
+ok "sops-exec-vault keepassxc never leaks AGE-SECRET-KEY" 0 "$(printf '%s\n' "$kp_out" | grep -c 'AGE-SECRET-KEY')"
+
+bw_notes_out=$(env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_FILE PATH="$tmp/vault-stubs:$PATH" \
+  sh "$scripts/sops-exec-vault.sh" --provider bitwarden --item sops-age-pq \
+  -- sops --decrypt secrets/prod.yaml 2>&1)
+ok "sops-exec-vault bitwarden notes decrypts PQ age file" "db_pass: pq-secret-value" "$bw_notes_out"
+
+bw_field_out=$(env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_FILE PATH="$tmp/vault-stubs:$PATH" \
+  sh "$scripts/sops-exec-vault.sh" --provider bitwarden --item sops-age-pq --field age_key \
+  -- sops --decrypt secrets/prod.yaml 2>&1)
+ok "sops-exec-vault bitwarden custom field decrypts PQ age file" "db_pass: pq-secret-value" "$bw_field_out"
+
+non_sops_out=$(env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_FILE PATH="$tmp/vault-stubs:$PATH" \
+  sh "$scripts/sops-exec-vault.sh" --provider bitwarden --item sops-age-pq -- env 2>&1 || true)
+ok "sops-exec-vault refuses non-sops commands (env)" 1 "$(printf '%s\n' "$non_sops_out" | grep -c "only 'sops' is permitted")"
+ok "sops-exec-vault non-sops refusal leaks no key" 0 "$(printf '%s\n' "$non_sops_out" | grep -c 'AGE-SECRET-KEY')"
+
+printf 'NOT-A-KEY-SENSITIVE-VALUE\n' >"$tmp/bad-vault-entry"
+bad_entry_out=$(env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_FILE STUB_VAULT_SECRET="$tmp/bad-vault-entry" PATH="$tmp/vault-stubs:$PATH" \
+  sh "$scripts/sops-exec-vault.sh" --provider bitwarden --item bad -- sops --decrypt secrets/prod.yaml 2>&1 || true)
+ok "sops-exec-vault rejects non-age entry" 1 "$(printf '%s\n' "$bad_entry_out" | grep -c 'did not contain a valid AGE-SECRET-KEY-')"
+ok "sops-exec-vault never echoes raw invalid vault secret" 0 "$(printf '%s\n' "$bad_entry_out" | grep -c 'NOT-A-KEY-SENSITIVE-VALUE')"
+
 [ "$fail" = 0 ] && echo "PASS" || echo "FAIL"
 exit "$fail"

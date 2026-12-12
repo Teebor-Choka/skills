@@ -8,7 +8,7 @@
 . "$(dirname "$0")/lib.sh"
 expected=$(printf '%s' "${1-}" | tr -d ' ' | tr '[:lower:]' '[:upper:]')
 printf '%s' "$expected" | grep -Eq '^[0-9A-F]{40}$' || die "usage: renew-start.sh PRIMARY_FPR [DIR]. PRIMARY_FPR is the 40-hex fingerprint from your paper record."
-dir=${2:-/media/amnesia/PUBLIC}
+dir=${2:-$(default_mount PUBLIC)}
 [ -s "$dir/public.asc" ] || die "public.asc missing in $dir"
 check_pubkey_digest "$dir/public.asc" "${3-}"
 sh "$(dirname "$0")/b0-start.sh" || exit 1

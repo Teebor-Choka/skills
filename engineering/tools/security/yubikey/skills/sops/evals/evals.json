@@ -91,6 +91,10 @@
       "should_trigger": true
     },
     {
+      "query": "decrypt a SOPS file by pulling my age1pq1 key ephemerally from KeePassXC or Bitwarden without writing keys.txt to disk",
+      "should_trigger": true
+    },
+    {
       "query": "set up my YubiKey for SSH and Git commit signing",
       "should_trigger": false
     },

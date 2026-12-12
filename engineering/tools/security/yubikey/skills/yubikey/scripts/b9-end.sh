@@ -8,7 +8,7 @@ for l in $(all_labels); do
   need_done "B7.$l"
 done
 for l in $(daily_labels); do need_done "B8.$l"; done
-PUBLIC=${YKHK_PUBLIC_DIR:-/media/amnesia/PUBLIC}
+PUBLIC=${YKHK_PUBLIC_DIR:-$(default_mount PUBLIC)}
 while [ ! -d "$PUBLIC" ] || [ ! -w "$PUBLIC" ]; do
   pause "Unplug the YubiKey, plug in the PUBLIC stick and wait for it to mount at $PUBLIC"
   [ -d "$PUBLIC" ] && [ -w "$PUBLIC" ] || {

@@ -20,7 +20,8 @@ YKHK_BACKUP_DIR=$T/bk
 YKHK_PUBLIC_DIR=$T/pub
 YKHK_PERSIST_DIR=$T/per
 YKHK_GPG_EXTRA='--batch --pinentry-mode loopback --passphrase tp'
-export PATH YKHK_STATE YKHK_BACKUP_DIR YKHK_PUBLIC_DIR YKHK_PERSIST_DIR YKHK_GPG_EXTRA
+YKHK_ALLOW_ONLINE=1
+export PATH YKHK_STATE YKHK_BACKUP_DIR YKHK_PUBLIC_DIR YKHK_PERSIST_DIR YKHK_GPG_EXTRA YKHK_ALLOW_ONLINE
 printf '1\troot\troot\t1\t5.7.4\tyes\n' >st/devices.tsv
 fail=0
 check() { if eval "$2"; then echo "PASS $1"; else

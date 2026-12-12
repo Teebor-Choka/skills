@@ -5,9 +5,9 @@ description: >
   intermediate CA. Supports two root paths: (1) YubiKey 5 PIV slot 9c (P-384, imported into two YubiKeys with
   PIN and touch always required) and (2) post-quantum offline root (OpenSSL 3.5+ ML-DSA-87 root and ML-DSA-65
   intermediate, encrypted symmetrically with AES-256 on air-gapped storage). Use when setting up a private PKI
-  root, moving a CA root onto hardware, or building a post-quantum internal CA. Not for OpenPGP, SSH, FIDO2
-  or commit signing (use the yubikey skill), not for SOPS repo secrets (use the sops skill), not for online
-  issuing CAs, and not for root cross-signing rotation.
+  root, moving a CA root onto hardware, migrating an offline PIV CA root for firmware/PQC upgrades, or building
+  a post-quantum internal CA. Not for OpenPGP, SSH, FIDO2 or commit signing (use the yubikey skill), not for
+  SOPS repo secrets (use the sops skill), not for online issuing CAs, and not for root cross-signing rotation.
 license: MIT
 compatibility: any
 metadata:
@@ -16,7 +16,8 @@ metadata:
 
 # Offline private CA root (YubiKey PIV or post-quantum ML-DSA)
 
-A private PKI has a root CA that signs one name-constrained intermediate and stays offline. Pick one path (`references/runbook.md` has the full comparison and commands):
+A private PKI has a root CA that signs one name-constrained intermediate and stays offline. Pick one path
+(`references/runbook.md` has the full comparison and commands):
 
 - **Path A (YubiKey 5 PIV, `p384`)**: ECDSA P-384 imported into two YubiKeys (slot 9c, PIN + touch always), RAM key
   shredded. Maximum TLS/OS compatibility today; 5-year (1825d) default lifetime for pre-2030/2035 NIST IR 8547 re-root.
@@ -26,23 +27,21 @@ A private PKI has a root CA that signs one name-constrained intermediate and sta
 The agent coaches and runs read-only checks on the daily machine. The human holds every secret and runs the offline
 Tails ceremony.
 
-## Operating contract
+## CA boundaries
 
-- **Privacy, Post-Quantum, and Post-AI notices.** State before starting: relayed serials, subjects, and outputs enter
-  session logs (prefer an air-gapped local model); classical P-384 roots face NIST IR 8547 deprecation after 2030 (use
-  Path B `ML-DSA-87` with symmetric AES-256 offline fallback for 10-year PQ roots); never touch root custody media from
-  workstations running autonomous AI agents.
-- **No secrets in chat or argv.** Never ask for, read, log, or pass on the command line any PIN, PUK, management key
-  (`--pin`, `-P`, `--puk`, `-p`, `--new-pin`, `-n`, `--new-puk`, `--new-management-key`, `-m`), or backup passphrase.
-  If a user pastes one, do not repeat it.
-- **Wait before every physical action** (plug, unplug, touch, power off). Ask interactively (Claude Code:
-  AskUserQuestion; Antigravity: ask_question). Never chain steps.
-- **Confirm before every irreversible command**: signing the intermediate, `ykman piv keys import`,
+Inherits the `yubikey` skill's operating contract (no secrets in chat/argv, wait before every physical action,
+interactive confirmation before irreversible steps, read-only scripted verification before advancing). CA-specific rules:
+
+- **Notices before starting**: serials, subjects, and outputs enter session logs (prefer an air-gapped local model);
+  classical P-384 roots face NIST IR 8547 deprecation after 2030 (use Path B `ML-DSA-87` + AES-256 offline fallback for
+  10-year PQ roots); never touch root custody media from workstations running autonomous AI agents.
+- **No PIV credentials on argv**: never pass `--pin`, `-P`, `--puk`, `-p`, `--new-pin`, `-n`, `--new-puk`,
+  `--new-management-key`, `-m`, or backup passphrases on the command line.
+- **Irreversible CA commands** (confirm immediately before each): signing the intermediate, `ykman piv keys import`,
   `ykman piv keys delete`, `ykman piv reset`, and `shred` of `root.key`.
-- **Verify with scripts before advancing.** Run `scripts/ca-check-env.sh`, `scripts/ca-check-csr.sh`, and
-  `scripts/ca-verify-chain.sh`; continue only on PASS.
-- **RAM-only key material.** `root.key` exists only in RAM (`/tmp/ca`, `umask 077`) on offline Tails, never on the
-  plain `PUBLIC` USB stick.
+- **RAM-only root key**: `root.key` exists only in RAM (`/tmp/ca`, `umask 077`) on offline Tails, never on the plain
+  `PUBLIC` USB stick. Run `scripts/ca-check-env.sh`, `scripts/ca-check-csr.sh`, and `scripts/ca-verify-chain.sh` before
+  advancing.
 
 ## Decide first
 
@@ -56,15 +55,19 @@ Tails ceremony.
 
 ## Phases
 
-1. **Prepare (online).** Verify the intermediate CSR (`scripts/ca-check-csr.sh`), prepare the Tails stick (`yubikey-manager`
-   and `pcscd` kept for Path A; OpenSSL 3.5+ verified for Path B), and copy `int.csr` + `scripts/` to the plain USB stick.
-2. **Ceremony (Tails, offline).** Run `scripts/ca-check-env.sh --require-offline`, generate root (`scripts/ca-init-root.sh`),
-   sign intermediate (`scripts/ca-sign-intermediate.sh`), then either load + `--verify` both YubiKeys (Path A) or create
-   and restore-test two AES-256 encrypted root backups (`scripts/ca-backup-mldsa.sh`, Path B), copy only public files +
-   `SHA256SUMS` out, shred `root.key`, and power off.
-3. **Ship (daily machine).** Run `scripts/ca-verify-chain.sh`, publish `root.crt`, load `chain.pem` into the issuing CA,
-   issue one test leaf, and verify both an allowed leaf (PASS) and a foreign-zone leaf (REJECTED by `nameConstraints`).
-4. **Recovery readiness.** Confirm custody separation, PIN/PUK or passphrase recording, and loss/re-root rules.
+1. **Prepare (online).** Verify the intermediate CSR (`scripts/ca-check-csr.sh`), prepare the Tails stick
+   (`yubikey-manager` and `pcscd` kept for Path A; OpenSSL 3.5+ verified for Path B), and copy `int.csr` + `scripts/`
+   to the plain USB stick.
+2. **Ceremony (Tails, offline).** Run `scripts/ca-check-env.sh --require-offline`, generate root
+   (`scripts/ca-init-root.sh`), sign intermediate (`scripts/ca-sign-intermediate.sh`), then either load + `--verify`
+   both YubiKeys (Path A) or create and restore-test two AES-256 encrypted root backups (`scripts/ca-backup-mldsa.sh`,
+   Path B), copy only public files + `SHA256SUMS` out, shred `root.key`, and power off.
+3. **Ship (daily machine).** Run `scripts/ca-verify-chain.sh`, publish `root.crt`, load `chain.pem` into the issuing
+   CA, issue one test leaf, and verify both an allowed leaf (PASS) and a foreign-zone leaf (REJECTED by
+   `nameConstraints`).
+4. **Recovery & firmware migration.** Confirm custody separation, PIN/PUK or passphrase recording, and loss/re-root
+   rules (`root.key` cannot be exported from PIV slot 9c; firmware upgrades or P-384 -> ML-DSA migrations require a new
+   root CA and trust-store rollout).
 
 ## One YubiKey, many keys
 
@@ -86,10 +89,10 @@ State both lists honestly to the user:
 
 ## References
 
-| File                                 | Read when                                                                      |
-| ------------------------------------ | ------------------------------------------------------------------------------ |
-| `references/runbook.md`              | Running Path A (YubiKey PIV) or Path B (ML-DSA-87) step by step.               |
-| `references/post-quantum-post-ai.md` | Post-quantum NIST IR 8547/FIPS 204 horizon, AES-256 fallback, post-AI air-gap. |
-| `references/sources.md`              | Citing or re-checking RFC 5280, FIPS 204, NIST IR 8547, or `ykman` claims.     |
-| `tests/rehearse-ca.sh`               | Re-running local OpenSSL + stubbed-`ykman` tests (no card needed).             |
-| `tests/hardware-piv-ca.sh`           | Opt-in read-only PIV slot & firmware check on a plugged-in YubiKey.            |
+| File                                 | Read when                                                                                 |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `references/runbook.md`              | Running Path A (YubiKey PIV) or Path B (ML-DSA-87) step by step, or migrating a PIV root. |
+| `references/post-quantum-post-ai.md` | Post-quantum NIST IR 8547/FIPS 204 horizon, AES-256 fallback, post-AI air-gap.            |
+| `references/sources.md`              | Citing or re-checking RFC 5280, FIPS 204, NIST IR 8547, or `ykman` claims.                |
+| `tests/rehearse-ca.sh`               | Re-running local OpenSSL + stubbed-`ykman` tests (no card needed).                        |
+| `tests/hardware-piv-ca.sh`           | Opt-in read-only PIV slot & firmware check on a plugged-in YubiKey.                       |

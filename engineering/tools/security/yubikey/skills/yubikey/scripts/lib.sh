@@ -292,6 +292,42 @@ valid_period() { printf '%s' "$1" | grep -Eq '^[1-9][0-9]*[dwmy]$|^[0-9]{4}-[0-9
 
 # sha FILE...: SHA-256 lines in the sha256sum format, with whichever tool the machine has.
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+# default_mount LABEL: default USB stick mount point (Tails default; portable to macOS and desktop Linux).
+default_mount() {
+  if [ "$(uname -s)" = Darwin ]; then
+    printf '/Volumes/%s\n' "$1"
+  elif [ -d "/media/amnesia/$1" ] || grep -qs '^ID=tails' /etc/os-release 2>/dev/null; then
+    printf '/media/amnesia/%s\n' "$1"
+  elif [ -n "${USER-}" ] && [ -d "/run/media/$USER/$1" ]; then
+    printf '/run/media/%s/%s\n' "$USER" "$1"
+  else
+    printf '/media/amnesia/%s\n' "$1"
+  fi
+}
+
+# require_offline: refuse if an IPv4 or IPv6 default route exists (Tails/Linux and macOS/BSD).
+# YKHK_ALLOW_ONLINE=1 is a test-only override for local software-keyring rehearsals; never set it in a ceremony.
+require_offline() {
+  [ "${YKHK_ALLOW_ONLINE:-0}" = 1 ] && return 0
+  if command -v ip >/dev/null 2>&1; then
+    [ -z "$(ip -4 route show default 2>/dev/null)" ] || die "the network is up (IPv4 default route). Boot Tails in Offline Mode (Disable all networking) or disconnect first."
+    [ -z "$(ip -6 route show default 2>/dev/null)" ] || die "the network is up (IPv6 default route). Boot Tails in Offline Mode (Disable all networking) or disconnect first."
+  elif command -v route >/dev/null 2>&1; then
+    if route -n get default 2>/dev/null | grep -Eq 'gateway:|interface:'; then
+      die "the network is up (IPv4 default route). Boot Tails in Offline Mode or disconnect first."
+    fi
+    if route -n get -inet6 default 2>/dev/null | grep -Eq 'gateway:|interface:'; then
+      die "the network is up (IPv6 default route). Boot Tails in Offline Mode or disconnect first."
+    fi
+  elif command -v netstat >/dev/null 2>&1; then
+    if netstat -rn 2>/dev/null | awk '$1 == "default" || $1 == "0.0.0.0" {found=1} END {exit !found}'; then
+      die "the network is up (default route). Boot Tails in Offline Mode or disconnect first."
+    fi
+  else
+    die "cannot verify offline state: none of ip, route, or netstat found"
+  fi
+}
 # check_pubkey_digest FILE DIGEST: refuse a public.asc that is not the copy last written down on paper. Fingerprints cannot
 # catch a stale genuine copy (one without a later revocation), because they are unchanged; only a digest kept off the stick can.
 check_pubkey_digest() {

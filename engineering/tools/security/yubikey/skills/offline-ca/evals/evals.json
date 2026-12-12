@@ -58,6 +58,10 @@
       "should_trigger": true
     },
     {
+      "query": "our PIV root CA YubiKeys are on old firmware, how do we migrate to new hardware or ML-DSA-87",
+      "should_trigger": true
+    },
+    {
       "query": "set up YubiKey SSH keys with FIDO2 for GitHub",
       "should_trigger": false
     },

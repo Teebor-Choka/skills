@@ -44,7 +44,9 @@ B7.*)
   if [ "$role" = root ]; then
     chk "signature touch" On "$(printf '%s' "$pol" | awk '{print $1}')"
   else
-    chk "touch policy (sig enc aut)" "Cached Off Off " "$pol"
+    want_pol="Cached Off Off "
+    [ "${YKHK_POST_AI:-0}" = 1 ] && want_pol="On On Off "
+    chk "touch policy (sig enc aut)" "$want_pol" "$pol"
     chk "signature PIN" Once "$(printf '%s\n' "$info" | awk -F': *' '/Require PIN for signature/ {print $2}')"
   fi
   ;;

@@ -1,7 +1,8 @@
 # Runbook: Offline Private CA Root (YubiKey 5 PIV or Post-Quantum ML-DSA)
 
-Replace `example.com` with the DNS zone(s) the intermediate may sign for, and `<STICK>` with the plain USB stick mount
-name (`/Volumes/<STICK>` on macOS, `/media/amnesia/<STICK>` on Tails).
+Replace `example.com` with the DNS zone(s) the intermediate may sign for. Default ceremony host is **Tails**
+(offline); commands are written in portable POSIX `sh` so they also run on Linux or macOS by setting `STICK`
+(`/media/amnesia/PUBLIC` on Tails, `/Volumes/PUBLIC` on macOS).
 
 ## Choose the path first
 
@@ -117,10 +118,11 @@ Copy **only** public files (`root.crt`, `int.crt`, `chain.pem`, `SHA256SUMS`) to
 then confirm and shred `/tmp/ca/root.key`:
 
 ```sh
-cp /tmp/ca/root.crt /tmp/ca/int.crt /tmp/ca/chain.pem /tmp/ca/SHA256SUMS "/media/amnesia/<STICK>/"
+STICK=${STICK:-/media/amnesia/PUBLIC} # Tails default; on macOS set STICK=/Volumes/PUBLIC
+cp /tmp/ca/root.crt /tmp/ca/int.crt /tmp/ca/chain.pem /tmp/ca/SHA256SUMS "$STICK/"
 sync
-( cd "/media/amnesia/<STICK>" && sha256sum -c SHA256SUMS )
-shred -u /tmp/ca/root.key
+( cd "$STICK" && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi )
+shred -u /tmp/ca/root.key 2>/dev/null || rm -P /tmp/ca/root.key 2>/dev/null || rm -f /tmp/ca/root.key
 ls /tmp/ca
 ```
 
@@ -129,7 +131,8 @@ Expect no `root.key`. Eject the stick and power off Tails.
 ## 6. Daily machine: verify and ship
 
 ```sh
-sh scripts/ca-verify-chain.sh "/Volumes/<STICK>/root.crt" "/Volumes/<STICK>/int.crt" "" "/Volumes/<STICK>/SHA256SUMS"
+STICK=${STICK:-/Volumes/PUBLIC} # macOS default; on Linux/Tails set STICK=/media/amnesia/PUBLIC
+sh scripts/ca-verify-chain.sh "$STICK/root.crt" "$STICK/int.crt" "" "$STICK/SHA256SUMS"
 ```
 
 Publish `root.crt` to client trust stores, load `chain.pem` into the online issuing CA, issue one test leaf certificate
@@ -149,3 +152,7 @@ Store the two YubiKeys (Path A) or two encrypted backup sticks (Path B) in physi
 - **Both PIN and PUK blocked**: only `ykman piv reset` remains (wipes ALL PIV slots on that YubiKey; the other YubiKey
   now holds the sole copy).
 - **Both custody copies lost**: rotate to a new root CA and update every client trust store.
+- **YubiKey firmware upgrade or P-384 to ML-DSA migration**: YubiKey firmware is immutable and `root.key` cannot be
+  exported from PIV slot 9c. Create a new root CA on the new hardware (or Path B `ML-DSA-87`), distribute the new
+  `root.crt` to all trust stores, roll leaves onto the new chain, and wipe the old PIV keys (`ykman piv reset`) only
+  after the old root is retired.

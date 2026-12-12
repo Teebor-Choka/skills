@@ -7,11 +7,11 @@ need_done B4a
 stage="$YKHK_STATE/stage"
 case ${1-} in
 backup)
-  dir=${YKHK_BACKUP_DIR:-/media/amnesia/BACKUP}
+  dir=${YKHK_BACKUP_DIR:-$(default_mount BACKUP)}
   files="identity-backup.tar.gpg"
   ;;
 public)
-  dir=${YKHK_PUBLIC_DIR:-/media/amnesia/PUBLIC}
+  dir=${YKHK_PUBLIC_DIR:-$(default_mount PUBLIC)}
   files="public.asc ceremony-record.txt"
   ;;
 *) die "usage: b4-copy.sh backup|public" ;;

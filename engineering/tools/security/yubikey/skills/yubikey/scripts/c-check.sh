@@ -1,11 +1,39 @@
 #!/bin/sh
 # Daily machine, read-only, no PIN: check the one plugged-in key against the plan and the ceremony record.
-# Usage: c-check.sh [RECORD]   (default /Volumes/PUBLIC/ceremony-record.txt). Exit 1 on any FAIL.
+# Usage: c-check.sh [--post-ai] [--check-otp-slot2] [RECORD]
+#   Default RECORD: /Volumes/PUBLIC/ceremony-record.txt. Exit 1 on any FAIL.
+#   --post-ai (or YKHK_POST_AI=1): require daily touch policy "On On Off" instead of "Cached Off Off".
+#   --check-otp-slot2 (or YKHK_CHECK_OTP_SLOT2=1): verify OTP Slot 1 empty and Slot 2 programmed.
 # A daily key needs a card(label) line in the record, so plug in the PUBLIC stick or pass a copy. The card must also hold
 # subkeys of the key imported by c-import.sh, so run that first.
+# shellcheck disable=SC1091
 . "$(dirname "$0")/lib.sh"
 need_init
-rec=${1:-/Volumes/PUBLIC/ceremony-record.txt}
+
+post_ai=${YKHK_POST_AI:-0}
+check_otp=${YKHK_CHECK_OTP_SLOT2:-0}
+while [ $# -gt 0 ]; do
+  case $1 in
+  --post-ai)
+    post_ai=1
+    shift
+    ;;
+  --check-otp-slot2)
+    check_otp=1
+    shift
+    ;;
+  --)
+    shift
+    break
+    ;;
+  -*)
+    die "unknown option: $1 (usage: c-check.sh [--post-ai] [--check-otp-slot2] [RECORD])"
+    ;;
+  *) break ;;
+  esac
+done
+
+rec=${1:-$(default_mount PUBLIC)/ceremony-record.txt}
 serials=$(yk list --serials 2>/dev/null </dev/null)
 n=$(printf '%s' "$serials" | grep -c .)
 [ "$n" -eq 1 ] || die "found $n YubiKeys. Plug in exactly one."
@@ -24,7 +52,9 @@ pol=$(printf '%s\n' "$info" | awk '/Touch policy:/ {printf "%s ", $3}')
 if [ "$role" = root ]; then
   chk "signature touch" On "$(printf '%s' "$pol" | awk '{print $1}')"
 else
-  chk "touch policy (sig enc aut)" "Cached Off Off " "$pol"
+  want_pol="Cached Off Off "
+  [ "$post_ai" = 1 ] && want_pol="On On Off "
+  chk "touch policy (sig enc aut)" "$want_pol" "$pol"
   chk "signature PIN" Once "$(printf '%s\n' "$info" | awk -F': *' '/Require PIN for signature/ {print $2}')"
   fi_info=$(yk fido info </dev/null 2>&1)
   chk "FIDO2 PIN attempts" 8 "$(printf '%s\n' "$fi_info" | awk '/^PIN:/ {print $2}')"
@@ -35,6 +65,21 @@ else
   else
     say "FAIL no FIDO2 credential stored"
     fail=1
+  fi
+  if [ "$check_otp" = 1 ]; then
+    otp_info=$(yk otp info </dev/null 2>&1 || true)
+    if printf '%s\n' "$otp_info" | grep -Eqi 'Slot 1:[[:space:]]*empty'; then
+      say "PASS OTP Slot 1: empty"
+    else
+      say "FAIL OTP Slot 1 is not empty"
+      fail=1
+    fi
+    if printf '%s\n' "$otp_info" | grep -Eqi 'Slot 2:[[:space:]]*programmed'; then
+      say "PASS OTP Slot 2: programmed"
+    else
+      say "FAIL OTP Slot 2 is not programmed"
+      fail=1
+    fi
   fi
   if command -v ssh >/dev/null 2>&1; then
     if ssh -Q kex 2>/dev/null | grep -qx 'mlkem768x25519-sha256'; then

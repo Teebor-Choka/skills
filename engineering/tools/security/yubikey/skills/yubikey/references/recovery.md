@@ -10,19 +10,26 @@ Before any revocation or reset, read the command back to the user and get explic
 - Root card fails, still in your possession
 - Root card lost or stolen
 - Renew, change or stagger expiry
+- Firmware upgrade / planned hardware replacement (see `firmware-upgrade.md`)
 
 ## Start every offline session with the root card
 
 Every flow below that uses the root card (revoking subkeys, renewing, replacing a daily key) starts the same way, and
 nothing on stick 3 is trusted until you have checked it against what you wrote on paper:
 
-```bash
-cp -r /media/amnesia/PUBLIC/scripts ~/scripts && cd ~/scripts
-sha256sum SHA256SUMS      # must equal the manifest digest from A4, character for character
-sha256sum -c SHA256SUMS   # every line OK
-sh ~/scripts/renew-start.sh FINGERPRINT /media/amnesia/PUBLIC DIGEST   # from your paper: the B2 fingerprint and the public.asc digest
+```sh
+PUBLIC=${YKHK_PUBLIC_DIR:-/media/amnesia/PUBLIC} # Tails default; on macOS set PUBLIC=/Volumes/PUBLIC
+cp -r "$PUBLIC/scripts" ~/scripts && cd ~/scripts
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum SHA256SUMS && sha256sum -c SHA256SUMS
+else
+  shasum -a 256 SHA256SUMS && shasum -a 256 -c SHA256SUMS
+fi
+sh ~/scripts/renew-start.sh FINGERPRINT "$PUBLIC" DIGEST   # from your paper: the B2 fingerprint and the public.asc digest
 S=${YKHK_STATE:-$HOME/.local/state/yubikey-hw-keys}
-export GNUPGHOME=$(cat "$S/gnupghome") KEYFPR=$(cat "$S/primary.fpr")
+GNUPGHOME=$(cat "$S/gnupghome")
+KEYFPR=$(cat "$S/primary.fpr")
+export GNUPGHOME KEYFPR
 gpg --card-status         # with the root card plugged in
 ```
 
@@ -71,15 +78,17 @@ If the key was in a lost laptop, also revoke that laptop's credentials, includin
 
 No identity rotation is needed if you hold the card and a tested backup exists.
 
-```bash
+```sh
 KEYFPR=REPLACE_WITH_FULL_40_HEX_PRIMARY_FINGERPRINT
+BACKUP=${YKHK_BACKUP_DIR:-/media/amnesia/BACKUP} # Tails default; on macOS set BACKUP=/Volumes/BACKUP
+PUBLIC=${YKHK_PUBLIC_DIR:-/media/amnesia/PUBLIC} # Tails default; on macOS set PUBLIC=/Volumes/PUBLIC
 restore_home=$(mktemp -d)
 restore_dir=$(mktemp -d)
-chmod 700 "$restore_home"
-gpg --decrypt /media/amnesia/BACKUP/identity-backup.tar.gpg \
+chmod 700 "$restore_home" "$restore_dir"
+gpg --decrypt "$BACKUP/identity-backup.tar.gpg" \
   | tar -x -C "$restore_dir"
 GNUPGHOME="$restore_home" gpg --import "$restore_dir/primary-secret.asc"
-GNUPGHOME="$restore_home" gpg --import /media/amnesia/PUBLIC/public.asc
+GNUPGHOME="$restore_home" gpg --import "$PUBLIC/public.asc"
 GNUPGHOME="$restore_home" gpg -K --with-subkey-fingerprints "$KEYFPR"
 ```
 
