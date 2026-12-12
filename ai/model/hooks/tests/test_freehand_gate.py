@@ -372,6 +372,12 @@ class TestShippedMap(unittest.TestCase):
         "deepseek-reasoner", "deepseek/deepseek-r1-0528",
         "z-ai/glm-4.6", "glm-4.7", "glm-5",
         "kimi-k2-thinking", "qwen3-235b-a22b-thinking-2507",
+        # December 2026 generation, ids from each lab's own docs
+        "gemini-4-neon", "gemini-4-carbon", "google/gemini-3.1-pro-preview",
+        "gpt-6.3-astra", "grok-4.7", "x-ai/grok-4.7",
+        "deepseek-v4-pro", "deepseek-v4-pro-0813", "qwen4-max", "qwen/qwen4-max",
+        "kimi-k3.1-pro", "kimi-k3", "glm-5.4", "z-ai/glm-5.3", "glm-5.1", "glm-5.2",
+        "mistral-large-4",
     )
     REFUSED = (
         "claude-sonnet-5-5", "claude-haiku-5-5",
@@ -380,6 +386,9 @@ class TestShippedMap(unittest.TestCase):
         "deepseek-chat", "glm-4.5-air", "glm-4.6-flash", "glm-4.6v",
         "kimi-k2-instruct", "qwen-flash", "qwen3-coder-plus", "minimax-m2",
         "mystery-model-1",
+        "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gpt-6.2-sol", "gpt-6.1-terra",
+        "gpt-6-luna", "deepseek-flash", "qwen3.8-flash", "qwen3.7-plus", "glm-5.3-flash", "glm-5.3-flashx",
+        "glm-5-turbo", "mistral-medium-3-5", "mistral-small-2603", "mistral-large-latest", "grok-4.3",
         "deepseek-r1:latest", "deepseek-r1:7b", "qwen3-max", "kimi-k2.5",
     )
 

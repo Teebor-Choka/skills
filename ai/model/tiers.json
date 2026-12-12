@@ -29,7 +29,15 @@
       "glm-4.5-flash",
       "glm-4.7-flash",
       "qwen-flash",
-      "qwen-turbo"
+      "qwen-turbo",
+      "gemini-3.1-flash-lite",
+      "gemini-3.5-flash-lite",
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+      "glm-5.3-flash",
+      "glm-5.3-flashx",
+      "qwen3.8-flash",
+      "mistral-small-2603"
     ],
     "execution": [
       "sonnet",
@@ -41,7 +49,13 @@
       "kimi-k2-instruct",
       "qwen-plus",
       "qwen3-coder",
-      "minimax-m2"
+      "minimax-m2",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gpt-6.2-sol",
+      "deepseek-flash",
+      "qwen3.7-plus",
+      "mistral-medium-3-5"
     ],
     "reasoning": [
       "opus",
@@ -56,7 +70,22 @@
       "glm-4.7",
       "glm-5",
       "kimi-k2-thinking",
-      "qwen3-235b-a22b-thinking"
+      "qwen3-235b-a22b-thinking",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.1-pro",
+      "gpt-6.3-astra",
+      "grok-4.7",
+      "deepseek-v4-pro",
+      "qwen4-max",
+      "kimi-k3",
+      "kimi-k3.1-pro",
+      "kimi-k3.1-pro-highspeed",
+      "glm-5.1",
+      "glm-5.2",
+      "glm-5.3",
+      "glm-5.4",
+      "mistral-large-4"
     ]
   }
 }

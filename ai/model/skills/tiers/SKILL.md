@@ -36,7 +36,7 @@ opus. When the map is unreadable or holds no model for the harness, the hook fai
 line. Point `AGENT_TIERS_FILE` at another file to test a map.
 
 `families` is a second, harness-independent list per tier, for harnesses that run a model of any lab
-(opencode, codex, omp). It ships with Anthropic, Google, OpenAI, DeepSeek, z.ai (GLM), Moonshot (Kimi),
+(opencode, codex, omp). It ships with Anthropic, Google, OpenAI, xAI, Mistral, DeepSeek, z.ai (GLM), Moonshot (Kimi),
 Qwen and MiniMax names. The `freehand` gate reads it; `model-tier-guard` ignores it. A name matches a
 model id when its parts (split on any non-alphanumeric character) occur in the id as one run and only version noise
 follows (digits, `v1`, `preview`, `exp`, `beta`, `thinking`, `1m`; not `latest`, which a local route may point at
