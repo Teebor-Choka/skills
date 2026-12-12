@@ -71,20 +71,16 @@ Type PINs and passphrases only in your own terminal or on Tails, never in the ch
 
 Each phase has an exit check. Do not start the next phase until it passes.
 
-1. **A. Prepare** (online machine; `references/ceremony.md` part A). Exit: all three keys genuine with firmware 5.7.4 or
-   later; Tails image verified and flashed; Tails stick has Persistent Storage with only Additional Software and
-   Persistent Folder, `ykman` installed; sticks 2 and 3 formatted (Quick erase); `usb-prepare.sh` verified stick 3 and the user wrote its manifest digest on paper.
-2. **B. Ceremony** (Tails, offline; part B). The user checks `~/scripts` against the paper digest with `sha256sum`, then runs
-   `sh ~/scripts/go.sh`. Exit: `go.sh` reports completion, which
-   means: both backups restored (B5) before the primary key moved (B6); six subkeys, all with an expiry; touch policies
-   read back; one SSH key per daily key; handles and fingerprints on stick 3.
-3. **C. Daily machine** (`references/daily-machine.md`). Exit: `c-import.sh` (with the fingerprint from the paper record
-   of B2) and `c-check.sh` pass for every key; `ssh -T`
-   greets the user with each key; GitHub shows the keys, the GPG key, and two security keys with recovery codes saved; a
-   test signed commit shows `Good signature`.
-4. **D. SOPS secrets** (optional, skippable; the `sops` skill holds it and its exit check). Phase E does not wait for D.
-5. **E. Recovery readiness** (`references/recovery.md`). Exit: the user can say where the root key, stick 1, stick 2 and
-   the recovery codes are, and has read the loss runbook once.
+1. **A. Prepare** (`references/ceremony.md` part A): keys genuine (fw >= 5.7.4), Tails verified and flashed (Persistent
+   Storage: Additional Software + Persistent Folder only, `ykman` installed), sticks 2-3 Quick-formatted, `usb-prepare.sh`
+   digest written on paper.
+2. **B. Ceremony** (Tails, offline; part B): verify `~/scripts` against paper `SHA256SUMS`, run `sh ~/scripts/go.sh`.
+   Exit: both backups restored (B5) before `keytocard` (B6), 6 expiring subkeys, touch read back, SSH handles on stick 3.
+3. **C. Daily machine** (`references/daily-machine.md`): `c-import.sh` (paper fingerprint) and `c-check.sh` pass per key;
+   `ssh -T` greets with each key; GitHub keys + 2FA + recovery codes saved; signed commit shows `Good signature`.
+4. **D. SOPS secrets** (optional; handled by `sops` skill). Phase E does not wait for D.
+5. **E. Recovery readiness** (`references/recovery.md`): root key, sticks 1-2, and recovery codes stored apart; loss
+   runbook read once.
 
 ## Failure handling
 

@@ -16,16 +16,15 @@ metadata:
 
 # Offline private CA root (YubiKey PIV or post-quantum ML-DSA)
 
-A private PKI has a root CA that signs one name-constrained intermediate and then stays offline. This skill supports
-two paths, chosen by your cryptographic horizon and client ecosystem:
+A private PKI has a root CA that signs one name-constrained intermediate and stays offline. Pick one path (`references/runbook.md` has the full comparison and commands):
 
-| Path                     | Algorithm                                              | Root custody                                                                                                                        | When to choose                                                                                                                                                                                                                                                            |
-| ------------------------ | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. YubiKey 5 PIV**     | ECDSA P-384 (`ECCP384`)                                | Two YubiKeys (slot 9c, PIN + touch always), RAM key shredded                                                                        | Maximum client compatibility today (browsers, OS trust stores, TLS stacks) with hardware custody. Note NIST IR 8547 deprecates classical ECC after 2030 and disallows after 2035: default lifetime is 5 years (1825 days) with a planned re-root when PQC YubiKeys go GA. |
-| **B. Post-quantum root** | `ML-DSA-87` root / `ML-DSA-65` intermediate (FIPS 204) | Offline Tails RAM ceremony + AES-256 encrypted backup on two air-gapped sticks (no hardware token yet; YubiKey 5 cannot run ML-DSA) | Long-lived (10-year) internal PKI whose clients support OpenSSL 3.5+ / FIPS 204 ML-DSA certificates, avoiding classical ECC sunset.                                                                                                                                       |
+- **Path A (YubiKey 5 PIV, `p384`)**: ECDSA P-384 imported into two YubiKeys (slot 9c, PIN + touch always), RAM key
+  shredded. Maximum TLS/OS compatibility today; 5-year (1825d) default lifetime for pre-2030/2035 NIST IR 8547 re-root.
+- **Path B (Post-Quantum, `mldsa87`)**: FIPS 204 `ML-DSA-87` root / `ML-DSA-65` intermediate (OpenSSL 3.5+), 10-year
+  lifetime, backed up symmetrically with AES-256 on two air-gapped sticks (YubiKey 5 cannot run ML-DSA).
 
 The agent coaches and runs read-only checks on the daily machine. The human holds every secret and runs the offline
-Tails ceremony. Commands, flags, and stop conditions: `references/runbook.md`.
+Tails ceremony.
 
 ## Operating contract
 
