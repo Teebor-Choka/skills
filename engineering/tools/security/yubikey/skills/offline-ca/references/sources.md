@@ -9,3 +9,6 @@ Re-check time-sensitive details here before relying on them.
 - `ykman` 5.9.1 PIV commands and certificate slots: https://docs.yubico.com/software/yubikey/tools/ykman/PIV_Commands.html and https://developers.yubico.com/PIV/Introduction/Certificate_slots.html
 - Yubico genuineness check and advisories (YSA-2024-03, YSA-2025-02): https://www.yubico.com/genuine/
 - Tails installation, Persistent Storage, and memory erasure design: https://tails.net and https://tails.net/contribute/design/memory_erasure/
+- Google DeepMind CaMeL (prompt injection external capability boundaries, 2025): https://arxiv.org/abs/2503.18813
+- Anthropic threat intelligence & Project Glasswing (2025-2026): https://www.anthropic.com
+- Yubico Firmware 5.8 / CTAP 2.3 human-in-the-loop authorization (2026): https://www.yubico.com

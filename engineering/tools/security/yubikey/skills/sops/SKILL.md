@@ -83,9 +83,10 @@ Harvest-Now-Decrypt-Later (HNDL) targets under NIST IR 8547 (ECC/RSA deprecated 
 
 ## References
 
-| File                             | Read when                                                                  |
-| -------------------------------- | -------------------------------------------------------------------------- |
-| `references/runbook.md`          | Running any phase, checking flags/examples, or setting up pre-commit.      |
-| `references/sources.md`          | Citing or re-checking crypto standards, advisories, or tool documentation. |
-| `tests/rehearse-sops.sh`         | Re-running the full local rehearsal (`sops`, `age`, `bao`, `gpg`, `jq`).   |
-| `tests/hardware-sops-yubikey.sh` | Opt-in read-only check against a plugged-in YubiKey.                       |
+| File                                 | Read when                                                                     |
+| ------------------------------------ | ----------------------------------------------------------------------------- |
+| `references/runbook.md`              | Running any phase, checking flags/examples, or setting up pre-commit.         |
+| `references/post-quantum-post-ai.md` | Post-quantum HNDL posture, vault + symmetric fallback, and post-AI isolation. |
+| `references/sources.md`              | Citing or re-checking crypto standards, advisories, or tool documentation.    |
+| `tests/rehearse-sops.sh`             | Re-running the full local rehearsal (`sops`, `age`, `bao`, `gpg`, `jq`).      |
+| `tests/hardware-sops-yubikey.sh`     | Opt-in read-only check against a plugged-in YubiKey.                          |

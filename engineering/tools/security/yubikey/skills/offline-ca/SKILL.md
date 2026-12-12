@@ -86,9 +86,10 @@ State both lists honestly to the user:
 
 ## References
 
-| File                       | Read when                                                                  |
-| -------------------------- | -------------------------------------------------------------------------- |
-| `references/runbook.md`    | Running Path A (YubiKey PIV) or Path B (ML-DSA-87) step by step.           |
-| `references/sources.md`    | Citing or re-checking RFC 5280, FIPS 204, NIST IR 8547, or `ykman` claims. |
-| `tests/rehearse-ca.sh`     | Re-running local OpenSSL + stubbed-`ykman` tests (no card needed).         |
-| `tests/hardware-piv-ca.sh` | Opt-in read-only PIV slot & firmware check on a plugged-in YubiKey.        |
+| File                                 | Read when                                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| `references/runbook.md`              | Running Path A (YubiKey PIV) or Path B (ML-DSA-87) step by step.               |
+| `references/post-quantum-post-ai.md` | Post-quantum NIST IR 8547/FIPS 204 horizon, AES-256 fallback, post-AI air-gap. |
+| `references/sources.md`              | Citing or re-checking RFC 5280, FIPS 204, NIST IR 8547, or `ykman` claims.     |
+| `tests/rehearse-ca.sh`               | Re-running local OpenSSL + stubbed-`ykman` tests (no card needed).             |
+| `tests/hardware-piv-ca.sh`           | Opt-in read-only PIV slot & firmware check on a plugged-in YubiKey.            |
