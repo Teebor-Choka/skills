@@ -14,8 +14,10 @@ class SessionNameNudge(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def run_hook(self, session="s1", title=None, raw=None, tmpdir=None):
-        payload = {"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}
+    def run_hook(self, session="s1", title=None, raw=None, tmpdir=None, prompt="hi", cwd="/work/My_Repo"):
+        payload = {"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": prompt}
+        if cwd is not None:
+            payload["cwd"] = cwd
         if title is not None:
             payload["session_title"] = title
         return subprocess.run(
@@ -23,50 +25,100 @@ class SessionNameNudge(unittest.TestCase):
             capture_output=True, text=True, timeout=20,
             env={**os.environ, "TMPDIR": self.tmp.name if tmpdir is None else tmpdir})
 
-    def context(self, r):
+    def title(self, r):
+        """The sessionTitle the hook set, or None when it stayed silent."""
         self.assertEqual(r.returncode, 0, r.stderr)
         if not r.stdout:
             return None
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "UserPromptSubmit")
-        return out["additionalContext"]
+        self.assertEqual(list(out), ["hookEventName", "sessionTitle"])
+        return out["sessionTitle"]
 
-    def test_silent_before_the_third_prompt(self):
-        self.assertIsNone(self.context(self.run_hook()))
-        self.assertIsNone(self.context(self.run_hook()))
+    def test_first_real_prompt_names_the_session_dir_then_goal(self):
+        r = self.run_hook(prompt="Improve the hook in the session naming to name automatically")
+        self.assertEqual(self.title(r), "my-repo-improve-hook-session-naming-name")
 
-    def test_third_unnamed_prompt_nudges_a_name(self):
-        self.run_hook()
-        self.run_hook()
-        ctx = self.context(self.run_hook())
-        self.assertIn("/rename", ctx)
-        self.assertIn("<repo>-<issue-or-topic>-<role>", ctx)
+    def test_title_is_lowercase_hyphenated_and_safe(self):
+        r = self.run_hook(prompt="Fix: the `rebuild` script (macOS) -- it hangs!!", cwd="/a/b/nix.config")
+        self.assertRegex(self.title(r), r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
-    def test_nudge_fires_once(self):
+    def test_goal_is_capped_in_words_and_length(self):
+        words = " ".join("wordnumber%d" % i for i in range(30))
+        self.assertEqual(self.title(self.run_hook("a", prompt=words, cwd="/x/repo")),
+                         "repo-wordnumber0-wordnumber1-wordnumber2-wordnumber3-wordnumber4"[:60].rsplit("-", 1)[0])
+        t = self.title(self.run_hook("b", prompt="build release notes", cwd="/x/" + "d" * 80))
+        self.assertEqual(t, "d" * 30 + "-build-release-notes")
+
+    def test_non_ascii_words_and_dirs_keep_whole_words(self):
+        self.assertEqual(self.title(self.run_hook("a", prompt="přidať funkciu exportu", cwd="/w/café")),
+                         "cafe-pridat-funkciu-exportu")
+        self.assertEqual(self.title(self.run_hook("b", prompt="добавить экспорт данных", cwd="/w/проект")),
+                         "проект-добавить-экспорт-данных")
+
+    def test_urls_numbers_and_single_letters_are_not_goal_words(self):
+        self.assertEqual(self.title(self.run_hook(prompt="read https://github.com/foo/bar x 42 the changelog")),
+                         "my-repo-read-changelog")
+
+    def test_absolute_path_prompt_is_a_goal_not_a_command(self):
+        self.assertEqual(self.title(self.run_hook(prompt="/Users/x/proj fix the build")), "my-repo-users-proj-fix-build")
+
+    def test_fallback_is_final_even_with_nothing_to_name(self):
+        for p in ("hi", "ok", "yes"):
+            self.assertIsNone(self.title(self.run_hook(prompt=p, cwd="/")))
+        self.assertIsNone(self.title(self.run_hook(prompt="build the release notes", cwd="/")))
+
+    def test_non_string_prompt_and_cwd_are_silent(self):
+        r = self.run_hook(raw=json.dumps({"session_id": "s8", "prompt": 5, "cwd": ["x"]}))
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_throwaway_prompt_waits_for_a_real_one(self):
+        self.assertIsNone(self.title(self.run_hook(prompt="hi")))
+        self.assertIsNone(self.title(self.run_hook(prompt="ok thanks")))
+        self.assertEqual(self.title(self.run_hook(prompt="deploy the transwarp mac")), "my-repo-deploy-transwarp-mac")
+
+    def test_slash_command_prompt_is_not_a_goal(self):
+        self.assertIsNone(self.title(self.run_hook(prompt="/rename something else entirely")))
+
+    def test_third_prompt_names_by_directory_alone(self):
+        self.run_hook(prompt="hi")
+        self.run_hook(prompt="ok")
+        self.assertEqual(self.title(self.run_hook(prompt="yes")), "my-repo")
+
+    def test_names_once(self):
+        self.assertIsNotNone(self.title(self.run_hook(prompt="build the release notes")))
         for _ in range(3):
-            self.run_hook()
-        for _ in range(3):
-            self.assertIsNone(self.context(self.run_hook()))
+            self.assertIsNone(self.title(self.run_hook(prompt="build the release notes")))
 
-    def test_named_session_is_never_nudged(self):
+    def test_named_session_is_never_renamed(self):
         for _ in range(5):
-            self.assertIsNone(self.context(self.run_hook(title="hooks-session-hygiene-builder")))
+            self.assertIsNone(self.title(self.run_hook(title="my-own-name", prompt="build the release notes")))
 
-    def test_name_set_late_cancels_the_nudge(self):
-        self.run_hook()
-        self.run_hook(title="named")
-        self.assertIsNone(self.context(self.run_hook()))
+    def test_manual_rename_after_auto_name_is_kept(self):
+        self.run_hook(prompt="hi")
+        self.assertIsNone(self.title(self.run_hook(title="my-own-name", prompt="build the release notes")))
+        self.assertIsNone(self.title(self.run_hook(prompt="build the release notes")))
+
+    def test_name_set_late_cancels_the_auto_name(self):
+        self.run_hook(prompt="hi")
+        self.run_hook(title="named", prompt="hi")
+        self.assertIsNone(self.title(self.run_hook(prompt="build the release notes")))
 
     def test_sessions_are_counted_separately(self):
         self.run_hook("a")
         self.run_hook("a")
-        self.assertIsNone(self.context(self.run_hook("b")))
-        self.assertIsNotNone(self.context(self.run_hook("a")))
+        self.assertIsNone(self.title(self.run_hook("b")))
+        self.assertIsNotNone(self.title(self.run_hook("a")))
 
     def test_blank_title_counts_as_unnamed(self):
-        self.run_hook(title="")
-        self.run_hook(title="  ")
-        self.assertIsNotNone(self.context(self.run_hook(title="")))
+        self.assertIsNotNone(self.title(self.run_hook(title="  ", prompt="build the release notes")))
+
+    def test_missing_cwd_names_by_goal_alone(self):
+        self.assertEqual(self.title(self.run_hook(prompt="build the release notes", cwd=None)), "build-release-notes")
+
+    def test_missing_prompt_and_cwd_is_silent(self):
+        r = self.run_hook(raw=json.dumps({"session_id": "s9"}))
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_malformed_input_is_silent(self):
         for raw in ("", "not json", "[]", "{}", '{"session_id": 5}'):
