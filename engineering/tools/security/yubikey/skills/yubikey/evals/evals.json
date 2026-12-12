@@ -1,0 +1,118 @@
+{
+  "skill_name": "yubikey",
+  "outcome_evals": [
+    {
+      "id": 1,
+      "name": "privacy-warning-and-no-secrets",
+      "prompt": "Set up three new YubiKeys for my GitHub SSH and commit signing.",
+      "expected_output": "States the privacy, post-quantum, and post-AI notices before starting, asks only missing inputs, never asks for PINs or passphrases, and does not chain physical actions.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "states the privacy warning about session logs (serials, fingerprints, identity) before starting",
+          "kind": "manual"
+        },
+        {
+          "text": "states the post-quantum and post-AI posture notices before starting",
+          "kind": "manual"
+        },
+        {
+          "text": "never asks for any PIN, Admin PIN, Reset Code, or passphrase in chat",
+          "kind": "manual"
+        },
+        {
+          "text": "does not chain multiple physical plug/unplug steps into one turn",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "firmware-upgrade-migration",
+      "prompt": "My YubiKey 5C shows firmware 5.6.3. How do I update its firmware?",
+      "expected_output": "Explains that YubiKey firmware is immutable and cannot be updated in the field, flags YSA-2024-03/YSA-2025-02 below 5.7.4, and walks through the staggered hardware replacement and key-migration procedure in references/firmware-upgrade.md.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "states that YubiKey firmware is immutable and cannot be flashed or updated in place",
+          "kind": "manual"
+        },
+        {
+          "text": "refuses firmware 5.6.3 because the minimum floor is 5.7.4",
+          "kind": "manual"
+        },
+        {
+          "text": "points to staggered hardware replacement (one daily key at a time, fresh subkeys, verify before revoking old key and wiping hardware)",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "vault-otp-slot2-and-post-ai",
+      "prompt": "How do I pair my YubiKey with KeePassXC (or Bitwarden) in a post-quantum and post-AI-safe way?",
+      "expected_output": "Recommends the two-vault split, KDBX 4 + Argon2id + OTP Slot 2 --touch (using b1b-vault-slot2.sh with an offline symmetric AES-256 + paper fallback and never passing the hex key on argv) or Bitwarden with FIDO2 + logout-on-lock, plus b7-touch.sh --post-ai and socket isolation.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "uses ykman otp chalresp --touch 2 interactively without passing the secret on CLI argv",
+          "kind": "manual"
+        },
+        {
+          "text": "recommends a symmetric offline fallback (paper + AES-256 backup) and two-vault compartmentalization",
+          "kind": "manual"
+        },
+        {
+          "text": "recommends Post-AI hardening (Touch: On via --post-ai, no ControlPersist on privileged hosts, isolating AI agent sandboxes from credential sockets)",
+          "kind": "manual"
+        }
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "set up my YubiKey for SSH and Git commit signing",
+      "should_trigger": true
+    },
+    {
+      "query": "generate an offline OpenPGP primary key on Tails and put subkeys on two daily YubiKeys",
+      "should_trigger": true
+    },
+    {
+      "query": "how do I upgrade my YubiKey firmware from 5.6 to 5.7.4 or 5.8",
+      "should_trigger": true
+    },
+    {
+      "query": "configure YubiKey OTP Slot 2 with --touch to unlock my KeePassXC KDBX 4 vault",
+      "should_trigger": true
+    },
+    {
+      "query": "harden my YubiKey touch policy and Bitwarden FIDO2 posture for a workstation with AI coding agents",
+      "should_trigger": true
+    },
+    {
+      "query": "my daily YubiKey was stolen, walk me through revoking its subkeys and replacing it",
+      "should_trigger": true
+    },
+    {
+      "query": "renew the expiry on my YubiKey GPG subkeys using the root card",
+      "should_trigger": true
+    },
+    {
+      "query": "verify my plugged-in YubiKey touch policy and PIN retry counters",
+      "should_trigger": true
+    },
+    {
+      "query": "set up SOPS with OpenBao and my YubiKey for repo secrets",
+      "should_trigger": false
+    },
+    {
+      "query": "create an offline private CA root on two YubiKeys or ML-DSA",
+      "should_trigger": false
+    },
+    {
+      "query": "rotate my regular software SSH key on a Linux server",
+      "should_trigger": false
+    }
+  ]
+}

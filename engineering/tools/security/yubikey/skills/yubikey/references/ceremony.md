@@ -92,17 +92,17 @@ Store the root key, stick 1 and stick 2 in three separate places. The root key n
 
 Read each window title before you type. A wrong PIN costs a try: User PIN 3, Admin PIN 3, FIDO2 PIN 8.
 
-| Step            | Window                    | Secret                                                                                                                                              |
-| --------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| B1              | `ykman` prompts           | current, then new PIN                                                                                                                               |
-| B3 `key-attr`   | Admin PIN                 | Admin PIN of that key                                                                                                                               |
-| B3 `addcardkey` | titled just "PIN"         | OpenPGP **User PIN**, not the Admin PIN (seen twice)                                                                                                |
-| B3, B4, B6      | names your key            | primary passphrase. It repeats: export and certification each unlock the key. `abc` shows what you typed.                                           |
-| B4              | no key named, asked twice | the new **backup passphrase** (independent of every other secret)                                                                                   |
-| B5              | no key named              | backup passphrase. It may not appear if `gpg-agent` cached it. Test independence with `gpgconf --kill all` then `gpg --decrypt BUNDLE > /dev/null`. |
-| B6              | Admin PIN                 | root key's Admin PIN                                                                                                                                |
-| B7              | script prompt             | Admin PIN of that key, once                                                                                                                         |
-| B8              | prompt, then touch        | FIDO2 PIN (a wrong PIN here also hits the 8-try counter)                                                                                            |
+| Step            | Window                    | Secret                                                                                                              |
+| --------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| B1              | `ykman` prompts           | current, then new PIN                                                                                               |
+| B3 `key-attr`   | Admin PIN                 | Admin PIN of that key                                                                                               |
+| B3 `addcardkey` | titled just "PIN"         | OpenPGP **User PIN**, not the Admin PIN (seen twice)                                                                |
+| B3, B4, B6      | names your key            | primary passphrase. It repeats: export and certification each unlock the key. `abc` shows what you typed.           |
+| B4              | no key named, asked twice | the new **backup passphrase** (independent of every other secret)                                                   |
+| B5              | no key named              | backup passphrase (`b5-verify-backup.sh` passes `--no-symkey-cache` so `gpg-agent` cannot mask a wrong passphrase). |
+| B6              | Admin PIN                 | root key's Admin PIN                                                                                                |
+| B7              | `ykman` prompts           | Admin PIN of that key (prompted directly by `ykman`, never passed on the command line)                              |
+| B8              | prompt, then touch        | FIDO2 PIN (a wrong PIN here also hits the 8-try counter)                                                            |
 
 ## Manual gpg menus, and what to pick
 

@@ -47,8 +47,8 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 | `git`          | `workflow`          | Git and PR workflow; git-guard hooks and the pr-watcher agent               |
 | `ows`          | `reader`            | Read and validate OWS workflow files: tasks, floors, catalog, manifest      |
 | `yubikey`      | `yubikey`           | Hardware-backed keys: offline OpenPGP root, FIDO2 SSH, signing              |
-|                | `piv-ca`            | Offline CA root key on two YubiKeys (PIV, Tails)                            |
-|                | `sops-kms`          | Encrypt repo secrets with SOPS and Cloud KMS or OpenBao                     |
+|                | `offline-ca`        | Offline CA root on Tails: YubiKey PIV (P-384) or post-quantum ML-DSA-87     |
+|                | `sops`              | Post-quantum-safe SOPS: OpenBao, GCP KMS, PQ age, Shamir YubiKey, guards    |
 
 ## Install
 

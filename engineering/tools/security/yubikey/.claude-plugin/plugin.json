@@ -1,5 +1,5 @@
 {
   "name": "yubikey",
-  "version": "1.2.0",
-  "description": "Developer security setup: hardware-backed keys with YubiKey (offline OpenPGP root key, on-card daily subkeys, FIDO2 SSH keys, signed commits, GitHub 2FA), the loss and recovery runbook, an offline CA root key held on two YubiKeys (PIV), and SOPS with Google Cloud KMS or OpenBao."
+  "version": "2.0.0",
+  "description": "Developer security setup: hardware-backed keys with YubiKey (offline OpenPGP root key, on-card daily subkeys, FIDO2 SSH keys, signed commits, GitHub 2FA, recovery), post-quantum-safe SOPS (OpenBao transit, Google Cloud KMS, hybrid PQ age, age-plugin-yubikey, Shamir-guarded YubiKey OpenPGP, staged cleartext guard), and offline private CA roots (YubiKey 5 PIV P-384 or post-quantum ML-DSA-87)."
 }

@@ -6,8 +6,8 @@
 . "$(dirname "$0")/lib.sh"
 use_gnupghome
 need_fpr
-BACKUP=${YKHK_BACKUP_DIR:-/media/amnesia/BACKUP}
-PUBLIC=${YKHK_PUBLIC_DIR:-/media/amnesia/PUBLIC}
+BACKUP=${YKHK_BACKUP_DIR:-$(default_mount BACKUP)}
+PUBLIC=${YKHK_PUBLIC_DIR:-$(default_mount PUBLIC)}
 PERSIST=${YKHK_PERSIST_DIR:-$HOME/Persistent}
 b4_gate
 for dir in "$BACKUP" "$PUBLIC" "$PERSIST"; do

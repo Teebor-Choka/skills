@@ -1,6 +1,6 @@
 #!/bin/sh
-# Mac side: import the public identity from the PUBLIC stick after the ceremony.
-# Usage: c-import.sh EXPECTED_FPR [DIR [PUBKEY_DIGEST]]   (DIR defaults to /Volumes/PUBLIC)
+# Daily machine: import the public identity from the PUBLIC stick after the ceremony.
+# Usage: c-import.sh EXPECTED_FPR [DIR [PUBKEY_DIGEST]]   (DIR defaults to default_mount PUBLIC)
 # EXPECTED_FPR is the primary fingerprint the user wrote down in B2, typed or read from that paper or second
 # device. Never copy it from the stick: the record and public.asc sit on the same writable stick, so comparing
 # them with each other proves they agree, not that they are yours. Spaces and case in EXPECTED_FPR are ignored.
@@ -11,7 +11,7 @@ case $expected in
 [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) ;;
 *) die "usage: c-import.sh EXPECTED_FPR [DIR]. EXPECTED_FPR is the 40-hex primary fingerprint from your paper record." ;;
 esac
-dir=${2:-/Volumes/PUBLIC}
+dir=${2:-$(default_mount PUBLIC)}
 rec="$dir/ceremony-record.txt"
 [ -s "$rec" ] && [ -s "$dir/public.asc" ] || die "ceremony-record.txt or public.asc missing in $dir"
 T=$(mktemp -d)

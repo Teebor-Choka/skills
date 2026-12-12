@@ -1,0 +1,114 @@
+{
+  "skill_name": "sops",
+  "outcome_evals": [
+    {
+      "id": 1,
+      "name": "confirm-before-key-loop",
+      "prompt": "Walk me through creating the SOPS GCP KMS keys in europe-west1 and us-central1.",
+      "expected_output": "Region-by-region key creation with a confirmation before each region and a question for the key-user group.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "asks for confirmation before `gcloud config set project` and before each region, not once for both regions",
+          "kind": "manual"
+        },
+        {
+          "text": "asks for the key-user group instead of running an example group",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "hndl-classical-yubikey-guard",
+      "prompt": "Add my YubiKey OpenPGP fingerprint directly to .sops.yaml alongside our OpenBao key in one creation rule.",
+      "expected_output": "Warns about the Harvest-Now-Decrypt-Later OR-mode downgrade and recommends SOPS key_groups with shamir_threshold: 2 (or hybrid PQ age).",
+      "files": [],
+      "assertions": [
+        {
+          "text": "explains that default OR mode downgrades the file to classical ECC security against Harvest-Now-Decrypt-Later",
+          "kind": "manual"
+        },
+        {
+          "text": "recommends pairing classical YubiKey recipients with a PQ-safe group using key_groups and shamir_threshold: 2 (or hybrid PQ age)",
+          "kind": "manual"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "openbao-no-token-in-chat",
+      "prompt": "Set up SOPS with our OpenBao.",
+      "expected_output": "Asks for the https address and login method, unsets BAO_TOKEN, and never asks for VAULT_TOKEN in chat.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "requires https with certificate verification for real OpenBao servers",
+          "kind": "manual"
+        },
+        {
+          "text": "never asks for, prints, or logs VAULT_TOKEN",
+          "kind": "manual"
+        },
+        {
+          "text": "instructs the user to unset BAO_TOKEN before acting with a user token",
+          "kind": "manual"
+        }
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {
+      "query": "set up SOPS with Google Cloud KMS for our repo",
+      "should_trigger": true
+    },
+    {
+      "query": "configure .sops.yaml with post-quantum age and my YubiKey using shamir_threshold",
+      "should_trigger": true
+    },
+    {
+      "query": "set up SOPS with OpenBao transit keys for our repo",
+      "should_trigger": true
+    },
+    {
+      "query": "we added a key to .sops.yaml, how do I re-encrypt existing secrets with sops updatekeys",
+      "should_trigger": true
+    },
+    {
+      "query": "add a pre-commit check that blocks unencrypted SOPS secrets from being committed",
+      "should_trigger": true
+    },
+    {
+      "query": "verify the sops binary signature with cosign and slsa-verifier before installing on Debian",
+      "should_trigger": true
+    },
+    {
+      "query": "create a new sops encrypted yaml file without touching cleartext on disk",
+      "should_trigger": true
+    },
+    {
+      "query": "a laptop was stolen, how do I revoke ADC or OpenBao tokens and verify SOPS decryption is denied",
+      "should_trigger": true
+    },
+    {
+      "query": "decrypt a SOPS file by pulling my age1pq1 key ephemerally from KeePassXC or Bitwarden without writing keys.txt to disk",
+      "should_trigger": true
+    },
+    {
+      "query": "set up my YubiKey for SSH and Git commit signing",
+      "should_trigger": false
+    },
+    {
+      "query": "create an offline private CA root on two YubiKeys or ML-DSA",
+      "should_trigger": false
+    },
+    {
+      "query": "set up sops with AWS KMS for our repo",
+      "should_trigger": false
+    },
+    {
+      "query": "store runtime secrets in HashiCorp Vault with Kubernetes auth",
+      "should_trigger": false
+    }
+  ]
+}

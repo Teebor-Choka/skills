@@ -5,8 +5,22 @@
 use_gnupghome
 need_fpr
 need_done B4
-BACKUP=${YKHK_BACKUP_DIR:-/media/amnesia/BACKUP}
+BACKUP=${YKHK_BACKUP_DIR:-$(default_mount BACKUP)}
 PERSIST=${YKHK_PERSIST_DIR:-$HOME/Persistent}
+
+ch=
+xd=
+th=
+cleanup_verify() {
+  for h in "$ch" "$th"; do
+    [ -n "$h" ] && [ -d "$h" ] && env GNUPGHOME="$h" gpgconf --kill all 2>/dev/null || true
+  done
+  rm -rf "${ch:-}" "${xd:-}" "${th:-}"
+  ch=
+  xd=
+  th=
+}
+trap cleanup_verify EXIT INT TERM
 
 verify_one() {
   bundle=$1
@@ -17,10 +31,10 @@ verify_one() {
   ch=$(mktemp -d)
   xd=$(mktemp -d)
   th=$(mktemp -d)
-  chmod 700 "$ch" "$th"
+  chmod 700 "$ch" "$xd" "$th"
   rc=1
   say "Decrypting $bundle (enter the backup passphrase)"
-  if g --decrypt --output "$xd/bundle.tar" "$bundle" && tar -x -C "$xd" -f "$xd/bundle.tar" &&
+  if g --no-symkey-cache --decrypt --output "$xd/bundle.tar" "$bundle" && tar -x -C "$xd" -f "$xd/bundle.tar" &&
     [ -s "$xd/primary-secret.asc" ] && [ -s "$xd/revoke.asc" ] &&
     gh "$ch" --import "$xd/primary-secret.asc" 2>/dev/null &&
     [ "$(fprs "$GNUPGHOME")" = "$(fprs "$ch")" ] &&
@@ -32,12 +46,7 @@ verify_one() {
     gh "$ch" --import "$xd/target.asc" 2>/dev/null &&
       gh "$ch" --local-user "$KEYFPR!" --quick-sign-key "$tfpr" 2>/dev/null && rc=0
   fi
-  for h in "$ch" "$th"; do (
-    GNUPGHOME=$h
-    export GNUPGHOME
-    gpgconf --kill all 2>/dev/null
-  ); done
-  rm -rf "$ch" "$xd" "$th"
+  cleanup_verify
   return $rc
 }
 

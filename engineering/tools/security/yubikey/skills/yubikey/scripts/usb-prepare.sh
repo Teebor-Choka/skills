@@ -1,6 +1,7 @@
 #!/bin/sh
-# Mac side: copy the ceremony scripts and the device plan to the PUBLIC stick, verify, remove macOS clutter.
-# Usage: usb-prepare.sh [DIR]   (default /Volumes/PUBLIC). Non-interactive. Eject afterwards: diskutil eject DIR
+# Daily machine: copy the ceremony scripts and the device plan to the PUBLIC stick, verify, remove macOS clutter.
+# Usage: usb-prepare.sh [DIR]   (default: /Volumes/PUBLIC on macOS, /media/amnesia/PUBLIC on Tails/Linux). Non-interactive.
+# Eject safely afterwards (macOS: diskutil eject DIR; Linux: umount DIR or udisksctl unmount).
 # Writes SHA256SUMS next to the scripts and prints the digest of that manifest. The user writes the digest on paper and
 # checks the copied scripts against it on Tails, with Tails' own sha256sum, before go.sh runs. A check inside the
 # scripts would not help: a tampered copy can fake it.
@@ -8,7 +9,7 @@
 need_init
 unverified=$(unverified_labels | tr '\n' ' ')
 [ -z "$unverified" ] || die "keys not confirmed genuine: $unverified. Finish phase A first."
-dir=${1:-/Volumes/PUBLIC}
+dir=${1:-$(default_mount PUBLIC)}
 [ -d "$dir" ] && [ -w "$dir" ] || die "$dir is not mounted and writable"
 src=$(cd "$(dirname "$0")" && pwd)
 dest="$dir/scripts"
