@@ -6,6 +6,7 @@ fails closed for freehand and stays silent for everything else.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -370,8 +371,7 @@ class TestShippedMap(unittest.TestCase):
         "gpt-5", "gpt-5-2025-08-07", "o3",
         "deepseek-reasoner", "deepseek/deepseek-r1-0528",
         "z-ai/glm-4.6", "glm-4.7", "glm-5",
-        "kimi-k2-thinking", "moonshotai/kimi-k2.5",
-        "qwen3-max", "qwen3-235b-a22b-thinking-2507",
+        "kimi-k2-thinking", "qwen3-235b-a22b-thinking-2507",
     )
     REFUSED = (
         "claude-sonnet-5-5", "claude-haiku-5-5",
@@ -380,6 +380,7 @@ class TestShippedMap(unittest.TestCase):
         "deepseek-chat", "glm-4.5-air", "glm-4.6-flash", "glm-4.6v",
         "kimi-k2-instruct", "qwen-flash", "qwen3-coder-plus", "minimax-m2",
         "mystery-model-1",
+        "deepseek-r1:latest", "deepseek-r1:7b", "qwen3-max", "kimi-k2.5",
     )
 
     def test_reasoning_models_pass_on_every_harness(self):
@@ -404,13 +405,16 @@ class TestShippedMap(unittest.TestCase):
     def test_no_name_sits_in_two_tiers(self):
         with open(os.path.join(PLUGIN, "tiers.json")) as f:
             families = json.load(f)["families"]
+        with open(os.path.join(PLUGIN, "tiers.json")) as f:
+            tiers = json.load(f)["tiers"]
         seen = {}
-        for tier, names in families.items():
-            for name in names:
-                self.assertIsInstance(name, str)
-                self.assertTrue(name.strip(), tier)
-                self.assertNotIn(name, seen, f"{name} in {seen.get(name)} and {tier}")
-                seen[name] = tier
+        entries = [(t, n) for t, names in families.items() for n in names]
+        entries += [(t, n) for t, per in tiers.items() for n in per.values() if n != "TODO"]
+        for tier, name in entries:
+            self.assertIsInstance(name, str)
+            key = tuple(re.split(r"[^a-z0-9]+", name.lower()))
+            self.assertTrue(name.strip(), tier)
+            self.assertIn(seen.setdefault(key, tier), (tier,), f"{name} in two tiers")
 
 
 class TestMapForms(Base):
@@ -422,7 +426,8 @@ class TestMapForms(Base):
         data = {"tiers": {"reasoning": {"claude": "gpt-5"}}}
         self.assertEqual(self.go_cli("gpt-5-nano", data).returncode, 1)
         self.assertEqual(self.go_cli("gpt-5-2025-08-07", data).returncode, 0)
-        self.assertEqual(self.go_cli("openai/gpt-5-latest", data).returncode, 0)
+        self.assertEqual(self.go_cli("openai/gpt-5-preview", data).returncode, 0)
+        self.assertEqual(self.go_cli("gpt-5:latest", data).returncode, 1)  # a local route may serve a small build
 
     def test_families_apply_when_the_harness_entry_is_todo(self):
         data = {"tiers": {"reasoning": {"claude": "TODO"}}, "families": {"reasoning": ["glm-5"]}}
@@ -433,6 +438,12 @@ class TestMapForms(Base):
         r = self.go_cli("glm-4-air", data)
         self.assertEqual(r.returncode, 1)
         self.assertIn("light", r.stderr)
+
+    def test_name_in_two_tiers_refuses_and_says_so(self):
+        data = {"tiers": {"light": {"claude": "opus"}}, "families": {"reasoning": ["opus"]}}
+        r = self.go_cli("claude-opus-5-5", data)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("more than one tier", r.stderr)
 
     def test_malformed_families_refuse_instead_of_crashing(self):
         for bad in ("glm-5", 5, {"reasoning": "glm-5"}, {"reasoning": [5, None]}):

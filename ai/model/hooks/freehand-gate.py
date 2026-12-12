@@ -16,11 +16,13 @@ A `/model` command after the last reply makes the model unknown, because a switc
 The tier map is tiers.json (AGENT_TIERS_FILE, AGENT_HARNESS, default "claude"). A tier names its models in two
 places: the harness entry (`tiers.<tier>.<harness>`, one name) and `families.<tier>` (a list of names that hold
 on every harness, because opencode or codex can run a model of any lab). A session model matches a mapped name
-when the dash-separated parts of the name occur in the id as one run and only version noise follows the run
-(digits, `v1`, latest, preview, exp, beta, free, thinking, 1m): "opus" matches "claude-opus-5-5" and
+when the parts of the name (split on any non-alphanumeric character) occur in the id as one run and only version noise follows the run
+(digits, `v1`, preview, exp, beta, thinking, 1m; not `latest`, which a local route may point at a small
+build): "opus" matches "claude-opus-5-5" and
 "claude-opus-5-5[1m]", "gpt-5" does not match "gpt-5-nano". When several tiers match, the longest mapped name
 decides, so "gpt-5" and "gpt-5-mini" cannot be confused. A model outside the map is refused, because the map is
-the one place that says which models are the reasoning tier.
+the one place that says which models are the reasoning tier. The gate cannot see the route: a bare
+"deepseek-r1" served by a local runtime passes, so do not map names a local runtime reuses for a small build.
 
 Harnesses without hooks run `freehand-gate.py --model <id>`: exit 0 when allowed, 1 with the reason on stderr.
 Tests: hooks/tests/test_freehand_gate.py.
@@ -33,7 +35,7 @@ import sys
 SKILL = re.compile(r"/?(?:[\w.-]+:)?freehand", re.IGNORECASE)  # any plugin prefix, a stray leading slash
 COMMAND = re.compile(r"\s*/(?:[\w.-]+:)?freehand(?:\s|$)", re.IGNORECASE)
 MODEL_SWITCH = "<command-name>/model</command-name>"
-NOISE = re.compile(r"\d+|v\d+|1m|latest|preview|exp|beta|free|thinking")  # words that do not change the model
+NOISE = re.compile(r"\d+|v\d+|1m|preview|exp|beta|thinking")  # words that do not change the model
 DEFAULT_MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tiers.json")
 TIERS = ("reasoning", "execution", "light", "speed")
 
@@ -147,7 +149,11 @@ def verdict(model):
     # The longest mapped name that fits decides, so "gpt-5-mini" is its own tier, not the "gpt-5" one.
     fits = sorted(((match_length(model, name), t) for t in TIERS for name in tiers.get(t, [])), reverse=True)
     fits = [f for f in fits if f[0]]
-    tier = fits[0][1] if fits and all(f[1] == fits[0][1] for f in fits if f[0] == fits[0][0]) else None
+    top = {f[1] for f in fits if f[0] == fits[0][0]} if fits else set()
+    if len(top) > 1:
+        return (f"freehand refused: the session model {model} is listed under more than one tier "
+                f"({', '.join(sorted(top))}) in the tier map {path}. Keep one, then retry.")
+    tier = next(iter(top), None)
     if tier == "reasoning":
         return ""
     if tier:
