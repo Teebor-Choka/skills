@@ -67,6 +67,7 @@ def full_record(path, dispatch=None, prices=None):
              timer_turns_big_context=0, peak=0)
     waits = []
     listing = {}  # skill name -> has a description in the listing
+    listing_desc = {}  # skill name -> its description text, when it has one
     fixed_chars = 0
     session_id = cwd = None
     t_first = t_last = last_et = last_assistant_et = None
@@ -104,6 +105,8 @@ def full_record(path, dispatch=None, prices=None):
             if att.get("type") == "skill_listing":  # sent in pieces: later ones add skills
                 for s in _parse_listing(att.get("content")):
                     listing[s["name"]] = listing.get(s["name"], False) or s["described"]
+                    if s.get("description"):
+                        listing_desc[s["name"]] = s["description"]
             if kind == "deny":
                 text = lib.hook_text(att)
                 name = str(att.get("hookName") or att.get("hookEvent") or "?")
@@ -241,6 +244,7 @@ def full_record(path, dispatch=None, prices=None):
             "visible": sorted(n for n, described in listing.items() if described),
             "name_only": sorted(n for n, described in listing.items() if not described),
         },
+        "skills_offered_descriptions": dict(sorted(listing_desc.items())),
         "skill_opportunities": sorted(opportunities),
         "fixed_tokens": fixed_chars // CHARS_PER_TOKEN,
     }

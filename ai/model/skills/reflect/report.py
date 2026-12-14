@@ -4,7 +4,7 @@ against the one before, plus the change log (references/metrics.md defines every
 references/metrics.toml holds targets and alert thresholds).
 
     report.py [PATH ...] [--records FILE ...] [--outcomes FILE] [--until DATE] [--days N]
-              [--thresholds FILE] [--changes FILE] [--dispatch FILE] [--aliases FILE]
+              [--thresholds FILE] [--changes FILE] [--dispatch FILE]
               [--memory-refs-script PATH] [--json OUT]
 
 PATH is a transcript or folder (read with metrics.py); --records is a JSONL file of session
@@ -13,13 +13,14 @@ file. The window is the N days (default 7) ending on --until (default today, UTC
 session's last event; the "before" column is the N days before that. --changes is a JSONL file,
 one accepted change per line: {"date", "rule", "metric", "baseline"}; the report prints the metric
 over the sessions since each date and flags a change that moved nothing as a no-op candidate.
---aliases is a JSON {old skill name: current name}, so m8 survives a rename (default: agent-env's
-reflect/skill-aliases.json; "-" or missing disables it). --memory-refs-script is a
-check-memory-refs.py-shaped script for m13 (default: agent-env's copy; "-" disables it).
+m8 survives a rename on its own: a name that stops being offered is matched, by its description
+text (not its string), against a name newly offered — see detect_renames(). --memory-refs-script
+is a check-memory-refs.py-shaped script for m13 (default: agent-env's copy; "-" disables it).
 
 Prints a table. Exit 1 when any alert fires, else 0. Python 3.13 or newer.
 """
 import argparse
+import difflib
 import json
 import math
 import os
@@ -47,7 +48,9 @@ NAMES = {
     "m13": "stale skill refs in memory", "m14": "timer-poll cost share",
 }
 DEFAULT_MEMORY_REFS_SCRIPT = os.path.expanduser("~/.config/agents/scripts/check-memory-refs.py")
-DEFAULT_ALIASES = os.path.expanduser("~/.config/agents/reflect/skill-aliases.json")
+RENAME_SIMILARITY = 0.7  # detect_renames: description match ratio at or above this is a rename
+RENAME_RECENT_DAYS = 2   # detect_renames: last offered within this many days of the newest
+                         # record counts as "current"; anything older is a candidate old name
 
 
 def load_thresholds(path=None):
@@ -113,6 +116,59 @@ def pctl(values, q):
 def canon(name, aliases):
     """A skill's current name, so a session logged under a since-renamed name still matches."""
     return aliases.get(name, name)
+
+
+def _skill_descriptions(recs):
+    """name -> its most-recently-seen description text, across every record that offered one."""
+    latest = {}  # name -> (ts, description)
+    for r in recs:
+        ts = lib.parse_ts(r.get("ts_last")) or 0
+        for name, desc in (r.get("skills_offered_descriptions") or {}).items():
+            if not desc:
+                continue
+            prev = latest.get(name)
+            if prev is None or ts >= prev[0]:
+                latest[name] = (ts, desc)
+    return {name: desc for name, (_, desc) in latest.items()}
+
+
+def _current_skill_names(recs, recent_days=RENAME_RECENT_DAYS):
+    """Names last offered within `recent_days` of the newest record — "what's offered right
+    now". Time-based, not a session count: two sessions three days apart (a rename mid-window)
+    must not both land in "current" just because there happen to be few records."""
+    last_seen, data_end = {}, 0
+    for r in recs:
+        ts = lib.parse_ts(r.get("ts_last")) or 0
+        data_end = max(data_end, ts)
+        offered = r.get("skills_offered") or {}
+        for name in set(offered.get("visible", [])) | set(offered.get("name_only", [])):
+            last_seen[name] = max(last_seen.get(name, 0), ts)
+    cutoff = data_end - recent_days * DAY
+    return {name for name, ts in last_seen.items() if ts >= cutoff}
+
+
+def detect_renames(recs, threshold=RENAME_SIMILARITY, recent_days=RENAME_RECENT_DAYS):
+    """A name that stopped being offered, matched to a currently-offered name with a
+    near-identical description — what the skill does, not its literal string — so m8 survives a
+    rename with nothing hand-maintained. Greedy best match per old name; several old names may
+    fold into the same current one (a skill renamed more than once). No match below the
+    threshold: a wrong merge silently conflates two different skills, which is worse than a
+    skill's history staying split."""
+    descriptions = _skill_descriptions(recs)
+    current = _current_skill_names(recs, recent_days)
+    old_names = set(descriptions) - current
+    current_described = {n: d for n, d in descriptions.items() if n in current}
+    aliases = {}
+    for old in sorted(old_names):
+        old_desc = descriptions[old]
+        best_name, best_score = None, 0.0
+        for new, new_desc in current_described.items():
+            score = difflib.SequenceMatcher(None, old_desc, new_desc).ratio()
+            if score > best_score:
+                best_name, best_score = new, score
+        if best_name and best_score >= threshold:
+            aliases[old] = best_name
+    return aliases
 
 
 def in_window(r, lo, hi):
@@ -234,8 +290,9 @@ def compute(recs, outcomes, th, aliases=None):
     m["m7"] = {"value": statistics.mean(fixed) if fixed else None, "fixed_dollars": dollars}
     if m["m7"]["value"] is not None and m["m7"]["value"] > a["fixed_tokens"]:
         alert("m7", f"m7 {m['m7']['value']:.0f} fixed tokens per session")
-    # m8 — canon() lets a session logged under a since-renamed skill name still match; see
-    # --aliases. Without it, a rename permanently splits a skill's history across two keys.
+    # m8 — canon() lets a session logged under a since-renamed skill name still match; aliases
+    # comes from detect_renames(). Without it, a rename permanently splits a skill's history
+    # across two keys.
     skills = {}
     for r in recs:
         offered = r.get("skills_offered") or {}
@@ -430,8 +487,8 @@ def compute_memory_hygiene(script):
     return {"value": len(refs), "refs": refs, "script": script}
 
 
-def build(recs, outcomes, th, lo, hi, days, changes, aliases=None, memory_refs_script=None):
-    aliases = aliases or {}
+def build(recs, outcomes, th, lo, hi, days, changes, memory_refs_script=None):
+    aliases = detect_renames(recs)
     span = days * DAY
     now_recs = [r for r in recs if in_window(r, lo, hi)]
     before_recs = [r for r in recs if in_window(r, lo - span, lo)]
@@ -486,9 +543,6 @@ def main(argv=None):
     ap.add_argument("--thresholds")
     ap.add_argument("--changes")
     ap.add_argument("--dispatch")
-    ap.add_argument("--aliases", default=DEFAULT_ALIASES,
-                    help="JSON {old skill name: current name}, for m8 across a rename; "
-                         "'-' or missing disables it")
     ap.add_argument("--memory-refs-script", default=DEFAULT_MEMORY_REFS_SCRIPT,
                     help="m13: a check-memory-refs.py-shaped script; '-' or missing disables it")
     ap.add_argument("--json")
@@ -498,18 +552,13 @@ def main(argv=None):
     if a.dispatch:
         with open(a.dispatch) as fh:
             dispatch = json.load(fh)
-    aliases = {}
-    if a.aliases and a.aliases != "-" and os.path.isfile(a.aliases):
-        with open(a.aliases) as fh:
-            aliases = json.load(fh)
     until = a.until or time.strftime("%Y-%m-%d", time.gmtime())
     hi = parse_date(until, end=True)
     recs = load_records(a.paths, a.records, dispatch)
     outcomes = {r["ref"]: r for r in read_jsonl(a.outcomes)} if a.outcomes else {}
     changes = read_jsonl(a.changes) if a.changes else []
     memory_refs_script = None if a.memory_refs_script == "-" else a.memory_refs_script
-    rep = build(recs, outcomes, th, hi - a.days * DAY, hi, a.days, changes,
-                aliases, memory_refs_script)
+    rep = build(recs, outcomes, th, hi - a.days * DAY, hi, a.days, changes, memory_refs_script)
     if a.json:
         with open(a.json, "w") as fh:
             json.dump(rep, fh, indent=2, sort_keys=True)

@@ -30,8 +30,10 @@ Traps that produced a wrong number or a wrong claim.
 - **Transcripts can be huge.** Stream line by line; never load a whole file.
 - **A skill rename fragments every historical session's match.** `skills_offered`/
   `skill_opportunities` are exact strings; a session transcribed before a rename lists the old
-  name forever. m8 silently loses that session's history unless you carry an alias map forward
-  (`report.py --aliases FILE`, `{old name: current name}`) — without it, enough renames in one
-  window make m8 read `-` even though skills were genuinely dispatched and used. `canon()` is a
-  single hop: a skill renamed twice needs every old name mapped straight to the final one
-  (`{"A": "C", "B": "C"}`), not chained (`{"A": "B", "B": "C"}`).
+  name forever. `detect_renames()` auto-matches a name that stopped being offered to a current
+  one with a near-identical description (`RENAME_SIMILARITY`, `RENAME_RECENT_DAYS` in
+  `report.py`) — this is a single hop: a skill renamed twice matches straight to the final
+  name only if the final description is still close enough to the first; a long drift in
+  wording across two renames can fall below the threshold and read as two different skills.
+  A disappeared name with no description ever captured (an old session predating the
+  description-text field) can't be matched at all — it just reads `-`, same as before.

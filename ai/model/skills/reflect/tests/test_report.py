@@ -1,6 +1,5 @@
 """report.py: weekly report, before/after comparison, north star, alerts (IM-43, IM-61, IM-32, IM-26)."""
 import json
-import os
 import pathlib
 
 import pytest
@@ -9,11 +8,11 @@ from helpers import run_script
 
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 TRANSCRIPTS = [FIX / f"{n}.jsonl" for n in ("compaction", "swarm", "unknown-model", "pr-repeats")]
-# --memory-refs-script/--aliases - disable m13/m8's alias lookup by default: their real defaults
-# are paths on the machine running the suite, which would make the suite non-hermetic (CI, or
-# another machine, behaves differently depending on whether those paths happen to exist). A test
-# that cares about either passes its own flag afterward, which wins (argparse keeps the last value).
-WINDOW = ["--until", "2026-03-08", "--days", "7", "--memory-refs-script", "-", "--aliases", "-"]
+# --memory-refs-script - disables m13 by default: its real default is a path on the machine
+# running the suite, which would make the suite non-hermetic (CI, or another machine, behaves
+# differently depending on whether that path happens to exist). A test that cares about m13
+# passes its own --memory-refs-script afterward, which wins (argparse keeps the last value).
+WINDOW = ["--until", "2026-03-08", "--days", "7", "--memory-refs-script", "-"]
 
 
 def report(tmp_path, *extra, transcripts=True, outcomes=FIX / "pr-outcomes.jsonl"):
@@ -164,53 +163,56 @@ def test_skill_hit_rate_splits_visible_and_name_only(tmp_path):
     assert skill["name_only"] == {"opportunities": 2, "invoked": 0, "rate": 0.0}
 
 
-def test_skill_hit_rate_survives_a_rename_via_aliases(tmp_path):
-    # Session k0 predates a rename: its transcript lists the old name "models:reflect" and the
-    # dispatch table (skill_opportunities) already uses the new name "model:reflect". Without an
-    # alias they never match; the --aliases file maps old -> new before matching.
-    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
-             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
-             "skill_opportunities": ["model:reflect"], "skills_invoked": ["models:reflect"],
-             "skills_offered": {"visible": ["models:reflect"], "name_only": []}}]
+def test_skill_hit_rate_survives_a_rename_automatically(tmp_path):
+    # Session k0 predates a rename: its transcript lists the old name "models:reflect" with a
+    # description, and its opportunity/invocation are logged under that old name. Session k1,
+    # more recent, lists "model:reflect" with the same description — nothing hand-maintained
+    # says these are the same skill; the match comes from the description being near-identical,
+    # which is what the skill actually does, not what it's currently called.
+    desc = "Retrospective over agent sessions; finds friction, cost, skill dispatch."
+    rows = [
+        {"session_id": "k0", "ts_last": "2026-03-02T10:00:00Z", "project": "p",
+         "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+         "skill_opportunities": ["models:reflect"], "skills_invoked": ["models:reflect"],
+         "skills_offered": {"visible": ["models:reflect"], "name_only": []},
+         "skills_offered_descriptions": {"models:reflect": desc}},
+        {"session_id": "k1", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+         "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+         "skills_offered": {"visible": ["model:reflect"], "name_only": []},
+         "skills_offered_descriptions": {"model:reflect": desc}},
+    ]
     path = tmp_path / "k.jsonl"
     path.write_text("\n".join(map(json.dumps, rows)) + "\n")
-    aliases = tmp_path / "aliases.json"
-    aliases.write_text(json.dumps({"models:reflect": "model:reflect"}))
     out = tmp_path / "r.json"
-    r = run_script("report.py", "--records", path, *WINDOW, "--aliases", aliases, "--json", out)
+    r = run_script("report.py", "--records", path, *WINDOW, "--json", out)
     assert r.returncode == 0, r.stderr
-    skill = json.loads(out.read_text())["metrics"]["m8"]["skills"]["model:reflect"]
-    assert skill["visible"] == {"opportunities": 1, "invoked": 1, "rate": 1.0}
+    skills = json.loads(out.read_text())["metrics"]["m8"]["skills"]
+    assert "models:reflect" not in skills
+    assert skills["model:reflect"]["visible"] == {"opportunities": 1, "invoked": 1, "rate": 1.0}
 
 
-def test_skill_hit_rate_without_aliases_misses_the_renamed_pair(tmp_path):
-    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
-             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
-             "skill_opportunities": ["model:reflect"], "skills_invoked": ["models:reflect"],
-             "skills_offered": {"visible": ["models:reflect"], "name_only": []}}]
+def test_skill_hit_rate_does_not_merge_unrelated_skills(tmp_path):
+    # "old-name" disappears and "totally-different" appears around the same time, but their
+    # descriptions have nothing in common — a coincidence in timing, not a rename. Must not merge.
+    rows = [
+        {"session_id": "k0", "ts_last": "2026-03-02T10:00:00Z", "project": "p",
+         "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+         "skill_opportunities": ["old-name"], "skills_invoked": ["old-name"],
+         "skills_offered": {"visible": ["old-name"], "name_only": []},
+         "skills_offered_descriptions": {
+             "old-name": "Handles YubiKey hardware key setup and SSH signing."}},
+        {"session_id": "k1", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+         "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+         "skills_offered": {"visible": ["totally-different"], "name_only": []},
+         "skills_offered_descriptions": {
+             "totally-different": "Plan a quarterly budget spreadsheet."}},
+    ]
     path = tmp_path / "k.jsonl"
     path.write_text("\n".join(map(json.dumps, rows)) + "\n")
     out = tmp_path / "r.json"
     run_script("report.py", "--records", path, *WINDOW, "--json", out)
-    assert json.loads(out.read_text())["metrics"]["m8"]["skills"] == {}
-
-
-def test_default_aliases_path_missing_does_not_crash(tmp_path):
-    # --aliases defaults to a real path (~/.config/agents/reflect/skill-aliases.json) so it's
-    # picked up without the user wiring it by hand. On a machine without that file (a fresh
-    # checkout, CI), it must silently act as "no aliases", not crash.
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
-             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10}]
-    path = tmp_path / "k.jsonl"
-    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
-    out = tmp_path / "r.json"
-    args = ["--records", path, "--until", "2026-03-08", "--days", "7",
-            "--memory-refs-script", "-", "--json", out]  # no --aliases: exercise the real default
-    r = run_script("report.py", *args, env=dict(os.environ, HOME=str(fake_home)))
-    assert r.returncode == 0, r.stderr
-    assert json.loads(out.read_text())["metrics"]["m8"]["skills"] == {}
+    skills = json.loads(out.read_text())["metrics"]["m8"]["skills"]
+    assert "old-name" in skills and "totally-different" not in skills
 
 
 def test_timer_poll_cost_share_counts_only_big_context_sessions(tmp_path):

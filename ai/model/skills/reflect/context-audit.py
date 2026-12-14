@@ -37,8 +37,9 @@ def parse_listing(content):
         if not m:
             continue
         name, desc = m.group(1), m.group(2)
+        desc = desc.strip() if desc else ""
         source = name.split(":", 1)[0] if ":" in name else "user"
-        skills.append({"name": name, "described": bool(desc and desc.strip())})
+        skills.append({"name": name, "described": bool(desc), "description": desc})
         by_source[source] = by_source.get(source, 0) + len(line) + 1
     return skills, by_source, len(content)
 
