@@ -147,6 +147,85 @@ def test_skill_hit_rate_splits_visible_and_name_only(tmp_path):
     assert skill["name_only"] == {"opportunities": 2, "invoked": 0, "rate": 0.0}
 
 
+def test_skill_hit_rate_survives_a_rename_via_aliases(tmp_path):
+    # Session k0 predates a rename: its transcript lists the old name "models:reflect" and the
+    # dispatch table (skill_opportunities) already uses the new name "model:reflect". Without an
+    # alias they never match; the --aliases file maps old -> new before matching.
+    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+             "skill_opportunities": ["model:reflect"], "skills_invoked": ["models:reflect"],
+             "skills_offered": {"visible": ["models:reflect"], "name_only": []}}]
+    path = tmp_path / "k.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    aliases = tmp_path / "aliases.json"
+    aliases.write_text(json.dumps({"models:reflect": "model:reflect"}))
+    out = tmp_path / "r.json"
+    r = run_script("report.py", "--records", path, *WINDOW, "--aliases", aliases, "--json", out)
+    assert r.returncode == 0, r.stderr
+    skill = json.loads(out.read_text())["metrics"]["m8"]["skills"]["model:reflect"]
+    assert skill["visible"] == {"opportunities": 1, "invoked": 1, "rate": 1.0}
+
+
+def test_skill_hit_rate_without_aliases_misses_the_renamed_pair(tmp_path):
+    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10,
+             "skill_opportunities": ["model:reflect"], "skills_invoked": ["models:reflect"],
+             "skills_offered": {"visible": ["models:reflect"], "name_only": []}}]
+    path = tmp_path / "k.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", path, *WINDOW, "--json", out)
+    assert json.loads(out.read_text())["metrics"]["m8"]["skills"] == {}
+
+
+def test_timer_poll_cost_share_counts_only_big_context_sessions(tmp_path):
+    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+             "turns": 1, "human_prompts": 1, "cost_usd": 10.0, "wall_seconds": 10,
+             "timer_turns_big_context": 2},
+            {"session_id": "k1", "ts_last": "2026-03-05T11:00:00Z", "project": "p",
+             "turns": 1, "human_prompts": 1, "cost_usd": 30.0, "wall_seconds": 10,
+             "timer_turns_big_context": 0}]
+    path = tmp_path / "k.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", path, *WINDOW, "--json", out)
+    m14 = json.loads(out.read_text())["metrics"]["m14"]
+    assert m14["value"] == pytest.approx(10.0 / 40.0)
+    assert m14["cost_usd"] == pytest.approx(10.0)
+
+
+def _one_record(tmp_path):
+    row = {"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+           "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10}
+    path = tmp_path / "k.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    return path
+
+
+def test_memory_hygiene_counts_stale_skill_refs_from_the_script(tmp_path):
+    script = tmp_path / "fake-check-memory-refs.py"
+    script.write_text(
+        "import sys\n"
+        "print('a/MEMORY.md:1: unresolved skill: devops-debug')\n"
+        "print('b/MEMORY.md:3: unresolved skill: kauki-infra-setup')\n"
+        "sys.exit(1)\n"
+    )
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", _one_record(tmp_path), *WINDOW,
+               "--memory-refs-script", script, "--json", out)
+    m13 = json.loads(out.read_text())["metrics"]["m13"]
+    assert m13["value"] == 2
+    assert len(m13["refs"]) == 2
+
+
+def test_memory_hygiene_is_unmeasured_without_a_script(tmp_path):
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", _one_record(tmp_path), *WINDOW,
+               "--memory-refs-script", "/nonexistent/check-memory-refs.py", "--json", out)
+    m13 = json.loads(out.read_text())["metrics"]["m13"]
+    assert m13["value"] is None
+
+
 def test_records_file_keeps_the_last_line_per_session(tmp_path):
     rows = [{"session_id": "x", "ts_last": "2026-03-05T10:00:00Z", "turns": 1, "human_prompts": 1,
              "cost_usd": 1.0, "wall_seconds": 5},

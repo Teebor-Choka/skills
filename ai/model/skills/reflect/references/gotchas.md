@@ -28,3 +28,8 @@ Traps that produced a wrong number or a wrong claim.
 - **Do not build on the harness's own stats cache or usage summary.** They were stale or tiny
   in the analysis this came from. The transcripts are the source.
 - **Transcripts can be huge.** Stream line by line; never load a whole file.
+- **A skill rename fragments every historical session's match.** `skills_offered`/
+  `skill_opportunities` are exact strings; a session transcribed before a rename lists the old
+  name forever. m8 silently loses that session's history unless you carry an alias map forward
+  (`report.py --aliases FILE`, `{old name: current name}`) — without it, enough renames in one
+  window make m8 read `-` even though skills were genuinely dispatched and used.

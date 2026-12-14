@@ -22,6 +22,8 @@ m9 long-session share of spend          0.0%      0.0%    +0.0pp  <40%     ok
 m10 compactions per session             0.25      0.00     +0.25  <=1.0    ok
 m11 timer-driven turn share            15.4%      0.0%   +15.4pp  <5%      !!
 m12 unpriced sessions                      1         0        +1  =0       !!
+m13 stale skill refs in memory             -         -         -  =0       -
+m14 timer-poll cost share               0.0%      0.0%    +0.0pp  <10%     ok
 
 alerts
   m1 session sess-pr $18.00 per prompt

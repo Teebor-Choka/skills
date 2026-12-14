@@ -20,6 +20,7 @@ import json
 import math
 import os
 import statistics
+import subprocess
 import sys
 import time
 import tomllib
@@ -39,7 +40,9 @@ NAMES = {
     "m7": "always-loaded context (tokens)", "m8": "skill dispatch hit rate",
     "m9": "long-session share of spend", "m10": "compactions per session",
     "m11": "timer-driven turn share", "m12": "unpriced sessions",
+    "m13": "stale skill refs in memory", "m14": "timer-poll cost share",
 }
+DEFAULT_MEMORY_REFS_SCRIPT = os.path.expanduser("~/.config/agents/scripts/check-memory-refs.py")
 
 
 def load_thresholds(path=None):
@@ -102,6 +105,11 @@ def pctl(values, q):
     return s[max(0, math.ceil(q * len(s)) - 1)]
 
 
+def canon(name, aliases):
+    """A skill's current name, so a session logged under a since-renamed name still matches."""
+    return aliases.get(name, name)
+
+
 def in_window(r, lo, hi):
     t = lib.parse_ts(r.get("ts_last"))
     return t is not None and lo < t <= hi
@@ -145,8 +153,9 @@ def north_star(recs, outcomes, th):
     return ns
 
 
-def compute(recs, outcomes, th):
+def compute(recs, outcomes, th, aliases=None):
     """Metric values for a set of session records, and the alerts they raise."""
+    aliases = aliases or {}
     a, t = th["alert"], th["target"]
     alerts = []
     m = {}
@@ -220,17 +229,20 @@ def compute(recs, outcomes, th):
     m["m7"] = {"value": statistics.mean(fixed) if fixed else None, "fixed_dollars": dollars}
     if m["m7"]["value"] is not None and m["m7"]["value"] > a["fixed_tokens"]:
         alert("m7", f"m7 {m['m7']['value']:.0f} fixed tokens per session")
-    # m8
+    # m8 — canon() lets a session logged under a since-renamed skill name still match; see
+    # --aliases. Without it, a rename permanently splits a skill's history across two keys.
     skills = {}
     for r in recs:
         offered = r.get("skills_offered") or {}
+        invoked = {canon(s, aliases) for s in g(r, "skills_invoked", [])}
         for s in g(r, "skill_opportunities", []):
+            cs = canon(s, aliases)
             for bucket in ("visible", "name_only"):
-                if s in offered.get(bucket, []):
-                    e = skills.setdefault(s, {b: {"opportunities": 0, "invoked": 0}
+                if cs in {canon(x, aliases) for x in offered.get(bucket, [])}:
+                    e = skills.setdefault(cs, {b: {"opportunities": 0, "invoked": 0}
                                               for b in ("visible", "name_only")})[bucket]
                     e["opportunities"] += 1
-                    e["invoked"] += 1 if s in g(r, "skills_invoked", []) else 0
+                    e["invoked"] += 1 if cs in invoked else 0
     opps = inv = 0
     for s, buckets in sorted(skills.items()):
         so = si = 0
@@ -272,6 +284,12 @@ def compute(recs, outcomes, th):
                 "floor_usd": sum(g(r, "cost_floor_usd") for r in unpriced)}
     if len(unpriced) > a["unpriced_sessions"]:
         alert("m12", f"m12 {len(unpriced)} unpriced session(s)")
+    # m14
+    timer_cost = sum(r["cost_usd"] for r in priced if g(r, "timer_turns_big_context") > 0)
+    m["m14"] = {"value": ratio(timer_cost, cost), "cost_usd": round(timer_cost, 4)}
+    if m["m14"]["value"] is not None and m["m14"]["value"] > a["timer_poll_cost_share"]:
+        alert("m14", f"m14 timer-polling-in-big-context sessions are "
+                     f"{m['m14']['value']:.0%} of spend (${timer_cost:.2f})")
 
     # north star
     ns = north_star(recs, outcomes, th)
@@ -301,7 +319,8 @@ def meets(mid, value, t):
         "m5": value < t["correction_rate"], "m6": None, "m7": value <= t["fixed_tokens"],
         "m8": value >= t["skill_hit_rate"], "m9": value < t["long_session_share"],
         "m10": value <= t["compactions_per_session"], "m11": value < t["timer_share"],
-        "m12": value <= t["unpriced_sessions"],
+        "m12": value <= t["unpriced_sessions"], "m13": value <= t["memory_stale_refs"],
+        "m14": value < t["timer_poll_cost_share"],
     }[mid]
 
 
@@ -310,6 +329,7 @@ FORMAT = {
     "m4": lambda v: f"{v:.0f}", "m5": lambda v: f"{v:.1f}", "m6": lambda v: f"{v:.1%}",
     "m7": lambda v: f"{v:.0f}", "m8": lambda v: f"{v:.0%}", "m9": lambda v: f"{v:.1%}",
     "m10": lambda v: f"{v:.2f}", "m11": lambda v: f"{v:.1%}", "m12": lambda v: f"{v:.0f}",
+    "m13": lambda v: f"{v:.0f}", "m14": lambda v: f"{v:.1%}",
 }
 TARGET = {
     "m1": ("<=", "cost_per_prompt", "${:.2f}"), "m2": ("<", "tool_errors_per_100", "{:.1f}"),
@@ -317,7 +337,8 @@ TARGET = {
     "m5": ("<", "correction_rate", "{:.1f}"), "m6": None, "m7": ("<=", "fixed_tokens", "{:.0f}"),
     "m8": (">=", "skill_hit_rate", "{:.0%}"), "m9": ("<", "long_session_share", "{:.0%}"),
     "m10": ("<=", "compactions_per_session", "{:.1f}"), "m11": ("<", "timer_share", "{:.0%}"),
-    "m12": ("=", "unpriced_sessions", "{:.0f}"),
+    "m12": ("=", "unpriced_sessions", "{:.0f}"), "m13": ("=", "memory_stale_refs", "{:.0f}"),
+    "m14": ("<", "timer_poll_cost_share", "{:.0%}"),
 }
 
 
@@ -325,13 +346,13 @@ def fmt(mid, v):
     return "-" if v is None else FORMAT[mid](v)
 
 
-SHARES = ("m6", "m8", "m9", "m11")
+SHARES = ("m6", "m8", "m9", "m11", "m14")
 
 
 def delta_text(mid, d):
     if mid in SHARES:
         return f"{d * 100:+.1f}pp"
-    return f"{d:+.0f}" if mid in ("m4", "m7", "m12") else f"{d:+.2f}"
+    return f"{d:+.0f}" if mid in ("m4", "m7", "m12", "m13") else f"{d:+.2f}"
 
 
 def metric_value(mid, m, ns):
@@ -382,12 +403,31 @@ def render(rep):
     return "\n".join(out) + "\n"
 
 
-def build(recs, outcomes, th, lo, hi, days, changes):
+def compute_memory_hygiene(script, th):
+    """Stale skill references in session memory (B2): current state, not windowed by time —
+    reruns the live check-memory-refs.py rather than deriving it from past session records."""
+    if not script or not os.path.isfile(script):
+        return {"value": None, "refs": [], "script": script}
+    try:
+        r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"check-memory-refs failed: {e}", file=sys.stderr)
+        return {"value": None, "refs": [], "script": script}
+    refs = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    return {"value": len(refs), "refs": refs, "script": script}
+
+
+def build(recs, outcomes, th, lo, hi, days, changes, aliases=None, memory_refs_script=None):
+    aliases = aliases or {}
     span = days * DAY
     now_recs = [r for r in recs if in_window(r, lo, hi)]
     before_recs = [r for r in recs if in_window(r, lo - span, lo)]
-    m, ns, alerts = compute(now_recs, outcomes, th)
-    bm, bns, _ = compute(before_recs, outcomes, th) if before_recs else ({}, {}, [])
+    m, ns, alerts = compute(now_recs, outcomes, th, aliases)
+    bm, bns, _ = compute(before_recs, outcomes, th, aliases) if before_recs else ({}, {}, [])
+    m["m13"] = compute_memory_hygiene(memory_refs_script, th)
+    if m["m13"]["value"] is not None and m["m13"]["value"] >= th["alert"]["memory_stale_refs"]:
+        alerts.append({"metric": "m13",
+                       "text": f"m13 {m['m13']['value']} stale skill reference(s) in memory"})
     fired = {a["metric"] for a in alerts}
     metrics = {}
     for mid in NAMES:
@@ -402,7 +442,7 @@ def build(recs, outcomes, th, lo, hi, days, changes):
     for c in changes:
         since = parse_date(str(c.get("date")))
         sub = [r for r in recs if since <= (lib.parse_ts(r.get("ts_last")) or 0) <= hi]
-        cm, cns, _ = compute(sub, outcomes, th) if sub else ({}, {"cost_per_merged_pr": None}, [])
+        cm, cns, _ = compute(sub, outcomes, th, aliases) if sub else ({}, {"cost_per_merged_pr": None}, [])
         now = metric_value(c.get("metric"), cm, cns) if cm or c.get("metric") == "north_star" else None
         base = c.get("baseline")
         delta = None if now is None or not isinstance(base, (int, float)) else now - base
@@ -430,6 +470,9 @@ def main(argv=None):
     ap.add_argument("--thresholds")
     ap.add_argument("--changes")
     ap.add_argument("--dispatch")
+    ap.add_argument("--aliases", help="JSON {old skill name: current name}, for m8 across a rename")
+    ap.add_argument("--memory-refs-script", default=DEFAULT_MEMORY_REFS_SCRIPT,
+                    help="m13: a check-memory-refs.py-shaped script; '-' or missing disables it")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     th = load_thresholds(a.thresholds)
@@ -437,12 +480,18 @@ def main(argv=None):
     if a.dispatch:
         with open(a.dispatch) as fh:
             dispatch = json.load(fh)
+    aliases = {}
+    if a.aliases:
+        with open(a.aliases) as fh:
+            aliases = json.load(fh)
     until = a.until or time.strftime("%Y-%m-%d", time.gmtime())
     hi = parse_date(until, end=True)
     recs = load_records(a.paths, a.records, dispatch)
     outcomes = {r["ref"]: r for r in read_jsonl(a.outcomes)} if a.outcomes else {}
     changes = read_jsonl(a.changes) if a.changes else []
-    rep = build(recs, outcomes, th, hi - a.days * DAY, hi, a.days, changes)
+    memory_refs_script = None if a.memory_refs_script == "-" else a.memory_refs_script
+    rep = build(recs, outcomes, th, hi - a.days * DAY, hi, a.days, changes,
+                aliases, memory_refs_script)
     if a.json:
         with open(a.json, "w") as fh:
             json.dump(rep, fh, indent=2, sort_keys=True)

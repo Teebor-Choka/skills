@@ -17,6 +17,8 @@ long_session_share = 0.40     # m9, below
 compactions_per_session = 1.0 # m10, at most
 timer_share = 0.05            # m11, below
 unpriced_sessions = 0         # m12
+memory_stale_refs = 0         # m13, at most
+timer_poll_cost_share = 0.10  # m14, below
 cost_per_merged_pr = 10.0     # north star, at most
 merged_share = 0.70           # north star, at least
 
@@ -40,6 +42,8 @@ compactions_per_week = 150        # m10, a week total above
 timer_share = 0.15                # m11, above
 timer_big_context = 1             # m11, timer turns in a 300K+ context at or above
 unpriced_sessions = 0             # m12, above
+memory_stale_refs = 1             # m13, at or above
+timer_poll_cost_share = 0.25      # m14, above
 cost_per_merged_pr = 25.0         # north star, a project-week above
 project_min_prs = 5               # north star, only project-weeks with at least this many PRs
 merged_share = 0.40               # north star, below

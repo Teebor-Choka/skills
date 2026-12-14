@@ -37,7 +37,7 @@ A new rule goes where it is read when needed, not into always-loaded steering.
 
 ## Metrics and the change log
 
-- `metrics.py record <transcript>` prints one JSON line per session; `outcomes.py` labels the PRs those sessions touched; `report.py` prints the twelve metrics against the previous window and the north star, cost per merged PR. Definitions and formulas: [`references/metrics.md`](references/metrics.md). Targets and alert thresholds: [`references/metrics.toml`](references/metrics.toml).
+- `metrics.py record <transcript>` prints one JSON line per session; `outcomes.py` labels the PRs those sessions touched; `report.py` prints the fourteen metrics against the previous window and the north star, cost per merged PR. Definitions and formulas: [`references/metrics.md`](references/metrics.md). Targets and alert thresholds: [`references/metrics.toml`](references/metrics.toml).
 - **Goodhart guard.** Never quote the north star without merged share, hours to merge and review rounds. `report.py` withholds it.
 - **Change log.** Every change the user accepts gets one row in `reflect/changes.jsonl` (`{"date", "rule", "metric", "baseline"}`). Start the next run with `report.py --changes`: it prints each metric since its change date, and flags a change that moved nothing after 14 days as a candidate for removal.
 - The run order, the three-round shape and the verification tags are in [`references/pipeline.md`](references/pipeline.md); known traps in [`references/gotchas.md`](references/gotchas.md). Hooks, statusline, ledger, scheduling and a dashboard are not built here: propose them, the user wires them.
