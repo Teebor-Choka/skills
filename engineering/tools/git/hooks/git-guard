@@ -4,7 +4,9 @@
   deny  git add -A | --all | .
   ask   gh pr merge (and the gh api pulls/N/merge equivalent), unless the target repo is in
         $GIT_GUARD_MERGE_REPOS (comma/space separated owner/repo; from -R/--repo, the api path, or the
-        cwd's origin remote). The allowlist covers merges only, never pushes or tags.
+        cwd's origin remote), or the repo's `agent-policy get mode` resolves to `single` (a solo repo's
+        own admin-merge of its own PR needs no separate approval). The allowlist/mode exception covers
+        merges only, never pushes or tags.
   ask   git push whose target is main, master or release/* (a bare push resolves the current branch)
   ask   any tag push (--tags, --follow-tags, refs/tags/, `push origin tag X`) and `git tag <name>`
   ask   git add of another agent tool's config (GEMINI.md, .gemini/, opencode.json, .opencode/, .tabnine/,
@@ -87,6 +89,16 @@ def origin_repo(directory):
         return ""
 
 
+def policy_mode(directory):
+    """`agent-policy get mode` for directory, lowercased; "" on any error (fails closed: no grant)."""
+    try:
+        r = subprocess.run(["agent-policy", "get", "mode", "--repo", directory],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip().lower() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
 # A heredoc body is text (a note, a commit message), not a command: a message that says "never git add -A"
 # was denied as if it ran it. The header line `<<'EOF' && git add .` stays, since the rest of that line
 # is shell. A body is kept when the shell would run it: the consumer is a shell, eval, source or ssh, or the
@@ -160,7 +172,8 @@ def _worse(a, b):
     return b if _RANK[b[0]] > _RANK[a[0]] else a
 
 
-def decide(command, cwd, resolve_branch=current_branch, resolve_repo=origin_repo, merge_repos=None):
+def decide(command, cwd, resolve_branch=current_branch, resolve_repo=origin_repo, merge_repos=None,
+           resolve_mode=policy_mode):
     """Return (decision, reason). Strictest decision across all segments wins."""
     try:
         segments = split_segments(command)
@@ -168,7 +181,7 @@ def decide(command, cwd, resolve_branch=current_branch, resolve_repo=origin_repo
         return ALLOW, ""
     if merge_repos is None:
         merge_repos = parse_merge_repos(os.environ.get("GIT_GUARD_MERGE_REPOS"))
-    state = {"cwd": cwd, "resolve_repo": resolve_repo, "merge_repos": merge_repos}
+    state = {"cwd": cwd, "resolve_repo": resolve_repo, "merge_repos": merge_repos, "resolve_mode": resolve_mode}
     result = (ALLOW, "")
     reasons = []
     for words in segments:
@@ -250,7 +263,7 @@ def _segment(words, state, resolve_branch):
         for i, w in enumerate(words[1:], 1):
             if re.fullmatch(r"-[a-z]*c[a-z]*", w) and i + 1 < len(words):
                 return decide(words[i + 1], state["cwd"], resolve_branch,
-                              state["resolve_repo"], state["merge_repos"])
+                              state["resolve_repo"], state["merge_repos"], state["resolve_mode"])
         return ALLOW, ""
     if cmd == "cd":
         state["moved"] = True  # a later scratch-repo exemption cannot trust the cwd: the cd may sit in a subshell
@@ -552,7 +565,11 @@ _PR_URL = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s]+/([^/\s]+)/([^/\s]+)/pull/\d+"
 
 
 def _merge_allowed(repo, state):
-    return bool(repo) and repo in state["merge_repos"]
+    if not repo:
+        return False
+    if repo in state["merge_repos"]:
+        return True
+    return state["resolve_mode"](state["cwd"]) == "single"
 
 
 def _gh(args, state):
@@ -577,7 +594,7 @@ def _gh(args, state):
                 repo = f"{m.group(1)}/{m.group(2)}".lower()
                 break
         repo = repo or state.get("gh_repo") or repo_slug(os.environ.get("GH_REPO"))
-        if not repo and state["merge_repos"]:
+        if not repo:
             repo = state["resolve_repo"](state["cwd"])
         if _merge_allowed(repo, state):
             return ALLOW, ""

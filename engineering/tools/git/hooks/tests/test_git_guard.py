@@ -227,7 +227,8 @@ class DecideTable(unittest.TestCase):
     def test_table(self):
         for command, branch, want in CASES:
             with self.subTest(command=command, branch=branch):
-                decision, reason = guard.decide(command, "/cwd", lambda d, b=branch: b)
+                decision, reason = guard.decide(command, "/cwd", lambda d, b=branch: b,
+                                                 resolve_mode=lambda d: "")
                 self.assertEqual(decision, want, reason)
                 if want != ALLOW:
                     self.assertTrue(reason)
@@ -268,14 +269,15 @@ class MergeAllowlist(unittest.TestCase):
         for command, origin, want in MERGE_ALLOWLIST_CASES:
             with self.subTest(command=command, origin=origin):
                 decision, reason = guard.decide(
-                    command, "/cwd", lambda d: "feat", resolve_repo=lambda d, o=origin: o, merge_repos=ALLOWED
+                    command, "/cwd", lambda d: "feat", resolve_repo=lambda d, o=origin: o, merge_repos=ALLOWED,
+                    resolve_mode=lambda d: "",
                 )
                 self.assertEqual(decision, want, reason)
 
     def test_empty_allowlist_keeps_asking(self):
         decision, _ = guard.decide(
             "gh pr merge 12 -R acme/widget", "/cwd", lambda d: "feat",
-            resolve_repo=lambda d: "acme/widget", merge_repos=frozenset(),
+            resolve_repo=lambda d: "acme/widget", merge_repos=frozenset(), resolve_mode=lambda d: "",
         )
         self.assertEqual(decision, ASK)
 
@@ -367,12 +369,16 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(r.stdout, "")
 
     def test_merge_allowlist_from_env_and_origin(self):
-        with tempfile.TemporaryDirectory() as d:
+        # mode pinned to `team` so this exercises the allowlist alone, not the single-mode grant below.
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as policy_dir:
             subprocess.run(["git", "init", "-q", d], check=True)
             subprocess.run(["git", "-C", d, "remote", "add", "origin", "git@github.com:acme/widget.git"],
                            check=True)
+            policy_file = os.path.join(policy_dir, "policy.md")
+            with open(policy_file, "w") as f:
+                f.write("---\nmode: team\n---\n")
             payload = {"tool_name": "Bash", "cwd": d, "tool_input": {"command": "gh pr merge 3 --auto"}}
-            env = dict(os.environ, GIT_GUARD_MERGE_REPOS="acme/widget")
+            env = dict(os.environ, GIT_GUARD_MERGE_REPOS="acme/widget", AGENTS_POLICY_GLOBAL=policy_file)
             r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
                                text=True, timeout=20, env=env)
             self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
@@ -380,6 +386,24 @@ class EndToEnd(unittest.TestCase):
             r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
                                text=True, timeout=20, env=env)
             self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    @unittest.skipUnless(shutil.which("agent-policy"),
+                         "agent-policy not on PATH (this repo's sandbox doesn't ship it; SingleModeMergeGrant "
+                         "covers the same logic hermetically via an injected resolve_mode)")
+    def test_single_mode_admin_merges_a_hosted_repo_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as policy_dir:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            subprocess.run(["git", "-C", d, "remote", "add", "origin", "git@github.com:acme/widget.git"],
+                           check=True)
+            policy_file = os.path.join(policy_dir, "policy.md")
+            with open(policy_file, "w") as f:
+                f.write("---\nmode: single\n---\n")
+            payload = {"tool_name": "Bash", "cwd": d, "tool_input": {"command": "gh pr merge 3 --auto"}}
+            env = dict(os.environ, AGENTS_POLICY_GLOBAL=policy_file)
+            env.pop("GIT_GUARD_MERGE_REPOS", None)
+            r = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
+                               text=True, timeout=20, env=env)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
 
     def test_bare_push_outside_repo_allowed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -788,3 +812,52 @@ class ThrowawayRepoAndMessages(unittest.TestCase):
             if old is not None:
                 os.environ["GIT_CONFIG_CUSTOMAGENTS_NICK"] = old
         self.assertIn("no nick is configured", reason)
+
+
+class SingleModeMergeGrant(unittest.TestCase):
+    """mode: single admin-merges its own PR with no separate approval; every other mode still asks."""
+
+    def test_single_mode_allows_an_unlisted_repo(self):
+        decision, _ = guard.decide(
+            "gh pr merge 12 -R acme/widget", "/cwd", lambda d: "feat",
+            merge_repos=frozenset(), resolve_mode=lambda d: "single",
+        )
+        self.assertEqual(decision, ALLOW)
+
+    def test_team_mode_still_asks(self):
+        decision, _ = guard.decide(
+            "gh pr merge 12 -R acme/widget", "/cwd", lambda d: "feat",
+            merge_repos=frozenset(), resolve_mode=lambda d: "team",
+        )
+        self.assertEqual(decision, ASK)
+
+    def test_unknown_mode_fails_closed(self):
+        # agent-policy missing, erroring, or indeterminate must never grant the exception.
+        decision, _ = guard.decide(
+            "gh pr merge 12 -R acme/widget", "/cwd", lambda d: "feat",
+            merge_repos=frozenset(), resolve_mode=lambda d: "",
+        )
+        self.assertEqual(decision, ASK)
+
+    def test_single_mode_resolves_repo_from_origin_when_not_named(self):
+        decision, _ = guard.decide(
+            "gh pr merge 12", "/cwd", lambda d: "feat",
+            resolve_repo=lambda d: "acme/widget", merge_repos=frozenset(), resolve_mode=lambda d: "single",
+        )
+        self.assertEqual(decision, ALLOW)
+
+    def test_single_mode_with_no_resolvable_repo_still_asks(self):
+        decision, _ = guard.decide(
+            "gh pr merge 12", "/cwd", lambda d: "feat",
+            resolve_repo=lambda d: "", merge_repos=frozenset(), resolve_mode=lambda d: "single",
+        )
+        self.assertEqual(decision, ASK)
+
+    def test_single_mode_does_not_extend_to_push_or_tag(self):
+        for command in ("git push origin main", "git tag v1.0.0", "git push origin --tags"):
+            with self.subTest(command=command):
+                decision, _ = guard.decide(command, "/cwd", lambda d: "feat", resolve_mode=lambda d: "single")
+                self.assertEqual(decision, ASK)
+
+    def test_policy_mode_fails_closed_on_a_bad_directory(self):
+        self.assertEqual(guard.policy_mode("/definitely/not/a/repo"), "")

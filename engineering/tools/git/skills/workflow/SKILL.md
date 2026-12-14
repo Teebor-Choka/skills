@@ -18,19 +18,25 @@ reviewable. The detail lives in the references; read the one for what you're doi
 These hold on every change, even when git is incidental to a larger task:
 
 - **Read the policy mode first** (`agent-policy get mode`). Under `team`, never `git push origin main`
-  (or the target repo's default branch) directly: work on a worktree/PR branch and open a PR. Under
-  `single`, request and open no PR: work on a worktree branch, run the repo's checks, `git merge
---ff-only` into the default branch, push it with the user's approval (`git-guard` asks), then run
-  `branch-merged`. Scale the ceremony to the change, and never commit on the default branch.
+  (or the target repo's default branch) directly: work on a worktree/PR branch and open a PR, which
+  needs review and an explicit, in-the-moment approval to merge. Under `single`, the remote decides the
+  rest: a hosted remote (GitHub/GitLab) still gets a PR — open it, babysit it until checks are green,
+  then admin-merge (`gh pr merge --admin`/`glab mr merge`) with no separate approval, since a solo repo
+  has no reviewer to wait on (`git-guard` grants this automatically for `mode: single`; tags still need
+  approval). A local/bare remote (or none) skips the PR entirely: work on a worktree branch, run the
+  repo's checks, `git merge --ff-only` into the default branch, push it with the user's approval
+  (`git-guard` asks). Either way, run `branch-merged` after. Scale the ceremony to the change, and never
+  commit on the default branch.
 - **Never `git add -A` / `git add .`** — stage explicit paths by name, or `git add -u`. Blanket
   adds have swept generated artifacts into commits (a backup tarball, a `nix build` result
   symlink) and picked up worktree subdirectories as git submodules.
-- **Never `gh pr merge` or create/push a tag without explicit, in-the-moment approval.** Branch,
-  commit, push, and (under `team`) open draft PRs freely; stop before merge or tag. An earlier "merge and tag"
-  OK does not carry forward to later PRs or releases — ask per action. This binds subagents too:
-  a subagent never runs `gh pr merge` or creates/pushes a tag, whatever its task says (a runaway
-  one once merged four PRs unapproved). When installed, a `PreToolUse` `git-guard` hook blocks
-  merge, tag, and blanket-add commands; don't rely on it, the rule holds without it.
+- **Never `gh pr merge` or create/push a tag without explicit, in-the-moment approval — except the
+  `mode: single` admin-merge above, which is a standing grant.** Branch, commit, push, and (under
+  `team`) open draft PRs freely; stop before merge or tag. An earlier "merge and tag" OK does not carry
+  forward to later PRs or releases — ask per action. This binds subagents too: a subagent never runs
+  `gh pr merge` or creates/pushes a tag, whatever its task says (a runaway one once merged four PRs
+  unapproved). When installed, a `PreToolUse` `git-guard` hook blocks merge, tag, and blanket-add
+  commands (admin-merging on `mode: single` instead); don't rely on it, the rule holds without it.
 - **Waiting for CI or review: run `scripts/babysit` as a streaming background watcher** (see
   "Babysitting a PR until it merges"). Never wait with `sleep`, a `gh pr view`/`gh pr checks`/`gh api`/
   `gh run list` loop, or a timer wake that re-reads your context.
@@ -79,8 +85,10 @@ file there instead of silently skipping the type.
 
 ## Pull requests
 
-Under `mode: single` skip this section and the next: no PR exists, so nothing is opened, updated or
-babysat.
+Under `mode: single` with no hosted remote (a local/bare `origin`, or none) skip this section and the
+next: no PR exists, so nothing is opened, updated or babysat. With a hosted remote, open and babysit the
+PR as below, but skip "Addressing review recommendations" (there is no reviewer) and merge by
+admin-merging once checks are green, not by waiting on `reviewDecision`.
 
 Draft-PR conventions, the after-every-push update rule, the review-thread reply/resolve
 procedure, stacked-PR retargeting, and multi-repo stacks are in `references/pull-requests.md`. Read
