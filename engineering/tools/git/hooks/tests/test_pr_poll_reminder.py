@@ -223,6 +223,17 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(os.path.join(scripts, "pr-state"), reason)
             self.assertIn("persistent", reason)  # the Monitor call shape that avoids re-arming every 30 minutes
             self.assertIn("Antigravity: a background run_command", reason)  # a harness with no Monitor still has a route
+            self.assertNotIn("--heartbeat", reason)
+
+    def test_post_merge_status_check_bundled_with_pr_merge_is_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(3):
+                self.run_hook({"tool_name": "Bash", "session_id": "m1",
+                               "tool_input": {"command": "gh pr view 10 --json state"}}, env={"TMPDIR": tmp})
+            r = self.run_hook({"tool_name": "Bash", "session_id": "m1",
+                               "tool_input": {"command": "gh pr merge 10 --squash && gh pr view 10 --json state"}},
+                              env={"TMPDIR": tmp})
+            self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_poll_denial_without_the_skill_names_it_by_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

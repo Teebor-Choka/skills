@@ -51,7 +51,7 @@ def in_window(epoch, since, until):
 
 INJECTED_RE = re.compile(
     r"<(system-reminder|command-name|command-message|command-args|"
-    r"local-command-stdout|task-notification|agent-message|"
+    r"local-command-stdout|bash-input|bash-stdout|task-notification|agent-message|"
     r"cross-session-message|teammate-message)(\s[^>]*)?>"
 )
 PEER_RE = re.compile(r"<(cross-session-message|teammate-message|agent-message)\b")
@@ -252,13 +252,21 @@ def cost_state(entry):
     return None if value is None else (value, bool(entry.get("hasUnknownModelCost")))
 
 
-def collect_files(paths):
+def is_subagent_path(path):
+    """True when a transcript lives under a subagents/ directory."""
+    norm = os.path.normpath(str(path or ""))
+    return (os.sep + "subagents" + os.sep) in norm
+
+
+def collect_files(paths, include_subagents=True):
     """Every .jsonl under the given files and folders, sorted and unique."""
     import glob
     files = []
     for p in paths:
         if os.path.isdir(p):
-            files += glob.glob(os.path.join(p, "**", "*.jsonl"), recursive=True)
+            for fp in glob.glob(os.path.join(p, "**", "*.jsonl"), recursive=True):
+                if include_subagents or not is_subagent_path(fp):
+                    files.append(fp)
         elif p.endswith(".jsonl"):
             files.append(p)
     return sorted(set(files))
@@ -279,6 +287,10 @@ def hook_text(att):
         v = att.get(field) if isinstance(att, dict) else None
         if isinstance(v, str) and v.strip():
             return v.strip()
+        if isinstance(v, list):
+            joined = "\n".join(x.strip() for x in v if isinstance(x, str) and x.strip())
+            if joined:
+                return joined
     return ""
 
 

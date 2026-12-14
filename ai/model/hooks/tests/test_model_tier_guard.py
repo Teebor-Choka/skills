@@ -281,7 +281,10 @@ class MapDrivesTheHook(Helpers, unittest.TestCase):
     def test_d4_own_agents_default_to_their_tier(self):
         for st, model in (("reader", "haiku"), ("builder", "sonnet"), ("reasoner", "opus"),
                           ("model:reader", "haiku"), ("model:builder", "sonnet"),
-                          ("model:reasoner", "opus")):
+                          ("model:reasoner", "opus"),
+                          ("isolated-reviewer", "opus"), ("swe-workflows:isolated-reviewer", "opus"),
+                          ("pr-watcher", "haiku"), ("git:pr-watcher", "haiku"),
+                          ("web-fetch", "haiku"), ("research", "haiku")):
             with self.subTest(subagent_type=st):
                 self.assert_defaulted(run_hook(agent(subagent_type=st)), model)
 

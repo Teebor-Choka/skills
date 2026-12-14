@@ -117,6 +117,10 @@ def validate(skill_dir):
     else:
         if len(desc) > 1024:
             errors.append(f"description too long: {len(desc)} > 1024")
+        elif len(desc) > 260:
+            warnings.append(
+                f"description is {len(desc)} chars (>260) — keep descriptions concise so listings stay within the 30,000-char cap"
+            )
         if "<" in desc or ">" in desc:
             errors.append("description must not contain angle brackets (< or >)")
 

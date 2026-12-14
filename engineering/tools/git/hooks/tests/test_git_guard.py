@@ -437,7 +437,7 @@ WORKFLOW_CASES = [
     ("gh pr merge 3", True),
     ("gh pr ready 3", True),
     ("gh pr comment 3 -b x", True),
-    ("gh issue create --title t", True),
+    ("gh issue create --title t", False),
     # read-only and non-workflow
     ("git status", False),
     ("git log --oneline", False),

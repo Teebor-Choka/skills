@@ -91,7 +91,13 @@ def main():
 
     base = os.environ.get("ANTHROPIC_BASE_URL", "").strip()
     host = urlparse(base).hostname if base else None
-    provider = f"custom base URL ({host or 'unparseable'})" if base else "native Anthropic"
+    harness = os.environ.get("AGENT_HARNESS", "").strip()
+    if base:
+        provider = f"custom base URL ({host or 'unparseable'})"
+    elif harness and harness != "claude":
+        provider = harness
+    else:
+        provider = "native Anthropic"
     line = "Session manifest. " + "; ".join(parts) + "; provider: " + provider
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
 

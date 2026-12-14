@@ -1,6 +1,6 @@
 ---
 name: session-hygiene
-description: Handle the harness session nudges and write a handoff file when a session gets large. Use when a hook asks you to hand off, when context passes 700K tokens, when a session has compacted twice, or before ending a long session.
+description: Handle harness session nudges and write a handoff file when context passes 500K/700K tokens, after two compactions, or before ending a long session.
 license: MIT
 compatibility: any
 ---
@@ -11,13 +11,13 @@ The `harness` session hooks add context when a session needs attention. Act on e
 
 ## Hand off a large session
 
-Cost per turn rises with context size. At about 700K tokens, or after a second compaction:
+Cost per turn rises with context size. At 500K / 700K tokens, or after a second compaction:
 
 1. Write a handoff file of at most 15 lines next to the work: goal, state, decisions, next steps,
    open PRs and branches, file paths.
 2. Tell the user the path.
-3. Keep working. Do not stop or ask for a fresh session: autocompact carries the session on, and the
-   file is the recovery point. Start a new session only at a boundary or when the user asks.
+3. Avoid arming new persistent watchers in this context, and rotate to a fresh session at the next
+   PR or unit boundary.
 
 ## Name the session
 

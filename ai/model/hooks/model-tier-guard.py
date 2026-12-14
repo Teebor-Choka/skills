@@ -43,6 +43,12 @@ DEFAULT_TIER = {
     "reader": "light",
     "builder": "execution",
     "reasoner": "reasoning",
+    "isolated-reviewer": "reasoning",
+    "swe-workflows:isolated-reviewer": "reasoning",
+    "pr-watcher": "light",
+    "git:pr-watcher": "light",
+    "web-fetch": "light",
+    "research": "light",
 }
 PLUGIN_PREFIX = "model:"
 

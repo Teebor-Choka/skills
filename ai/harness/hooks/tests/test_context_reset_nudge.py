@@ -40,46 +40,58 @@ class Base(unittest.TestCase):
             capture_output=True, text=True, timeout=20,
             env={**os.environ, "TMPDIR": self.tmp.name if tmpdir is None else tmpdir})
 
-    def context(self, r):
+    def context(self, r, event="UserPromptSubmit"):
         self.assertEqual(r.returncode, 0, r.stderr)
         if not r.stdout:
             return None
         out = json.loads(r.stdout)["hookSpecificOutput"]
-        self.assertEqual(out["hookEventName"], "UserPromptSubmit")
+        self.assertEqual(out["hookEventName"], event)
         return out["additionalContext"]
 
 
 class Thresholds(Base):
-    def test_below_700k_is_silent(self):
-        self.write([assistant(699_000)])
+    def test_below_500k_is_silent(self):
+        self.write([assistant(499_000)])
         self.assertIsNone(self.context(self.run_hook()))
 
-    def test_crossing_700k_nudges_a_handoff(self):
-        self.write([assistant(701_000)])
+    def test_crossing_500k_nudges_a_handoff(self):
+        self.write([assistant(501_000)])
         ctx = self.context(self.run_hook())
+        self.assertIn("500K", ctx)
         self.assertIn("handoff", ctx)
         self.assertIn("15 lines", ctx)
-        self.assertIn("keep working", ctx)
+        self.assertIn("rotate", ctx)
 
     def test_each_nudge_fires_once(self):
-        self.write([assistant(701_000)])
+        self.write([assistant(501_000)])
         self.assertIsNotNone(self.context(self.run_hook()))
         self.assertIsNone(self.context(self.run_hook()))
-        self.write([assistant(701_000), assistant(750_000)])
+        self.write([assistant(501_000), assistant(650_000)])
         self.assertIsNone(self.context(self.run_hook()))
 
-    def test_800k_repeats_once(self):
-        self.write([assistant(701_000)])
+    def test_700k_repeats_once(self):
+        self.write([assistant(501_000)])
         self.run_hook()
-        self.write([assistant(701_000), assistant(801_000)])
+        self.write([assistant(501_000), assistant(701_000)])
         ctx = self.context(self.run_hook())
-        self.assertIn("800K", ctx)
+        self.assertIn("700K", ctx)
         self.assertIsNone(self.context(self.run_hook()))
 
     def test_jump_past_both_thresholds_fires_one_message_then_silence(self):
-        self.write([assistant(820_000)])
-        self.assertIn("800K", self.context(self.run_hook()))
+        self.write([assistant(720_000)])
+        self.assertIn("700K", self.context(self.run_hook()))
         self.assertIsNone(self.context(self.run_hook()))
+
+    def test_stop_event_fires_during_autonomous_turns(self):
+        self.write([assistant(520_000)])
+        r = self.run_hook(payload={"session_id": "stop1", "transcript_path": self.transcript,
+                                   "hook_event_name": "Stop"})
+        ctx = self.context(r, event="Stop")
+        self.assertIn("500K", ctx)
+        self.assertIn("watcher", ctx)
+        self.assertIsNone(self.context(self.run_hook(
+            payload={"session_id": "stop1", "transcript_path": self.transcript, "hook_event_name": "Stop"}),
+            event="Stop"))
 
     def test_uses_latest_usage_block_not_the_peak(self):
         self.write([assistant(900_000), COMPACT, assistant(30_000)])

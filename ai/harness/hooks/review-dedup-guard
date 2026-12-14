@@ -34,7 +34,16 @@ _REVIEW = re.compile(r"\b(review|audit)")
 # "address review comments", "fix the review feedback": acting on a review, not reviewing
 _ACTING = re.compile(r"\b(address|fix|respond|resolve|reply|apply|handle|incorporate|implement|act)\w*\b[^.\n]{0,25}$")
 _REVIEW_OBJECT = re.compile(r"^\w*\s+(comments?|feedback|threads?|findings?|suggestions?|requests?|notes?)\b")
-_ROLES = (("verify", re.compile(r"\bverif(?:y|ier|iers|ication)\b")), ("finder", re.compile(r"\bfinders?\b")))
+_ROLES = (
+    ("verify", re.compile(r"\bverif(?:y|ier|iers|ication)\b")),
+    ("finder", re.compile(r"\bfinders?\b")),
+    ("reuse", re.compile(r"\breuse\s+angle\b|\bangle:\s*reuse\b")),
+    ("simplification", re.compile(r"\bsimplif(?:y|ication)\s+angle\b|\bangle:\s*simplification\b")),
+    ("efficiency", re.compile(r"\befficiency\s+angle\b|\bangle:\s*efficiency\b")),
+    ("altitude", re.compile(r"\baltitude\s+angle\b|\bangle:\s*altitude\b")),
+)
+_BY_ANGLE = {"reuse", "simplification", "efficiency", "altitude"}
+_FIX_DESC = re.compile(r"^\s*(?:fix|address|implement|resolve|apply|respond)\b", re.I)
 
 
 def pr_refs(text):
@@ -123,7 +132,13 @@ def decide(tool_input, session, tmpdir, nested=False):
     """("", "") to allow, ("ask"|"deny", reason) otherwise. Counts every top-level review spawn that names a PR."""
     if nested:
         return "", ""
-    parts = [tool_input.get(k) for k in ("description", "prompt")]
+    stype = tool_input.get("subagent_type")
+    if isinstance(stype, str) and stype.split(":")[-1].lower() == "builder":
+        return "", ""
+    desc = tool_input.get("description")
+    if isinstance(desc, str) and _FIX_DESC.match(desc):
+        return "", ""
+    parts = [desc, tool_input.get("prompt")]
     text = "\n".join(p for p in parts if isinstance(p, str))
     if not is_review(text):
         return "", ""
@@ -135,17 +150,23 @@ def decide(tool_input, session, tmpdir, nested=False):
     seen = set(events)
     found_roles = roles(text)
     counts = {}
-    for pr, _ in events:
-        counts[pr] = counts.get(pr, 0) + 1
+    for pr, role in events:
+        if role not in _BY_ANGLE:
+            counts[pr] = counts.get(pr, 0) + 1
+    pending = []
     for pr in refs:
         if found_roles:
             fresh = [r for r in found_roles if (pr, r) not in seen]
             if not fresh:
                 continue  # a fan-out role already counted for this PR
             role = fresh[0]
+            if role in _BY_ANGLE:
+                # by-angle intentionally fans out 4 distinct angles on one PR; track each angle once without tripping ASK_AT/DENY_AT.
+                pending.append((pr, role))
+                continue
         else:
             role = ""
-        append_event(path, pr, role)
+        pending.append((pr, role))
         counts[pr] = counts.get(pr, 0) + 1
     pr = max(refs, key=lambda r: counts.get(r, 0))
     n = counts.get(pr, 0)
@@ -153,6 +174,8 @@ def decide(tool_input, session, tmpdir, nested=False):
         return "deny", (f"PR #{pr} has already had {n - 1} reviewer spawns in this session. Use their results, "
                         "or message the running reviewer (Claude Code: SendMessage; Antigravity: send_message), instead of "
                         "starting another.")
+    for p_pr, p_role in pending:
+        append_event(path, p_pr, p_role)
     if n == ASK_AT:
         return "ask", (f"PR #{pr} was already sent to a reviewer {n - 1} times in this session. Approve only if "
                        "this is a deliberate extra angle; otherwise wait for those results or pick another PR.")

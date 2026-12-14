@@ -82,16 +82,17 @@ def read_jsonl(path):
 def load_records(paths, record_files, dispatch=None):
     """session id -> record; later sources win, so a ledger line replaces an older one."""
     recs = {}
-    for p in lib.collect_files(paths):
+    for p in lib.collect_files(paths, include_subagents=False):
         try:
             r = metrics_mod.full_record(p, dispatch)
         except (OSError, ValueError) as e:
             print(f"skipped {p}: {e}", file=sys.stderr)
             continue
-        recs[r["session_id"]] = r
+        if not r.get("sidechain"):
+            recs[r["session_id"]] = r
     for f in record_files:
         for r in read_jsonl(f):
-            if "error" not in r and r.get("session_id"):
+            if "error" not in r and r.get("session_id") and not r.get("sidechain"):
                 recs[r["session_id"]] = r
     return list(recs.values())
 

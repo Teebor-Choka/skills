@@ -154,10 +154,26 @@ def _is_pr_create(words):
     return (tool, *words[1:3]) in {("gh", "pr", "create"), ("glab", "mr", "create")}
 
 
+def _is_pr_merge(words):
+    words = _unwrap(words)
+    if len(words) < 3:
+        return False
+    tool = os.path.basename(words[0])
+    return (tool, *words[1:3]) in {("gh", "pr", "merge"), ("glab", "mr", "merge")}
+
+
 def analyze_create(command):
     """True when the command opens a PR."""
     try:
         return any(_is_pr_create(seg) for seg in split_segments(command))
+    except ValueError:
+        return False
+
+
+def analyze_merge(command):
+    """True when the command merges a PR (so a trailing status check is post-merge verification, not polling)."""
+    try:
+        return any(_is_pr_merge(seg) for seg in split_segments(command))
     except ValueError:
         return False
 
@@ -223,11 +239,15 @@ def main():
         return
 
     if analyze_create(command):
+        harness = os.environ.get("AGENT_HARNESS", "")
+        if harness == "antigravity":
+            route = "a background run_command, re-armed after each finish message"
+        elif harness == "claude":
+            route = "Monitor with persistent: true"
+        else:
+            route = "Claude Code: Monitor, persistent; Antigravity: background run_command"
         emit(
-            "Opening a PR: babysit it until it merges. Once it exists, start git:workflow's "
-            "`scripts/babysit` as a background watcher (Claude Code: under Monitor, persistent; Antigravity: a "
-            "background run_command, re-armed after each finish message) and "
-            "act on each event it prints; see the skill's \"Babysitting a PR until it merges\"."
+            f"Opening a PR: once ready, start git:workflow's `scripts/babysit` ({route}) and act on each event."
         )
         return
 
@@ -237,6 +257,8 @@ def main():
 
     has_call, has_loop = analyze(command)
     if not has_call:
+        return
+    if not has_loop and analyze_merge(command):
         return
 
     count = 0
@@ -285,14 +307,11 @@ def poll_advice():
     babysit = os.path.join(d, "babysit") if d else "git:workflow's scripts/babysit"
     pr_state = os.path.join(d, "pr-state") if d else "scripts/pr-state"
     return (
-        "Watching a PR? Don't poll `gh pr view`/`gh pr checks` yourself. For one read (reviewDecision, "
-        f"open threads, merge queue, run vs head SHA, next action) run `{pr_state}` once. To wait, run "
-        f"`{babysit} --heartbeat 600 <branch>` as a background watcher (Claude Code: Monitor {{command: "
-        f"\"{babysit} --heartbeat 600 <branch>\", persistent: true}}, loaded first with ToolSearch "
-        "select:Monitor; Antigravity: a background run_command, re-armed after each finish message); it prints only the changes you must act on (comments, threads, "
-        "reviews, checks, behind/dirty, merged). Without `persistent` the watcher expires after 30 "
-        "minutes and you pay a full-context turn to re-arm it. For a silent wait-for-merge, "
-        f"`{babysit} --quiet` hands off to `branch-merged`."
+        f"Watching a PR? Don't poll `gh pr view`/`gh pr checks`. For one read run `{pr_state}`. "
+        f"To wait, run `{babysit} <branch>` as a background watcher (Claude Code: Monitor "
+        f"{{command: \"{babysit} <branch>\", persistent: true}}, loaded via ToolSearch select:Monitor; "
+        "Antigravity: a background run_command, re-armed after each finish message); it prints only "
+        f"actionable changes. For a silent wait-for-merge, use `{babysit} --quiet`."
     )
 
 

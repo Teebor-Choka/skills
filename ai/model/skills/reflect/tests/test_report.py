@@ -300,3 +300,16 @@ def test_records_file_keeps_the_last_line_per_session(tmp_path):
     run_script("report.py", "--records", path, *WINDOW, "--json", out)
     rep = json.loads(out.read_text())
     assert rep["sessions"] == 1 and rep["metrics"]["m1"]["value"] == pytest.approx(4.0)
+
+
+def test_sidechain_record_does_not_overwrite_parent_session(tmp_path):
+    rows = [{"session_id": "p1", "ts_last": "2026-03-05T10:00:00Z", "turns": 100, "human_prompts": 2,
+             "cost_usd": 20.0, "wall_seconds": 500, "sidechain": False},
+            {"session_id": "p1", "ts_last": "2026-03-05T10:05:00Z", "turns": 3, "human_prompts": 1,
+             "cost_usd": 0.5, "wall_seconds": 10, "sidechain": True}]
+    path = tmp_path / "l.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", path, *WINDOW, "--json", out)
+    rep = json.loads(out.read_text())
+    assert rep["sessions"] == 1 and rep["metrics"]["m1"]["value"] == pytest.approx(10.0)

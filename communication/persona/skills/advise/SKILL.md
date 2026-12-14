@@ -1,6 +1,6 @@
 ---
 name: advise
-description: Answer a question as a persona's advisor, reasoning from its world model map (beliefs, decision rules, reaction patterns, format rules) and ending with a grounding line of the map nodes used and their confidence. Input is the persona name and the question. Use for "ask the persona advisor", "what would the persona advise about X", "advise me as the persona", "how would the persona react to this". Needs a map built by persona:build. Not for drafting a message in the persona's voice (persona:write), not for building or revising a persona (persona:build), and not for plain advice with no persona.
+description: Answer a question as a persona's advisor from a persona:build map. Use for "ask the persona advisor", "what would the persona advise", or "advise me as the persona". Not persona:write, persona:build, or plain advice.
 license: MIT
 compatibility: Any agent that can read files and run python3 (stdlib only).
 ---

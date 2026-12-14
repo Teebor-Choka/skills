@@ -226,6 +226,35 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(run_hook(p, tmp)[1].strip(), "")
         self.assertEqual(os.listdir(tmp), [])
 
+    def test_four_by_angle_reviewers_all_pass(self):
+        tmp = tempfile.mkdtemp()
+        for angle in ("REUSE", "SIMPLIFICATION", "EFFICIENCY", "ALTITUDE"):
+            p = {"tool_name": "Agent", "session_id": "ang",
+                 "tool_input": {"description": f"Simplify: {angle.lower()} angle",
+                                "prompt": f"Cleanup review, {angle} angle only on PR #265."}}
+            self.assertEqual(run_hook(p, tmp)[1].strip(), "", angle)
+
+    def test_builder_fix_subagent_after_reviews_passes(self):
+        tmp = tempfile.mkdtemp()
+        rev = {"tool_name": "Agent", "session_id": "fix1", "tool_input": {"prompt": "review PR #160"}}
+        for _ in range(3):
+            run_hook(rev, tmp)
+        fix = {"tool_name": "Agent", "session_id": "fix1",
+               "tool_input": {"subagent_type": "model:builder",
+                              "description": "Fix starved-span merging on PR 160",
+                              "prompt": "Work ONLY in the git worktree. Ensure PR #160 passes review."}}
+        self.assertEqual(run_hook(fix, tmp)[1].strip(), "")
+
+    def test_denied_spawn_does_not_inflate_count(self):
+        tmp = tempfile.mkdtemp()
+        rev = {"tool_name": "Agent", "session_id": "cnt", "tool_input": {"prompt": "review PR #88"}}
+        for _ in range(5):
+            run_hook(rev, tmp)
+        rc, out = run_hook(rev, tmp)
+        self.assertEqual(rc, 0)
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("3 reviewer spawns", reason)
+
     def test_other_tools_and_malformed_fail_open(self):
         tmp = tempfile.mkdtemp()
         for bad in ["", "nope", "[]", json.dumps({"tool_name": "Bash", "tool_input": {"prompt": "review #1"}}),

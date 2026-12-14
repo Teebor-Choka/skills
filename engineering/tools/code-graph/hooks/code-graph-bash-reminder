@@ -154,14 +154,29 @@ def main():
     if not mark_once(marker):
         return
 
+    project = _project_slug(directory)
+    proj_hint = f" as project `{project}`" if project else ""
     reminder = (
-        "That Bash command looks like a grep/find sweep over source files. This repo is indexed "
-        "into codebase-memory-mcp. Prefer search_graph (then trace_path / get_code_snippet / "
+        f"That Bash command looks like a grep/find sweep over source files. This repo is indexed "
+        f"into codebase-memory-mcp{proj_hint}. Prefer search_graph (then trace_path / get_code_snippet / "
         "search_code / get_architecture) over a Bash grep/find sweep for locating a symbol, "
         "definition, caller, call path, or data flow. grep/find is right for non-code text, a "
         "single known file, or a path the index has not built yet."
     )
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": reminder}}))
+
+
+def _project_slug(directory):
+    import subprocess
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo-root")
+    if not os.access(helper, os.X_OK):
+        return ""
+    try:
+        r = subprocess.run([helper, directory], capture_output=True, text=True, timeout=5)
+        lines = r.stdout.splitlines() if r.returncode == 0 else []
+        return lines[1].strip() if len(lines) >= 2 else ""
+    except Exception:
+        return ""
 
 
 def _on_path(binary):

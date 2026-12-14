@@ -22,6 +22,8 @@ lib = load("reflectlib.py")
      "task_notification"),
     (user_text("<command-name>/review</command-name>"), "slash_command"),
     (user_text("<system-reminder>be brief</system-reminder>"), "injected"),
+    (user_text("<bash-input>rebuild</bash-input>"), "injected"),
+    (user_text("<bash-stdout>building the system</bash-stdout>"), "injected"),
     (user_text("meta text", isMeta=True), "injected"),
     (tool_result("ok"), "tool_result"),
     ({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "also fix y"}},
@@ -72,6 +74,10 @@ def test_tool_result_hook_denial_gives_hook_name_and_a_short_scrubbed_reason():
                                   "see PreToolUse:Bash hook error: quoted"])
 def test_other_tool_results_are_not_hook_denials(text):
     assert lib.tool_result_hook_denial(text) is None
+
+
+def test_hook_text_unwraps_list_content():
+    assert lib.hook_text({"type": "hook_additional_context", "content": ["line 1", "line 2"]}) == "line 1\nline 2"
 
 
 # --- RF-08: secret scrubbing -------------------------------------------------

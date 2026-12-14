@@ -57,6 +57,13 @@
       "enforce": "warn"
     },
     {
+      "id": "context-reset-nudge-stop",
+      "event": "stop",
+      "script": "hooks/context-reset-nudge.py",
+      "timeout": 15,
+      "enforce": "warn"
+    },
+    {
       "id": "session-name-nudge",
       "event": "prompt.submit",
       "script": "hooks/session-name-nudge.py",

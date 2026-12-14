@@ -115,7 +115,9 @@ def full_record(path, dispatch=None, prices=None):
                 if (name, text) in hook_seen:
                     c["hook_block_repeats"] += 1
                 hook_seen.add((name, text))
-            elif kind == "nonblocking" and lib.hook_text(att).startswith("policy-gate: BLOCK"):
+            elif kind == "nonblocking" and re.match(
+                    r"^(?:Failed with non-blocking status code:\s*)?policy-gate: BLOCK",
+                    lib.hook_text(att)):
                 c["gate_events"] += 1
             if not seen_assistant and not str(att.get("type", "")).startswith("hook_") \
                     and isinstance(att.get("content"), str):
@@ -166,8 +168,17 @@ def full_record(path, dispatch=None, prices=None):
                     continue
                 if b.get("is_error"):
                     c["tool_errors"] += 1
-                    if any(m in lib.text_of([b]) for m in lib.DENIAL_MARKERS):
+                    btext = lib.text_of([b])
+                    if any(m in btext for m in lib.DENIAL_MARKERS):
                         c["denials"] += 1
+                    hd = lib.tool_result_hook_denial(btext)
+                    if hd:
+                        hname, hreason = hd
+                        hooks[hname] = hooks.get(hname, 0) + 1
+                        c["hook_blocks"] += 1
+                        if (hname, hreason) in hook_seen:
+                            c["hook_block_repeats"] += 1
+                        hook_seen.add((hname, hreason))
                 timer = timer or tool_by_id.get(b.get("tool_use_id")) in lib.TIMER_TOOLS
             pending = "timer" if timer else "other"
         elif cls == "human":
@@ -247,6 +258,7 @@ def full_record(path, dispatch=None, prices=None):
         "skills_offered_descriptions": dict(sorted(listing_desc.items())),
         "skill_opportunities": sorted(opportunities),
         "fixed_tokens": fixed_chars // CHARS_PER_TOKEN,
+        "sidechain": lib.is_subagent_path(path),
     }
 
 
@@ -277,6 +289,7 @@ def main(argv=None):
     ap.add_argument("mode", choices=("record", "full", "scan"))
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--dispatch")
+    ap.add_argument("--include-subagents", action="store_true")
     a = ap.parse_args(argv)
     try:
         table = _dispatch_table(a.dispatch)
@@ -284,7 +297,7 @@ def main(argv=None):
         _emit({"error": f"dispatch table: {e}"})
         return 0
     if a.mode == "scan":
-        for p in lib.collect_files(a.paths):
+        for p in lib.collect_files(a.paths, include_subagents=a.include_subagents):
             _emit(_safe(p, table))
         return 0
     rec = _safe(a.paths[0], table)

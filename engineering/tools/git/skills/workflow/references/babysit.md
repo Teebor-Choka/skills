@@ -8,12 +8,12 @@ default straight after `gh pr create` or a push to a PR branch, and what "babysi
 a timer wake (Claude Code: `ScheduleWakeup`; Antigravity: `schedule`) to re-check a PR: each one re-reads your whole context to learn that nothing
 changed. Use `pr-state` for a single look.
 
-1. Start `scripts/babysit --heartbeat 600 [BRANCH]` as one long-lived background watcher, one per PR,
+1. Start `scripts/babysit [BRANCH]` as one long-lived background watcher, one per PR,
    in a mode that streams each output line to you as it prints: a watch tool that has no expiry, not
-   a one-shot background job whose output arrives only at exit. If the host's watch tool expires
-   after a fixed time, every re-arm costs a full-context turn, so use the longest timeout it allows
-   and a heartbeat. On Claude Code that is `Monitor {command: "scripts/babysit --heartbeat 600
-<branch>", timeout_ms: 1800000, description: "babysit PR N"}` (load it first with `ToolSearch
+   a one-shot background job whose output arrives only at exit. Do not pass `--heartbeat` by default:
+   each heartbeat wakes the session and pays a full-context turn even when nothing changed (use
+   `--heartbeat <seconds>` only when a human explicitly asks for periodic progress). On Claude Code
+   that is `Monitor {command: "scripts/babysit <branch>", timeout_ms: 1800000, description: "babysit PR N"}` (load it first with `ToolSearch
 select:Monitor`; its schema is deferred). Add `persistent: true` only when the schema offers it:
    some versions cap the watch at 30 minutes. Where the harness has no streaming watcher (Antigravity), run it as a background command (`run_command` with a short `WaitMsBeforeAsync`) and re-arm it after each finish message. The watcher picks the forge from origin's host (or `--forge`), loads only that backend, polls once a
    minute and prints only changes, one JSON line each. Polling is the base. On GitHub the wait between polls

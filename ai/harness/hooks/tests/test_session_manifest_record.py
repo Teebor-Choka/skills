@@ -122,6 +122,9 @@ class SessionManifest(unittest.TestCase):
     def test_provider_native(self):
         self.assertIn("provider: native Anthropic", self.run_hook(self.repo))
 
+    def test_provider_non_claude_harness(self):
+        self.assertIn("provider: antigravity", self.run_hook(self.repo, AGENT_HARNESS="antigravity"))
+
     def test_provider_custom_hides_credentials(self):
         ctx = self.run_hook(self.repo, ANTHROPIC_BASE_URL="https://user:hunter2@proxy.example.com:8080/v1")
         self.assertIn("provider: custom base URL (proxy.example.com)", ctx)

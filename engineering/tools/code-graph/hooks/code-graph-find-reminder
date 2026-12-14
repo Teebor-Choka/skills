@@ -16,6 +16,10 @@ dir="${dir:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 
 command -v codebase-memory-mcp >/dev/null 2>&1 || exit 0
 git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 || exit 0
+project=""
+if [ -x "$(dirname "$0")/repo-root" ]; then
+  { read -r _repo; read -r project; } < <("$(dirname "$0")/repo-root" "$dir" 2>/dev/null || true)
+fi
 
 # Count Grep/Glob calls; repeat the nudge on the 1st, 6th and 16th (once per session was not enough).
 session="${session//[^A-Za-z0-9_.-]/_}"
@@ -38,7 +42,9 @@ rm -f "$marker" 2>/dev/null || true
 (set -C; printf '%s' "$count" > "$marker") 2>/dev/null || true
 case "$count" in 1|6|16) ;; *) exit 0 ;; esac
 
-reminder='Finding code? This repo is indexed into codebase-memory-mcp. Prefer search_graph (then trace_path / get_code_snippet / search_code / get_architecture) over grep/glob for locating a symbol, definition, caller, call path, or data flow. grep/glob is right for non-code text or a path the index has not built yet.'
+proj_hint=""
+[ -n "$project" ] && proj_hint=" as project \`$project\`"
+reminder="Finding code? This repo is indexed into codebase-memory-mcp${proj_hint}. Prefer search_graph (then trace_path / get_code_snippet / search_code / get_architecture) over grep/glob for locating a symbol, definition, caller, call path, or data flow. grep/glob is right for non-code text or a path the index has not built yet."
 
 jq -nc --arg ctx "$reminder" \
   '{hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:$ctx}}'

@@ -22,18 +22,18 @@ import re
 import sys
 
 LEVELS = [  # (state key, token threshold), highest first
-    ("800k", 800_000),
     ("700k", 700_000),
+    ("500k", 500_000),
 ]
 COMPACTION_LIMIT = 2
 TAIL_BYTES = 2_000_000
 
 HANDOFF = ("write a handoff file of at most 15 lines (goal, state, decisions, next steps, open PRs and "
-           "branches, file paths) next to the work and tell the user its path. Then keep working: do not stop "
-           "or ask for a fresh session, autocompact takes over once the file exists.")
+           "branches, file paths) next to the work and tell the user its path. Avoid arming new persistent "
+           "watchers in this context, and rotate to a fresh session at the next PR or unit boundary.")
 MESSAGES = {
-    "700k": "Context is past 700K tokens. Finish the current unit, then " + HANDOFF,
-    "800k": "Context is past 800K tokens: " + HANDOFF,
+    "500k": "Context is past 500K tokens. Finish the current unit, then " + HANDOFF,
+    "700k": "Context is past 700K tokens: " + HANDOFF,
     "compact2": "This session has compacted twice, and live state is lost at each compaction. Now " + HANDOFF,
 }
 
@@ -146,18 +146,21 @@ def main():
     if state["compactions"] >= COMPACTION_LIMIT:
         now.append("compact2")
     done = set(state["done"])
-    if "800k" in done:
-        done.add("700k")  # the 800K message supersedes the 700K one
+    if "700k" in done or "800k" in done:
+        done.add("500k")  # the higher threshold supersedes the 500K one
     todo = [k for k in now if k not in done]
     if not todo:
         if changed:
             save_state(state_path, state)  # remember the offset; a failed write only costs a rescan
         return
-    state["done"] = done | set(todo) | ({"700k"} if "800k" in todo else set())
+    state["done"] = done | set(todo) | ({"500k"} if "700k" in todo else set())
     if not save_state(state_path, state):
         return  # cannot remember what was said: stay silent rather than repeat every prompt
+    event_name = payload.get("hook_event_name")
+    if event_name not in ("UserPromptSubmit", "Stop"):
+        event_name = "UserPromptSubmit"
     print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit",
+        "hookEventName": event_name,
         "additionalContext": " ".join(MESSAGES[k] for k in todo)}}))
 
 

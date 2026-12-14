@@ -612,7 +612,7 @@ def _gh(args, state):
 
 _WORKFLOW_SUBS = {"commit", "push", "merge", "rebase", "cherry-pick", "reset", "revert"}
 _WORKFLOW_GH = {("pr", "create"), ("pr", "ready"), ("pr", "merge"), ("pr", "edit"), ("pr", "comment"),
-                ("pr", "review"), ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
+                ("pr", "review")}
 WORKFLOW_SKILL = "git:workflow"
 WORKFLOW_ALIASES = ("git-workflow",)  # the standalone name before the skill moved into the plugin
 

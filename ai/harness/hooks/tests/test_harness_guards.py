@@ -83,6 +83,20 @@ class SendMessageGuard(unittest.TestCase):
         self.assertIsNone(decision(self.call("see #123 " + "x" * 600)))
         self.assertIsNone(decision(self.call("https://github.com/o/r/issues/4 " + "x" * 600)))
 
+    def test_in_session_subagent_messages_pass(self):
+        body = "detailed findings without issue ref " * 30
+        self.assertIsNone(decision(run("send-message-guard", {
+            "tool_name": "SendMessage", "agent_id": "a1234567890abcdef",
+            "tool_input": {"to": "parent", "message": body}})))
+        self.assertIsNone(decision(self.call(body, to="af6b24abaedc5eb16")))
+        r = subprocess.run(
+            [sys.executable, os.path.join(HOOKS, "send-message-guard")],
+            input=json.dumps({"tool_name": "SendMessage",
+                              "tool_input": {"to": "2e436aca-ae61-4aa6-bee7-83649a785f73", "message": body}}),
+            capture_output=True, text=True, timeout=20,
+            env={**os.environ, "AGENT_HARNESS": "antigravity"})
+        self.assertIsNone(decision(r))
+
     def test_structured_and_junk_fail_open(self):
         self.assertIsNone(decision(run("send-message-guard", {"tool_name": "SendMessage",
                                                               "tool_input": {"to": "x", "message": {"type": "shutdown_request"}}})))

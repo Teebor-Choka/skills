@@ -122,6 +122,17 @@
         "matcher": "compact"
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/context-reset-nudge.py\"",
+            "timeout": 15,
+            "type": "command"
+          }
+        ]
+      }
+    ],
     "SubagentStart": [
       {
         "hooks": [

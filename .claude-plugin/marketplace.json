@@ -15,7 +15,7 @@
       "source": "./ai/harness",
       "strict": true,
       "metadata": {
-        "version": "3.6.0"
+        "version": "3.6.1"
       }
     },
     {
@@ -24,7 +24,7 @@
       "source": "./ai/model",
       "strict": true,
       "metadata": {
-        "version": "4.5.0"
+        "version": "4.5.1"
       }
     },
     {
@@ -42,7 +42,7 @@
       "source": "./communication/persona",
       "strict": true,
       "metadata": {
-        "version": "2.5.0"
+        "version": "2.5.1"
       }
     },
     {
@@ -105,7 +105,7 @@
       "source": "./engineering/tools/code-graph",
       "strict": true,
       "metadata": {
-        "version": "1.0.4"
+        "version": "1.0.5"
       }
     },
     {
@@ -114,7 +114,7 @@
       "source": "./engineering/tools/git",
       "strict": true,
       "metadata": {
-        "version": "1.4.0"
+        "version": "1.4.1"
       }
     },
     {

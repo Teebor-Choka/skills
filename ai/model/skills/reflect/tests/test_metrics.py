@@ -209,3 +209,41 @@ def test_skill_listings_sent_in_pieces_are_merged(tmp_path):
     rows = rows_at([listing("- alpha: a"), listing("- beta"), user_text("hi")])
     offered = record_of(write(tmp_path, rows), full=True)["skills_offered"]
     assert offered == {"visible": ["alpha"], "name_only": ["beta"]}
+
+
+def test_tool_result_hook_denials_count_toward_hook_blocks(tmp_path):
+    def err_result(text, use_id):
+        return {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": use_id, "is_error": True, "content": text}
+        ]}}
+    rows = rows_at([
+        user_text("go"),
+        asst_tool("Bash", {"command": "git add -A"}, "m1", "t1", SONNET, u(1)),
+        err_result("PreToolUse:Bash hook error: git-guard: no git add -A", "t1"),
+        asst_tool("Bash", {"command": "git add -A"}, "m2", "t2", SONNET, u(1)),
+        err_result("PreToolUse:Bash hook error: git-guard: no git add -A", "t2"),
+    ])
+    full = record_of(write(tmp_path, rows), full=True)
+    assert full["hook_blocks"] == 2
+    assert full["hook_block_repeats"] == 1
+    assert full["hook_blocks_by_hook"] == {"PreToolUse:Bash": 2}
+
+
+def test_nonblocking_policy_gate_with_claude_prefix_counts_as_gate_event(tmp_path):
+    rows = rows_at([
+        user_text("go"),
+        {"type": "attachment", "attachment": {
+            "type": "hook_non_blocking_error", "hookName": "PreToolUse:Bash", "exitCode": 1,
+            "stderr": "Failed with non-blocking status code: policy-gate: BLOCK (mode=team)"}},
+    ])
+    assert record_of(write(tmp_path, rows), full=True)["gate_events"] == 1
+
+
+def test_scan_skips_subagent_transcripts_by_default(tmp_path):
+    main = write(tmp_path, rows_at([{"sessionId": "s1", **user_text("hi")}, asst_text("ok", "m1", SONNET, u(1))]), name="s1.jsonl")
+    sub_dir = tmp_path / "s1" / "subagents"
+    sub_dir.mkdir(parents=True)
+    write(sub_dir, rows_at([{"sessionId": "s1", **user_text("sub")}, asst_text("sub", "m2", SONNET, u(1))]), name="agent-a1.jsonl")
+    r = run_script("metrics.py", "scan", tmp_path)
+    recs = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+    assert len(recs) == 1 and recs[0]["session_id"] == "s1" and recs[0]["human_prompts"] == 1
