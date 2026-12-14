@@ -32,4 +32,6 @@ Traps that produced a wrong number or a wrong claim.
   `skill_opportunities` are exact strings; a session transcribed before a rename lists the old
   name forever. m8 silently loses that session's history unless you carry an alias map forward
   (`report.py --aliases FILE`, `{old name: current name}`) — without it, enough renames in one
-  window make m8 read `-` even though skills were genuinely dispatched and used.
+  window make m8 read `-` even though skills were genuinely dispatched and used. `canon()` is a
+  single hop: a skill renamed twice needs every old name mapped straight to the final one
+  (`{"A": "C", "B": "C"}`), not chained (`{"A": "B", "B": "C"}`).

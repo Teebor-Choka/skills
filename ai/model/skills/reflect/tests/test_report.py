@@ -8,7 +8,11 @@ from helpers import run_script
 
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 TRANSCRIPTS = [FIX / f"{n}.jsonl" for n in ("compaction", "swarm", "unknown-model", "pr-repeats")]
-WINDOW = ["--until", "2026-03-08", "--days", "7"]
+# --memory-refs-script - disables m13 by default: its real default is a path on the machine
+# running the suite, which would make the suite non-hermetic (CI, or another machine, behaves
+# differently depending on whether that path happens to exist). A test that cares about m13
+# passes its own --memory-refs-script afterward, which wins (argparse keeps the last value).
+WINDOW = ["--until", "2026-03-08", "--days", "7", "--memory-refs-script", "-"]
 
 
 def report(tmp_path, *extra, transcripts=True, outcomes=FIX / "pr-outcomes.jsonl"):
@@ -92,6 +96,18 @@ def test_threshold_file_overrides_a_default(tmp_path):
 def test_empty_window_reports_no_sessions_and_exits_zero(tmp_path):
     r, rep = report(tmp_path, transcripts=False, outcomes=FIX / "pr-outcomes.jsonl")
     assert r.returncode == 0 and rep["sessions"] == 0 and "no sessions" in r.stdout
+
+
+def test_empty_window_still_shows_an_m13_alert_not_a_silent_exit(tmp_path):
+    # m13 is live state, not session-derived, so it can fire even with zero sessions in the
+    # window — the printed report must say why, not just "no sessions" next to a nonzero exit.
+    script = tmp_path / "fake-check-memory-refs.py"
+    script.write_text("print('x/MEMORY.md:1: unresolved skill: devops-debug')\nraise SystemExit(1)\n")
+    r, rep = report(tmp_path, "--memory-refs-script", script,
+                    transcripts=False, outcomes=FIX / "pr-outcomes.jsonl")
+    assert rep["sessions"] == 0
+    assert r.returncode == 1
+    assert "stale skill reference" in r.stdout
 
 
 def project_week(tmp_path, prs):
@@ -224,6 +240,32 @@ def test_memory_hygiene_is_unmeasured_without_a_script(tmp_path):
                "--memory-refs-script", "/nonexistent/check-memory-refs.py", "--json", out)
     m13 = json.loads(out.read_text())["metrics"]["m13"]
     assert m13["value"] is None
+
+
+def test_memory_hygiene_is_unmeasured_not_zero_when_the_script_crashes(tmp_path):
+    # A script that exits neither 0 (clean) nor 1 (its documented "found issues" code) crashed —
+    # that must not be read as "0 stale refs", a false green over a real failure.
+    script = tmp_path / "crashy.py"
+    script.write_text("import sys\nsys.stderr.write('Traceback...\\n')\nsys.exit(2)\n")
+    out = tmp_path / "r.json"
+    run_script("report.py", "--records", _one_record(tmp_path), *WINDOW,
+               "--memory-refs-script", script, "--json", out)
+    m13 = json.loads(out.read_text())["metrics"]["m13"]
+    assert m13["value"] is None
+
+
+def test_m13_in_the_changes_log_reads_its_live_value_not_a_windowed_one(tmp_path):
+    script = tmp_path / "fake-check-memory-refs.py"
+    script.write_text("print('a/MEMORY.md:1: unresolved skill: devops-debug')\nraise SystemExit(1)\n")
+    changes = tmp_path / "changes.jsonl"
+    changes.write_text(json.dumps(
+        {"date": "2026-02-01", "rule": "R-mem", "metric": "m13", "baseline": 0}) + "\n")
+    out = tmp_path / "r.json"
+    r = run_script("report.py", "--records", _one_record(tmp_path), *WINDOW,
+                   "--memory-refs-script", script, "--changes", changes, "--json", out)
+    assert r.returncode == 1, r.stderr  # must not crash with KeyError: 'm13'
+    row = json.loads(out.read_text())["changes"][0]
+    assert row["now"] == 1 and row["delta"] == 1
 
 
 def test_records_file_keeps_the_last_line_per_session(tmp_path):

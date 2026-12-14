@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Weekly report: the twelve metrics and the north star (cost per merged PR), this window against
-the one before, plus the change log (references/metrics.md defines every number, references/
-metrics.toml holds targets and alert thresholds).
+"""Weekly report: the fourteen metrics and the north star (cost per merged PR), this window
+against the one before, plus the change log (references/metrics.md defines every number,
+references/metrics.toml holds targets and alert thresholds).
 
     report.py [PATH ...] [--records FILE ...] [--outcomes FILE] [--until DATE] [--days N]
-              [--thresholds FILE] [--changes FILE] [--dispatch FILE] [--json OUT]
+              [--thresholds FILE] [--changes FILE] [--dispatch FILE] [--aliases FILE]
+              [--memory-refs-script PATH] [--json OUT]
 
 PATH is a transcript or folder (read with metrics.py); --records is a JSONL file of session
 records (metrics.py scan output; the last line per session id wins). --outcomes is outcomes.py's
@@ -12,6 +13,8 @@ file. The window is the N days (default 7) ending on --until (default today, UTC
 session's last event; the "before" column is the N days before that. --changes is a JSONL file,
 one accepted change per line: {"date", "rule", "metric", "baseline"}; the report prints the metric
 over the sessions since each date and flags a change that moved nothing as a no-op candidate.
+--aliases is a JSON {old skill name: current name}, so m8 survives a rename. --memory-refs-script
+is a check-memory-refs.py-shaped script for m13 (default: agent-env's copy; "-" disables it).
 
 Prints a table. Exit 1 when any alert fires, else 0. Python 3.13 or newer.
 """
@@ -372,6 +375,9 @@ def render(rep):
            f"(before: {rep['sessions_before']})"]
     if rep["sessions"] == 0:
         out.append("no sessions in the window")
+        # m13 (memory hygiene) is live state, not session-derived, so it can still alert here —
+        # print it, or a non-zero exit would look unexplained next to "no sessions".
+        out += ["", "alerts"] + ([f"  {a['text']}" for a in rep["alerts"]] or ["  none"])
         return "\n".join(out) + "\n"
     if rep["changes"]:
         out += ["", "changes since their date"]
@@ -403,15 +409,20 @@ def render(rep):
     return "\n".join(out) + "\n"
 
 
-def compute_memory_hygiene(script, th):
+def compute_memory_hygiene(script):
     """Stale skill references in session memory (B2): current state, not windowed by time —
-    reruns the live check-memory-refs.py rather than deriving it from past session records."""
+    reruns the live check-memory-refs.py rather than deriving it from past session records.
+    value is None when unmeasured (no script configured) or when the script itself failed
+    (any exit code other than its documented 0-clean / 1-found) — never silently read as zero."""
     if not script or not os.path.isfile(script):
         return {"value": None, "refs": [], "script": script}
     try:
         r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"check-memory-refs failed: {e}", file=sys.stderr)
+        return {"value": None, "refs": [], "script": script}
+    if r.returncode not in (0, 1):
+        print(f"check-memory-refs failed (exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
         return {"value": None, "refs": [], "script": script}
     refs = [ln for ln in r.stdout.splitlines() if ln.strip()]
     return {"value": len(refs), "refs": refs, "script": script}
@@ -424,7 +435,7 @@ def build(recs, outcomes, th, lo, hi, days, changes, aliases=None, memory_refs_s
     before_recs = [r for r in recs if in_window(r, lo - span, lo)]
     m, ns, alerts = compute(now_recs, outcomes, th, aliases)
     bm, bns, _ = compute(before_recs, outcomes, th, aliases) if before_recs else ({}, {}, [])
-    m["m13"] = compute_memory_hygiene(memory_refs_script, th)
+    m["m13"] = compute_memory_hygiene(memory_refs_script)
     if m["m13"]["value"] is not None and m["m13"]["value"] >= th["alert"]["memory_stale_refs"]:
         alerts.append({"metric": "m13",
                        "text": f"m13 {m['m13']['value']} stale skill reference(s) in memory"})
@@ -441,9 +452,12 @@ def build(recs, outcomes, th, lo, hi, days, changes, aliases=None, memory_refs_s
     rows = []
     for c in changes:
         since = parse_date(str(c.get("date")))
-        sub = [r for r in recs if since <= (lib.parse_ts(r.get("ts_last")) or 0) <= hi]
-        cm, cns, _ = compute(sub, outcomes, th, aliases) if sub else ({}, {"cost_per_merged_pr": None}, [])
-        now = metric_value(c.get("metric"), cm, cns) if cm or c.get("metric") == "north_star" else None
+        if c.get("metric") == "m13":
+            now = m["m13"]["value"]  # live state, not windowed — the same value for any date
+        else:
+            sub = [r for r in recs if since <= (lib.parse_ts(r.get("ts_last")) or 0) <= hi]
+            cm, cns, _ = compute(sub, outcomes, th, aliases) if sub else ({}, {"cost_per_merged_pr": None}, [])
+            now = metric_value(c.get("metric"), cm, cns) if cm or c.get("metric") == "north_star" else None
         base = c.get("baseline")
         delta = None if now is None or not isinstance(base, (int, float)) else now - base
         age = int((hi - since) // DAY)
