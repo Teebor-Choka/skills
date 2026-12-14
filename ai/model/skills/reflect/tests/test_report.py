@@ -1,5 +1,6 @@
 """report.py: weekly report, before/after comparison, north star, alerts (IM-43, IM-61, IM-32, IM-26)."""
 import json
+import os
 import pathlib
 
 import pytest
@@ -8,11 +9,11 @@ from helpers import run_script
 
 FIX = pathlib.Path(__file__).resolve().parent / "fixtures"
 TRANSCRIPTS = [FIX / f"{n}.jsonl" for n in ("compaction", "swarm", "unknown-model", "pr-repeats")]
-# --memory-refs-script - disables m13 by default: its real default is a path on the machine
-# running the suite, which would make the suite non-hermetic (CI, or another machine, behaves
-# differently depending on whether that path happens to exist). A test that cares about m13
-# passes its own --memory-refs-script afterward, which wins (argparse keeps the last value).
-WINDOW = ["--until", "2026-03-08", "--days", "7", "--memory-refs-script", "-"]
+# --memory-refs-script/--aliases - disable m13/m8's alias lookup by default: their real defaults
+# are paths on the machine running the suite, which would make the suite non-hermetic (CI, or
+# another machine, behaves differently depending on whether those paths happen to exist). A test
+# that cares about either passes its own flag afterward, which wins (argparse keeps the last value).
+WINDOW = ["--until", "2026-03-08", "--days", "7", "--memory-refs-script", "-", "--aliases", "-"]
 
 
 def report(tmp_path, *extra, transcripts=True, outcomes=FIX / "pr-outcomes.jsonl"):
@@ -191,6 +192,24 @@ def test_skill_hit_rate_without_aliases_misses_the_renamed_pair(tmp_path):
     path.write_text("\n".join(map(json.dumps, rows)) + "\n")
     out = tmp_path / "r.json"
     run_script("report.py", "--records", path, *WINDOW, "--json", out)
+    assert json.loads(out.read_text())["metrics"]["m8"]["skills"] == {}
+
+
+def test_default_aliases_path_missing_does_not_crash(tmp_path):
+    # --aliases defaults to a real path (~/.config/agents/reflect/skill-aliases.json) so it's
+    # picked up without the user wiring it by hand. On a machine without that file (a fresh
+    # checkout, CI), it must silently act as "no aliases", not crash.
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    rows = [{"session_id": "k0", "ts_last": "2026-03-05T10:00:00Z", "project": "p",
+             "turns": 1, "human_prompts": 1, "cost_usd": 1.0, "wall_seconds": 10}]
+    path = tmp_path / "k.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    out = tmp_path / "r.json"
+    args = ["--records", path, "--until", "2026-03-08", "--days", "7",
+            "--memory-refs-script", "-", "--json", out]  # no --aliases: exercise the real default
+    r = run_script("report.py", *args, env=dict(os.environ, HOME=str(fake_home)))
+    assert r.returncode == 0, r.stderr
     assert json.loads(out.read_text())["metrics"]["m8"]["skills"] == {}
 
 

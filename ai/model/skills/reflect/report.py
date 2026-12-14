@@ -13,8 +13,9 @@ file. The window is the N days (default 7) ending on --until (default today, UTC
 session's last event; the "before" column is the N days before that. --changes is a JSONL file,
 one accepted change per line: {"date", "rule", "metric", "baseline"}; the report prints the metric
 over the sessions since each date and flags a change that moved nothing as a no-op candidate.
---aliases is a JSON {old skill name: current name}, so m8 survives a rename. --memory-refs-script
-is a check-memory-refs.py-shaped script for m13 (default: agent-env's copy; "-" disables it).
+--aliases is a JSON {old skill name: current name}, so m8 survives a rename (default: agent-env's
+reflect/skill-aliases.json; "-" or missing disables it). --memory-refs-script is a
+check-memory-refs.py-shaped script for m13 (default: agent-env's copy; "-" disables it).
 
 Prints a table. Exit 1 when any alert fires, else 0. Python 3.13 or newer.
 """
@@ -46,6 +47,7 @@ NAMES = {
     "m13": "stale skill refs in memory", "m14": "timer-poll cost share",
 }
 DEFAULT_MEMORY_REFS_SCRIPT = os.path.expanduser("~/.config/agents/scripts/check-memory-refs.py")
+DEFAULT_ALIASES = os.path.expanduser("~/.config/agents/reflect/skill-aliases.json")
 
 
 def load_thresholds(path=None):
@@ -484,7 +486,9 @@ def main(argv=None):
     ap.add_argument("--thresholds")
     ap.add_argument("--changes")
     ap.add_argument("--dispatch")
-    ap.add_argument("--aliases", help="JSON {old skill name: current name}, for m8 across a rename")
+    ap.add_argument("--aliases", default=DEFAULT_ALIASES,
+                    help="JSON {old skill name: current name}, for m8 across a rename; "
+                         "'-' or missing disables it")
     ap.add_argument("--memory-refs-script", default=DEFAULT_MEMORY_REFS_SCRIPT,
                     help="m13: a check-memory-refs.py-shaped script; '-' or missing disables it")
     ap.add_argument("--json")
@@ -495,7 +499,7 @@ def main(argv=None):
         with open(a.dispatch) as fh:
             dispatch = json.load(fh)
     aliases = {}
-    if a.aliases:
+    if a.aliases and a.aliases != "-" and os.path.isfile(a.aliases):
         with open(a.aliases) as fh:
             aliases = json.load(fh)
     until = a.until or time.strftime("%Y-%m-%d", time.gmtime())
