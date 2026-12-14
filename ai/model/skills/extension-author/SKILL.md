@@ -77,6 +77,12 @@ Follow this loop. It is the same discipline whichever agent you target.
    portability lint, and `scripts/validate_plugin.py` when the skill ships inside a plugin.
 6. **Iterate.** Improve from the eval results and re-run. Generalize from feedback rather
    than overfitting to one test. Stop when the user is satisfied or gains stall.
+7. **Rename or retire.** Before merging, grep the whole instructions/skills tree — and
+   `~/.claude/projects/*/memory/*.md` (`scripts/check-memory-refs.py` in the `agent-env` repo
+   does this) — for the old name; a stale reference resolves in no session and surfaces as
+   "Unknown skill" or a silent "not found" warning. Update `always-on.list` if the renamed
+   skill is listed there, and name the rename in the commit body so a later session can tell
+   a dead reference from a dead skill.
 
 To raise an _existing_ skill set (and its `CLAUDE.md`/`AGENTS.md` and hooks) to standard,
 run the approval-gated audit in `references/auditing.md`: rewrite rules as the standard behind
