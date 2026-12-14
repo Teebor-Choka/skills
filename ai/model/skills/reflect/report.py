@@ -163,7 +163,10 @@ def detect_renames(recs, threshold=RENAME_SIMILARITY, recent_days=RENAME_RECENT_
         old_desc = descriptions[old]
         best_name, best_score = None, 0.0
         for new, new_desc in current_described.items():
-            score = difflib.SequenceMatcher(None, old_desc, new_desc).ratio()
+            # autojunk=False: its "popular element" heuristic is a performance optimization for
+            # long inputs (>=200 chars) and would mark common words/spaces as junk in real skill
+            # descriptions, silently lowering the ratio for genuinely matching prose.
+            score = difflib.SequenceMatcher(None, old_desc, new_desc, autojunk=False).ratio()
             if score > best_score:
                 best_name, best_score = new, score
         if best_name and best_score >= threshold:

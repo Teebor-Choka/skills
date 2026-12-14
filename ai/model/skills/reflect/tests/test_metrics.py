@@ -182,6 +182,18 @@ def test_dispatch_table_marks_opportunities_and_invocations(tmp_path):
     full = json.loads(r.stdout)
     assert full["skill_opportunities"] == ["alpha"] and full["skills_invoked"] == ["alpha"]
     assert full["skills_offered"] == {"visible": ["alpha"], "name_only": ["beta"]}
+    assert full["skills_offered_descriptions"] == {"alpha": "do a"}
+
+
+def test_skills_offered_descriptions_captures_the_real_text(tmp_path):
+    # End to end through parse_listing()/full_record(), not a hand-written literal: this is what
+    # detect_renames() actually compares, so a regex or stripping regression here must fail a test.
+    rows = rows_at([{"type": "attachment", "attachment": {"type": "skill_listing",
+                                                           "content": "- alpha: does a thing\n"
+                                                                      "- beta: does b, too\n"
+                                                                      "- gamma\n"}}])
+    full = record_of(write(tmp_path, rows), full=True)
+    assert full["skills_offered_descriptions"] == {"alpha": "does a thing", "beta": "does b, too"}
 
 
 def test_synthetic_model_entries_do_not_make_a_session_unpriced(tmp_path):

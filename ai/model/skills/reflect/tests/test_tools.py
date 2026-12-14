@@ -138,6 +138,12 @@ def test_skill_listing_split_into_described_and_name_only_with_sources(tmp_path)
     assert listing["by_source"]["plug"] == len("- plug:beta: does b\n- plug:gamma\n")
 
 
+def test_parse_listing_captures_the_description_text(tmp_path):
+    skills, _, _ = audit.parse_listing(LISTING)
+    by_name = {s["name"]: s["description"] for s in skills}
+    assert by_name == {"alpha": "does a", "plug:beta": "does b", "plug:gamma": "", "delta": ""}
+
+
 def test_never_called_tools_are_only_those_offered(tmp_path):
     s = audit.audit([write(tmp_path, audit_rows())])["sessions"][0]
     assert s["tools_never_called"] == ["Edit", "Read"]
