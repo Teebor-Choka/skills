@@ -19,6 +19,7 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 | `devops`       | `ci`                | Harden GitHub Actions workflows, configure Renovate                         |
 |                | `security`          | Run secret, dependency, SAST, CI scanners; AI triage                        |
 |                | `deploy`            | Deploy a revision and verify it from real logs or state                     |
+|                | `risk-gate`         | Tier an infra diff before review: rules, seeds, route                       |
 | `harness`      | `assign`, `pull`    | Multi-agent runs over a shared board                                        |
 |                | `tracker`           | Live dependency map of a multi-unit build's progress                        |
 |                | `policy`            | The `.agents/policy` format and loader                                      |
