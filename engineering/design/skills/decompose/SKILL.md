@@ -7,7 +7,7 @@ description: >-
 license: MIT
 compatibility: any
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # decompose: cut the work, check the cut, file the units
@@ -19,9 +19,10 @@ and integration cost often beats the wall-clock gain. Cut only where the seam is
 ## Scope
 
 - **Takes in:** the architect's spec blocks and dependency graph (or any goal with real seams).
-- **Files:** non-overlapping units of work as board items. Each item is the per-unit brief for a
-  worker. It is not a separate artifact. It carries the unit's objective, interface, positive AND
-  adversarial acceptance tests, write-set, dependencies and tier, taken from the spec blocks.
+- **Files:** one aggregating **epic** (`Epic: <title>`) plus non-overlapping child units as board
+  items. Each child item is the per-unit brief for a worker (not a separate artifact) and carries
+  the epic link, objective, interface, positive AND adversarial acceptance tests, write-set,
+  dependencies and tier, taken from the spec blocks.
 - **Never does:** design the system (use `architect`), write a second brief beside the item, or run
   the units (use `harness:assign` or `harness:pull`).
 
@@ -56,16 +57,21 @@ and integration cost often beats the wall-clock gain. Cut only where the seam is
    cycle, a dangling dependency or a write-set collision inside a wave. Fix the cut, not the check.
    `graph.py` does not read `tier` or `acceptance`: they stay on the item.
 
-5. **File the units** (destination, contents and coordination channel: `references/filing.md`). Use the board verbs (`references/board.md` of the `harness` plugin; the tracker is the
-   charter's `board`, else the policy key `work.tracker`). File in dependency order so a blocker's
-   id exists before the item that cites it. Each item is the unit's brief: it carries the objective, interface, acceptance tests, write-set, tier, a
+5. **File the epic and units** (destination, epic structure, contents and coordination channel: `references/filing.md`). Use the board verbs (`references/board.md` of the `harness` plugin; the tracker is the
+   charter's `board`, else the policy key `work.tracker`). Always create an aggregating **epic**
+   (`Epic: <title>`) for any multi-unit decomposition so longer-running work rolls up to one parent
+   item (even when child units span multiple repositories). File child units in dependency order so
+   a blocker's id exists before the item that cites it. Each child item is the unit's brief: it
+   carries the `Epic:` link, objective, interface, acceptance tests, write-set, tier, a
    `blocks`/`blocked-by` summary taken from the graph, and a link back to the spec.
    Mark an item that consumes another unit's output `blocked_by` that item. Never branch one
    unit's work from another unit's branch: the stack re-conflicts on every merge below it.
 6. **Pick the mode.** Units known and disjoint, each finishing alone: `assign`. Units that spawn
-   follow-on work or review loops: `pull`. Hand the filed board and the choice to `harness:assign` or `harness:pull`.
+   follow-on work or review loops: `pull`. Hand the filed epic, board and choice to `harness:assign` or `harness:pull`.
 
 ## Do not
+
+- File multi-unit work without an aggregating epic linking every child unit.
 
 - Start more work on a branch cut before a restructure that is in flight. Rebase onto the
   restructure first.
