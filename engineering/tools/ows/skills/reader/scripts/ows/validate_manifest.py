@@ -16,15 +16,16 @@ import sys
 # One module object either way, so LoadError and UsageError are the same classes for every caller.
 if __package__:
     from .validate_catalog import (KEBAB, NAMESPACE, LoadError, UsageError, file_under_root, load_document,
-                                   merge_catalogs, relative_path_ok, shape_errors)
+                                   merge_catalogs, relative_path_ok, shape_errors, validate_extra_structure)
 else:  # run as a script: python3 validate_manifest.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from validate_catalog import (KEBAB, NAMESPACE, LoadError, UsageError, file_under_root,  # noqa: E402
-                                  load_document, merge_catalogs, relative_path_ok, shape_errors)
+                                  load_document, merge_catalogs, relative_path_ok, shape_errors,
+                                  validate_extra_structure)
 
 OWNER = "owner"
-TOP_KEYS = ("owner", "namespace", "roles", "workflows", "targets", "vetoes", "checks")
-ROLE_KEYS = ("escalates-to", "may-spawn", "summary", "rungs")
+TOP_KEYS = ("owner", "namespace", "roles", "workflows", "targets", "vetoes", "checks", "extra")
+ROLE_KEYS = ("escalates-to", "may-spawn", "summary", "rungs", "extra")
 RUNGS = ("free", "ordinary", "protected")
 CHECK_CLASSES = ("fact", "shape")
 WORKFLOW_KEYS = ("path", "floors", "policy")
@@ -107,6 +108,8 @@ def _role_errors(roles):
             errs.append(f"{loc}.summary: must be a string")
         if "rungs" in role:
             errs += _rung_errors(loc, role["rungs"])
+        if "extra" in role:
+            errs += validate_extra_structure(role["extra"], f"{loc}.extra")
         up = role.get("escalates-to")
         if up is None:
             errs.append(f"{loc}.escalates-to: required")
@@ -425,7 +428,7 @@ def _target_errors(targets, catalog):
 # ---------------------------------------------------------------- entry point
 
 
-def validate_manifest(manifest, catalog, root):
+def validate_manifest(manifest, catalog, root, *, extra_validator=None):
     """Validate a parsed manifest against the merged catalog and the org root. Never raises on a JSON value."""
     if not isinstance(manifest, dict):
         return ["manifest: must be a map"]
@@ -447,10 +450,30 @@ def validate_manifest(manifest, catalog, root):
     ):
         errs.append("manifest: namespace: must match the OWS namespace pattern")
 
+    if "extra" in manifest:
+        loc = "manifest: extra"
+        extra_errs = validate_extra_structure(manifest["extra"], loc)
+        errs += extra_errs
+        if not extra_errs and extra_validator is not None:
+            ctx = {"kind": "manifest", "manifest": manifest, "catalog": catalog}
+            res = extra_validator(loc, manifest["extra"], ctx)
+            if res:
+                errs.extend(res if isinstance(res, (list, tuple)) else [res])
+
     roles = manifest.get("roles", {})
     if "roles" in manifest and not (isinstance(roles, dict) and roles):
         errs.append("manifest: roles: must be a non-empty map")
     errs += _role_errors(roles) if isinstance(roles, dict) else []
+    if isinstance(roles, dict) and extra_validator is not None:
+        for name in sorted(roles):
+            role = roles[name]
+            if isinstance(role, dict) and "extra" in role:
+                loc = f"manifest: roles.{name}.extra"
+                if not validate_extra_structure(role["extra"], loc):
+                    ctx = {"kind": "role", "role": name, "manifest": manifest, "catalog": catalog}
+                    res = extra_validator(loc, role["extra"], ctx)
+                    if res:
+                        errs.extend(res if isinstance(res, (list, tuple)) else [res])
 
     workflows = manifest.get("workflows", {})
     if "workflows" in manifest and not (isinstance(workflows, dict) and workflows):

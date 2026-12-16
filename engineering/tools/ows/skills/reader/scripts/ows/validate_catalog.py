@@ -19,11 +19,15 @@ NAMESPACE = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 SOURCE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
-ENTRY_KEYS = ("scope", "unit", "better", "formula", "collector", "reads")
+ENTRY_KEYS = ("scope", "unit", "better", "formula", "collector", "reads", "extra")
+REQUIRED_ENTRY_KEYS = ("scope", "unit", "better", "formula", "collector", "reads")
 SCOPES = ("node", "stage", "process")
 BETTER = ("lower", "higher", "context")
 MAX_DEPTH = 128
 MAX_JSON_NESTING = 512  # text-level cap; makes the result the same on every Python version
+EXTRA_MAX_DEPTH = 6
+EXTRA_MAX_ITEMS = 64
+EXTRA_CONTROL = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 
 YAML_HINT = "reading YAML needs PyYAML; run with uv run --with pyyaml, or convert the file to JSON"
 
@@ -202,6 +206,56 @@ def shape_errors(value):
     return errs
 
 
+def validate_extra_structure(extra, loc):
+    """Validate that extra is a bounded map: depth <= 6, items <= 64, string keys with no control chars, finite values."""
+    if not isinstance(extra, dict):
+        return [f"{loc}: must be a map"]
+    errs = []
+    total_items = 0
+    max_depth_hit = False
+
+    def check_node(node, depth):
+        nonlocal total_items, max_depth_hit
+        if depth > EXTRA_MAX_DEPTH:
+            if not max_depth_hit:
+                max_depth_hit = True
+                errs.append(f"{loc}: nests deeper than {EXTRA_MAX_DEPTH} levels")
+            return
+        if isinstance(node, dict):
+            total_items += len(node)
+            for key, val in node.items():
+                if not isinstance(key, str):
+                    errs.append(f"{loc}: key must be a string")
+                elif not key:
+                    errs.append(f"{loc}: key must be a non-empty string")
+                elif EXTRA_CONTROL.search(key):
+                    errs.append(f"{loc}: key {key!r} must not contain control characters")
+                if isinstance(val, (dict, list)):
+                    check_node(val, depth + 1)
+                elif isinstance(val, float):
+                    if not math.isfinite(val):
+                        errs.append(f"{loc}: non-finite number")
+                elif not (val is None or isinstance(val, (bool, int, str))):
+                    errs.append(f"{loc}: value of type {type(val).__name__} is not JSON")
+        elif isinstance(node, list):
+            total_items += len(node)
+            for val in node:
+                if isinstance(val, (dict, list)):
+                    check_node(val, depth + 1)
+                elif isinstance(val, float):
+                    if not math.isfinite(val):
+                        errs.append(f"{loc}: non-finite number")
+                elif not (val is None or isinstance(val, (bool, int, str))):
+                    errs.append(f"{loc}: value of type {type(val).__name__} is not JSON")
+
+    check_node(extra, 1)
+    if len(extra) > EXTRA_MAX_ITEMS:
+        errs.append(f"{loc}: more than {EXTRA_MAX_ITEMS} keys")
+    elif total_items > EXTRA_MAX_ITEMS:
+        errs.append(f"{loc}: more than {EXTRA_MAX_ITEMS} items")
+    return errs
+
+
 # ---------------------------------------------------------------- paths
 
 
@@ -250,7 +304,7 @@ def merge_catalogs(files):
     return merged, errs
 
 
-def _entry_errors(name, entry, root):
+def _entry_errors(name, entry, root, extra_validator=None, catalog=None):
     loc = f"catalog: {name}"
     if not KEBAB.fullmatch(name):
         yield f"{loc}: name must be kebab-case"
@@ -260,7 +314,7 @@ def _entry_errors(name, entry, root):
     for key in entry:
         if key not in ENTRY_KEYS:
             yield f"{loc}: unknown key '{key}'"
-    for key in ENTRY_KEYS:
+    for key in REQUIRED_ENTRY_KEYS:
         if key not in entry:
             yield f"{loc}.{key}: required"
     if "scope" in entry and not (isinstance(entry["scope"], str) and entry["scope"] in SCOPES):
@@ -282,9 +336,21 @@ def _entry_errors(name, entry, root):
             yield f"{loc}.reads: must be a non-empty list of source names"
         elif len(set(reads)) != len(reads):
             yield f"{loc}.reads: duplicate source"
+    if "extra" in entry:
+        extra_loc = f"{loc}.extra"
+        extra_errs = validate_extra_structure(entry["extra"], extra_loc)
+        yield from extra_errs
+        if not extra_errs and extra_validator is not None:
+            ctx = {"kind": "metric", "metric": name, "entry": entry, "catalog": catalog if catalog is not None else {}}
+            res = extra_validator(extra_loc, entry["extra"], ctx)
+            if res:
+                if isinstance(res, (list, tuple)):
+                    yield from res
+                else:
+                    yield res
 
 
-def validate_catalog(files, root):
+def validate_catalog(files, root, *, extra_validator=None):
     """Validate one or more parsed catalog files. Returns every error; never raises on a JSON value."""
     errs, usable = [], []
     for label, data in files:
@@ -295,8 +361,8 @@ def validate_catalog(files, root):
             usable.append((label, data))
     merged, merge_errs = merge_catalogs(usable)
     errs += merge_errs
-    for name, entry in merged.items():
-        errs += _entry_errors(name, entry, root)
+    for name in sorted(merged):
+        errs += _entry_errors(name, merged[name], root, extra_validator=extra_validator, catalog=merged)
     return errs
 
 
