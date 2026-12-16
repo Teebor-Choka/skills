@@ -21,15 +21,34 @@ tracker: the `github` binding when the repo has a GitHub remote and `gh` is avai
 
 ## What gets filed
 
+### 1. One aggregating epic (required for every multi-unit decomposition)
+
+Whenever `decompose` files more than one unit (or any longer-running work package), always create an
+aggregating **epic** (`Epic: <title>`) in the primary repository's tracker. File the epic first (or
+immediately alongside the child units and update it with every child id) so progress rolls up in one
+place, even when child units span multiple repositories. The epic carries:
+
+- **Goal:** one paragraph summarizing the outcome, plus links to any pre-existing tracking issue and
+  the architecture package;
+- **Units checklist:** wave-grouped checkbox list (`- [ ] <item ref>`) naming every child unit, its
+  model tier, and its blockers;
+- **Critical path and execution mode:** critical path, widest wave, barriers, and the recommended
+  mode (`assign` or `pull`);
+- **Done-when:** checkbox list of the end-to-end acceptance gate criteria from the spec.
+
+### 2. One work item per unit
+
 One work item per unit (an architect spec block for the `full` and `small` tiers, or the single
 `<slug>-plan.md` for `note`), the item an executor such as `implement` picks up. Each item carries, verbatim from the package:
 
+- `Epic: <epic ref>` linking back to the aggregating epic;
 - the block's objective, interface contract, and both test tables (positive + adversarial);
 - its **dependency edges** as an explicit `Blocked by: <item>` / `Blocks: <item>` summary, taken from
   `development-graph.md` (the spec's Block index for the `small` tier, which has no graph), so execution order is unambiguous without reading the whole set;
 - a link back to the package (path or commit) so the full context is one hop away.
 
-File in dependency order, so a blocker's id exists before the item that cites it.
+File child units in dependency order, so a blocker's id exists before the item that cites it, then
+back-populate `Blocks:` on predecessors and verify the epic lists every child item.
 
 ## Isolation and the optional coordination channel
 
