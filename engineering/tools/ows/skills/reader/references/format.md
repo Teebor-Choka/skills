@@ -130,12 +130,13 @@ A call to a workflow whose manifest entry lists floors is held to the same rules
 
 ## Manifest
 
-Keys: `owner`, `namespace`, `roles`, `workflows`, `vetoes`, `checks` (all required) and `targets`.
+Keys: `owner`, `namespace`, `roles`, `workflows`, `vetoes`, `checks` (all required), `targets` and optional `extra`.
 
 - `owner`: a non-empty string. `namespace`: the OWS namespace pattern.
 - `roles.<kebab-name>`: `escalates-to` (required, a role or `owner`), `may-spawn` (roles below it on the
   ladder, or itself), `summary` (a string), `rungs` (a non-empty unique list of `free`, `ordinary`,
   `protected`; `frozen` cannot be granted). `owner` is reserved and never declared. Every chain reaches `owner`.
+  An optional `extra` map holds bounded extensible metadata (depth <= 6, at most 64 items, non-empty string keys without control characters).
 - `workflows.<kebab-name>`: `path` (under `workflows/`, ending `.yaml`, `.yml` or `.json`, a file under
   the root) and `floors` (a list of task names, possibly empty). The file's `document.name` equals the key.
   An optional `policy` map holds the policy keys a runtime renders, read-only and locked, for the workflow's
@@ -151,19 +152,21 @@ Keys: `owner`, `namespace`, `roles`, `workflows`, `vetoes`, `checks` (all requir
 - `targets.<metric>`: a catalog metric with exactly one of `at-least`, `at-most` (a finite number) and an
   optional `per` of `item`, `run` or `unit`.
 - `vetoes`: a non-empty list of non-empty strings.
+- `extra`: an optional map with bounded extensible metadata (depth <= 6, at most 64 items, non-empty string keys without control characters).
 
 ## Metric catalog
 
-A map of kebab-case metric names, unique across all catalog files. Each entry has exactly these keys:
+A map of kebab-case metric names, unique across all catalog files. Each entry has these keys:
 
-| Key         | Rule                                                                |
-| ----------- | ------------------------------------------------------------------- |
-| `scope`     | `node`, `stage` or `process`                                        |
-| `unit`      | a non-empty string                                                  |
-| `better`    | `lower`, `higher` or `context`                                      |
-| `formula`   | a non-empty string                                                  |
-| `collector` | a file under the root: `collectors/<name>.py`                       |
-| `reads`     | a non-empty list of unique source names (`run-ledger`, `item.json`) |
+| Key         | Rule                                                                    |
+| ----------- | ----------------------------------------------------------------------- |
+| `scope`     | `node`, `stage` or `process`                                            |
+| `unit`      | a non-empty string                                                      |
+| `better`    | `lower`, `higher` or `context`                                          |
+| `formula`   | a non-empty string                                                      |
+| `collector` | a file under the root: `collectors/<name>.py`                           |
+| `reads`     | a non-empty list of unique source names (`run-ledger`, `item.json`)     |
+| `extra`     | optional map with bounded extensible metadata (depth <= 6, items <= 64) |
 
 ## Runtime expressions
 

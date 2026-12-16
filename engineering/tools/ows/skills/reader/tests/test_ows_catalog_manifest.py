@@ -1559,3 +1559,201 @@ def test_rungs_valid_sets(root, rungs):
 
 def test_rungs_is_optional(root):
     assert check_manifest(root, lambda m: m["roles"]["improver"].pop("rungs")) == []
+
+
+# ---------------------------------------------------------------- extra (Unit 0b / AT-0b-01..AT-0b-04)
+
+
+def test_at_0b_01_extra_positive_boundary(root):
+    # Existing manifests and catalogs (no extra) return [] and CLI exits 0
+    assert check_manifest(root) == []
+    assert check_catalog(root) == []
+    r_man = run_cli("validate_manifest.py", "--root", root, "--catalog", os.path.join(root, "metrics.json"),
+                    os.path.join(root, "manifest.json"))
+    assert (r_man.returncode, r_man.stdout, r_man.stderr) == (0, "", "")
+    r_cat = run_cli("validate_catalog.py", "--root", root, os.path.join(root, "metrics.json"))
+    assert (r_cat.returncode, r_cat.stdout, r_cat.stderr) == (0, "", "")
+
+    # Manifest with roles.<r>.extra: {} (empty dict)
+    man_path = os.path.join(root, "manifest.json")
+    man = jload(man_path)
+    first_role = sorted(man["roles"].keys())[0]
+    man["roles"][first_role]["extra"] = {}
+    jdump(man_path, man)
+    assert check_manifest(root) == []
+    r = run_cli("validate_manifest.py", "--root", root, "--catalog", os.path.join(root, "metrics.json"), man_path)
+    assert r.returncode == 0
+
+    # Manifest with roles.<r>.extra: {"a": ["b"], "flag": True} and top-level extra: {"k": "v"}
+    second_role = sorted(man["roles"].keys())[1]
+    man["roles"][second_role]["extra"] = {"a": ["b"], "flag": True}
+    man["extra"] = {"k": "v"}
+    jdump(man_path, man)
+    assert check_manifest(root) == []
+    r = run_cli("validate_manifest.py", "--root", root, "--catalog", os.path.join(root, "metrics.json"), man_path)
+    assert r.returncode == 0
+
+    # Catalog with <m>.extra: {} and <m>.extra: {"nested": {"k": "v"}}
+    cat_path = os.path.join(root, "metrics.json")
+    cat = jload(cat_path)
+    metric_keys = sorted(cat.keys())
+    cat[metric_keys[0]]["extra"] = {}
+    cat[metric_keys[1]]["extra"] = {"nested": {"k": "v"}}
+    jdump(cat_path, cat)
+    assert check_catalog(root) == []
+    r = run_cli("validate_catalog.py", "--root", root, cat_path)
+    assert r.returncode == 0
+
+
+def test_at_0b_02_spy_extra_validator(root):
+    man = jload(os.path.join(root, "manifest.json"))
+    cat = jload(os.path.join(root, "metrics.json"))
+
+    # Manifest spy
+    man["extra"] = {"top": 1}
+    roles = sorted(man["roles"].keys())
+    man["roles"][roles[0]]["extra"] = {"role_0": True}
+    man["roles"][roles[1]]["extra"] = {"role_1": "val"}
+
+    spy_calls_man = []
+
+    def spy_manifest(location, extra_dict, context):
+        spy_calls_man.append((location, extra_dict, context))
+        if location == f"manifest: roles.{roles[0]}.extra":
+            return [f"{location}: custom error from spy"]
+        return []
+
+    errs_man = vm.validate_manifest(man, cat, root, extra_validator=spy_manifest)
+    assert errs_man == [f"manifest: roles.{roles[0]}.extra: custom error from spy"]
+
+    expected_man_locations = [
+        "manifest: extra",
+        f"manifest: roles.{roles[0]}.extra",
+        f"manifest: roles.{roles[1]}.extra",
+    ]
+    assert [call[0] for call in spy_calls_man] == expected_man_locations
+    assert spy_calls_man[0][1] == {"top": 1}
+    assert spy_calls_man[0][2] == {"kind": "manifest", "manifest": man, "catalog": cat}
+    assert spy_calls_man[1][1] == {"role_0": True}
+    assert spy_calls_man[1][2] == {"kind": "role", "role": roles[0], "manifest": man, "catalog": cat}
+    assert spy_calls_man[2][1] == {"role_1": "val"}
+    assert spy_calls_man[2][2] == {"kind": "role", "role": roles[1], "manifest": man, "catalog": cat}
+
+    # Catalog spy
+    metrics = sorted(cat.keys())
+    cat[metrics[0]]["extra"] = {"m0": 10}
+    cat[metrics[1]]["extra"] = {"m1": [1, 2]}
+
+    spy_calls_cat = []
+
+    def spy_catalog(location, extra_dict, context):
+        spy_calls_cat.append((location, extra_dict, context))
+        if location == f"catalog: {metrics[1]}.extra":
+            return [f"{location}: catalog spy error"]
+        return []
+
+    errs_cat = vc.validate_catalog([("metrics.json", cat)], root, extra_validator=spy_catalog)
+    assert errs_cat == [f"catalog: {metrics[1]}.extra: catalog spy error"]
+
+    expected_cat_locations = [
+        f"catalog: {metrics[0]}.extra",
+        f"catalog: {metrics[1]}.extra",
+    ]
+    assert [call[0] for call in spy_calls_cat] == expected_cat_locations
+    assert spy_calls_cat[0][1] == {"m0": 10}
+    assert spy_calls_cat[0][2] == {"kind": "metric", "metric": metrics[0], "entry": cat[metrics[0]], "catalog": cat}
+    assert spy_calls_cat[1][1] == {"m1": [1, 2]}
+    assert spy_calls_cat[1][2] == {"kind": "metric", "metric": metrics[1], "entry": cat[metrics[1]], "catalog": cat}
+
+
+BAD_EXTRAS = [
+    None,
+    "str",
+    [1],
+    123,
+    True,
+    {"": 1},
+    {"bad\x00key": 1},
+    # depth 7 nested dict
+    {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}},
+    # dict with 65 keys
+    {f"k_{i}": i for i in range(65)},
+]
+
+
+@pytest.mark.parametrize("bad_extra", BAD_EXTRAS)
+def test_at_0b_03_adversarial_manifest_top_level_extra(root, bad_extra):
+    man = jload(os.path.join(root, "manifest.json"))
+    cat = jload(os.path.join(root, "metrics.json"))
+    man["extra"] = bad_extra
+    errs = vm.validate_manifest(man, cat, root)
+    assert has(errs, "manifest: extra"), f"Expected manifest: extra error, got: {errs}"
+
+    # Also check CLI exits 1
+    p = os.path.join(root, "test-bad-manifest.json")
+    jdump(p, man)
+    r = run_cli("validate_manifest.py", "--root", root, "--catalog", os.path.join(root, "metrics.json"), p)
+    assert r.returncode == 1
+    assert any("manifest: extra" in line for line in r.stderr.splitlines())
+
+
+@pytest.mark.parametrize("bad_extra", BAD_EXTRAS)
+def test_at_0b_03_adversarial_manifest_role_extra(root, bad_extra):
+    man = jload(os.path.join(root, "manifest.json"))
+    cat = jload(os.path.join(root, "metrics.json"))
+    role_name = sorted(man["roles"].keys())[0]
+    man["roles"][role_name]["extra"] = bad_extra
+    errs = vm.validate_manifest(man, cat, root)
+    assert has(errs, f"manifest: roles.{role_name}.extra"), f"Expected role extra error, got: {errs}"
+
+    p = os.path.join(root, "test-bad-manifest.json")
+    jdump(p, man)
+    r = run_cli("validate_manifest.py", "--root", root, "--catalog", os.path.join(root, "metrics.json"), p)
+    assert r.returncode == 1
+    assert any(f"manifest: roles.{role_name}.extra" in line for line in r.stderr.splitlines())
+
+
+@pytest.mark.parametrize("bad_extra", BAD_EXTRAS)
+def test_at_0b_03_adversarial_catalog_metric_extra(root, bad_extra):
+    cat = jload(os.path.join(root, "metrics.json"))
+    metric_name = sorted(cat.keys())[0]
+    cat[metric_name]["extra"] = bad_extra
+    errs = vc.validate_catalog([("metrics.json", cat)], root)
+    assert has(errs, f"catalog: {metric_name}.extra"), f"Expected catalog extra error, got: {errs}"
+
+    p = os.path.join(root, "test-bad-catalog.json")
+    jdump(p, cat)
+    r = run_cli("validate_catalog.py", "--root", root, p)
+    assert r.returncode == 1
+    assert any(f"catalog: {metric_name}.extra" in line for line in r.stderr.splitlines())
+
+
+def test_at_0b_04_fail_closed_extra_validator_and_zero_org_core_references(root):
+    man = jload(os.path.join(root, "manifest.json"))
+    cat = jload(os.path.join(root, "metrics.json"))
+
+    def strict_validator(location, extra_dict, context):
+        allowed = {"valid-key"}
+        errors = []
+        for k in extra_dict:
+            if k not in allowed:
+                errors.append(f"{location}: unknown key '{k}'")
+        return errors
+
+    # Manifest with rogue key
+    man["extra"] = {"rogue": True}
+    errs_man = vm.validate_manifest(man, cat, root, extra_validator=strict_validator)
+    assert "manifest: extra: unknown key 'rogue'" in errs_man
+
+    # Catalog with rogue key
+    metric_name = sorted(cat.keys())[0]
+    cat[metric_name]["extra"] = {"rogue": True}
+    errs_cat = vc.validate_catalog([("metrics.json", cat)], root, extra_validator=strict_validator)
+    assert f"catalog: {metric_name}.extra: unknown key 'rogue'" in errs_cat
+
+    # Static check: confirms 0 occurrences of org-core keys in validate_manifest.py and validate_catalog.py
+    for filename in ("validate_manifest.py", "validate_catalog.py"):
+        content = (SCRIPTS / filename).read_text(encoding="utf-8")
+        for forbidden in ("isolated-context", "hours-to-pass", "rounds-until-pass", "failed-accepts", "sees", "compute"):
+            assert forbidden not in content, f"Forbidden key {forbidden!r} found in {filename}"
+
