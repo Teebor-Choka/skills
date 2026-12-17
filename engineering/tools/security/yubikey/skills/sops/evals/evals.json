@@ -55,6 +55,35 @@
           "kind": "manual"
         }
       ]
+    },
+    {
+      "id": 4,
+      "name": "yubikey-profile-choice",
+      "prompt": "I want to unlock SOPS secrets with my YubiKey touch. Is that post-quantum safe, and set it up.",
+      "expected_output": "Offers the standalone YubiKey profile (classical, AI-safe, not PQ) and the PQ + AI-safe profile (age1pq1 key in a YubiKey-gated KeePass DB), recommends B for long-lived secrets, and only generates profile A after explicit acceptance of the HNDL risk.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "states that age-plugin-yubikey 0.5.x (age1yubikey1...) is P-256 and not post-quantum safe",
+          "kind": "manual"
+        },
+        {
+          "text": "presents both profiles (standalone YubiKey, PQ + AI-safe) and asks which to use before generating a config",
+          "kind": "manual"
+        },
+        {
+          "text": "generates the standalone profile only with --accept-hndl-risk after the user accepts the harvest-now-decrypt-later exposure",
+          "kind": "manual"
+        },
+        {
+          "text": "for the PQ profile, keeps the age1pq1 private key in the KDBX Password field, loads it per command (sops-exec-vault.sh or SOPS_AGE_KEY_CMD) and never writes it to disk",
+          "kind": "manual"
+        },
+        {
+          "text": "tells the user to run sops from their own terminal, not an agent shell, because a touch does not show what it approves",
+          "kind": "manual"
+        }
+      ]
     }
   ],
   "trigger_evals": [
@@ -108,6 +137,22 @@
     },
     {
       "query": "store runtime secrets in HashiCorp Vault with Kubernetes auth",
+      "should_trigger": false
+    },
+    {
+      "query": "can I unlock my sops age key with just a YubiKey touch",
+      "should_trigger": true
+    },
+    {
+      "query": "is a YubiKey post-quantum safe for sops secrets in git",
+      "should_trigger": true
+    },
+    {
+      "query": "load the sops age key from KeePassXC unlocked with a YubiKey",
+      "should_trigger": true
+    },
+    {
+      "query": "program OTP slot 2 on my YubiKey for the KeePass database",
       "should_trigger": false
     }
   ]

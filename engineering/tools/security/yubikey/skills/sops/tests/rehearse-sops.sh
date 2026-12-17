@@ -127,6 +127,20 @@ ok "Shamir DENIES PGP alone (missing PQ share)" 0 "$(SOPS_AGE_KEY_FILE=/dev/null
 mkdir -m 700 "$tmp/empty-gpg"
 ok "Shamir DENIES PQ age alone (missing PGP share)" 0 "$(GNUPGHOME="$tmp/empty-gpg" SOPS_AGE_KEY_FILE="$tmp/pq1.key" sh "$scripts/sops-verify-denial.sh" secrets/app.yaml >/dev/null 2>&1 && echo 0 || echo 1)"
 
+echo "=== 3b. YubiKey profiles: A standalone (classical) and B PQ + YubiKey AND (config only, no hardware) ==="
+mkdir -p "$tmp/repo-yk"
+cd "$tmp/repo-yk" || exit 1
+yk1=age1yubikey1qtestrecipientnano
+yk2=age1yubikey1qtestrecipientnfc
+ok "profile A refuses without --accept-hndl-risk" 1 "$(sh "$scripts/sops-config-init.sh" --mode yubikey --yubikey-age "$yk1" --yubikey-age "$yk2" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "profile A writes nothing when refused" 0 "$([ -e .sops.yaml ] && echo 1 || echo 0)"
+ok "profile A rejects a PQ recipient" 1 "$(sh "$scripts/sops-config-init.sh" --mode yubikey --accept-hndl-risk --yubikey-age "$pub1" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "profile A generates with --accept-hndl-risk" 0 "$(sh "$scripts/sops-config-init.sh" --mode yubikey --accept-hndl-risk --yubikey-age "$yk1" --yubikey-age "$yk2" >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "profile A config is marked classical" 1 "$(grep -c '^# CLASSICAL ONLY' .sops.yaml)"
+ok "validator rejects profile A without --allow-classical" 1 "$(sh "$scripts/sops-validate-config.sh" .sops.yaml >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "validator accepts profile A with --allow-classical" 0 "$(sh "$scripts/sops-validate-config.sh" --allow-classical .sops.yaml >/dev/null 2>&1 && echo 0 || echo 1)"
+ok "profile B (PQ + YubiKey AND) validates without --allow-classical" 0 "$(sh "$scripts/sops-config-init.sh" --force --mode shamir-agepq-yubikey --age-pq "$pub1" --age-pq "$pub2" --yubikey-age "$yk1" --yubikey-age "$yk2" >/dev/null 2>&1 && sh "$scripts/sops-validate-config.sh" .sops.yaml >/dev/null 2>&1 && echo 0 || echo 1)"
+
 echo "=== 4. Pre-commit staged-diff cleartext guard ==="
 git init -q "$tmp/repo-pq"
 cd "$tmp/repo-pq" || exit 1

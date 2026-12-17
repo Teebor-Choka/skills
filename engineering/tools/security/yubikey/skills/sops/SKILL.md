@@ -1,16 +1,16 @@
 ---
 name: sops
 description: >
-  Encrypt repository secrets with SOPS using post-quantum-safe backends: OpenBao transit, Google Cloud KMS,
-  hybrid post-quantum age (`age1pq1...`), `age-plugin-yubikey`, and Shamir-guarded YubiKey OpenPGP
-  (`key_groups` + `shamir_threshold`). Install and verify SOPS, generate and validate `.sops.yaml`,
+  Encrypt repository secrets with SOPS: standalone YubiKey (`age-plugin-yubikey`, classical) or PQ + AI-safe
+  (hybrid PQ age `age1pq1...` in a YubiKey-gated KeePass DB), plus OpenBao transit, Google Cloud KMS, and
+  Shamir-guarded YubiKey OpenPGP (`key_groups` + `shamir_threshold`). Install and verify SOPS, generate and validate `.sops.yaml`,
   create and edit secrets without cleartext on disk, run SOPS with ephemeral vault keys (KeePass/Bitwarden),
   guard staged Git diffs, run `sops updatekeys`, and verify credential revocation. Not for YubiKey identity
   setup (use the yubikey skill), offline PKI roots (use the offline-ca skill), or AWS KMS / Azure Key Vault.
 license: MIT
 compatibility: any
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # SOPS: post-quantum-safe repository secrets
@@ -23,6 +23,16 @@ Harvest-Now-Decrypt-Later (HNDL) targets under NIST IR 8547 (ECC/RSA deprecated 
 - **YubiKey hardware Layer 2**: `age-plugin-yubikey` 0.5.x (`age1yubikey1...`, P-256 PIV) or the `yubikey` skill's
   OpenPGP subkeys (`cv25519`). Never list classical YubiKey keys in default OR mode alongside KMS/PQ (HNDL downgrade);
   pair them with a Layer 1 group via `key_groups` + `shamir_threshold: 2` (AND logic).
+
+## Pick a profile first
+
+- **A. Standalone YubiKey** (`--mode yubikey --accept-hndl-risk`): `age1yubikey1...` only, touch per decrypt. AI-safe,
+  **not PQ**: get explicit acceptance of the HNDL exposure first.
+- **B. PQ + AI-safe** (default for long-lived secrets): `age1pq1...` (`--mode age-pq`, optionally
+  `--mode shamir-agepq-yubikey`), key in a KDBX 4 DB unlocked by password + YubiKey slot 2 `--touch`, loaded per
+  command. The YubiKey is a presence factor, not the PQ root of trust.
+
+Commands: `references/runbook.md` section 0. Limits: `references/post-quantum-post-ai.md`.
 
 ## SOPS boundaries
 
@@ -39,7 +49,7 @@ read-only scripted verification before advancing). SOPS-specific rules:
 - **No secret leakage**: never ask for, print, log, or pass on CLI argv any `VAULT_TOKEN`, ADC JSON, `AGE-SECRET-KEY-*`,
   or decrypted values. Confirm before `sudo install`, `gcloud`/`bao` writes, revocations, or `sops updatekeys`.
 - **Mandatory gates**: run `scripts/sops-validate-config.sh` on `.sops.yaml` and `scripts/sops-check-staged.sh` before
-  every commit.
+  every commit. Profile A needs `--allow-classical` (warning only); never pass it for profile B.
 
 ## Who runs what
 
@@ -78,7 +88,7 @@ read-only scripted verification before advancing). SOPS-specific rules:
   `sops-exec-vault.sh` (stubbed `keepassxc-cli` and `bw`, zero key files on disk, non-`sops` command refusal, zero
   secret leakage); `key_groups` + `shamir_threshold: 2` (`age1pq1...` + PGP and OpenBao + PGP); OpenBao dev server
   (two keys, least-privilege policy, denials, revoked token, `updatekeys`); `.sops.yaml` HNDL validator; staged-diff
-  cleartext guard; stubbed `sops-install-verify.sh` and `sops-gcp-kms-setup.sh`.
+  cleartext guard; stubbed `sops-install-verify.sh` and `sops-gcp-kms-setup.sh`; `--mode yubikey` config.
 - **Not verified in CI**: live GCP KMS; live Debian `cosign`/`slsa-verifier` against a GitHub release bundle; OpenBao
   over TLS with OIDC; physical YubiKey with `age-plugin-yubikey` 0.6+ (`age1tagpq1...`, nixpkgs ships `0.5.1`). Opt-in
   hardware check: `YKHK_ALLOW_HARDWARE_TESTS=1 sh tests/hardware-sops-yubikey.sh`.
