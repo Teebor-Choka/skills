@@ -34,6 +34,22 @@ agents run locally:
   group under `shamir_threshold: 2` ensures host disk or vault RAM compromise alone cannot silently decrypt SOPS files
   without physical hardware touch.
 
+## 3. The two YubiKey profiles side by side
+
+| Property                                     | A. Standalone YubiKey (`age1yubikey1...`)                                  | B. PQ key in YubiKey-gated KeePass (`age1pq1...`)                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Post-quantum                                 | No. P-256 falls to Shor; git ciphertext is HNDL exposed                    | Yes. ML-KEM-768 + X25519 for the wrap, AES-256-GCM for data                                |
+| Where the key lives                          | Inside the YubiKey, not exportable                                         | KDBX 4 entry (AES-256/ChaCha20 + Argon2); unlock factor is HMAC-SHA1 (symmetric)           |
+| Malware or prompt-injected agent on the host | Cannot extract the key; needs a touch (+PIN) per use                       | Cannot read the DB without password and a touch; key sits in memory during one `sops` call |
+| Touch semantics                              | Per decrypt                                                                | Per `keepassxc-cli` call (DB open); one more per decrypt if the YubiKey group is added     |
+| Hardware flaw exposure                       | YubiKey 5 firmware before 5.7: EUCLEAK (ECDSA side channel, not patchable) | Not on the HMAC factor; software key is exposed to host compromise while loaded            |
+| Recovery                                     | Second YubiKey recipient                                                   | Second YubiKey with the same HMAC secret, second PQ key stored offline                     |
+
+Neither profile defeats a touch that the user gives for a different request (a touch does not show what it approves).
+Run `sops` only from the user's own terminal. A future PQ YubiKey would let profile A become PQ, but today
+`age-plugin-yubikey` 0.5.x (nixpkgs) is classical, Yubico's PQC YubiKey is a beta on new hardware (existing YubiKey 5
+cannot be upgraded), and no SOPS integration with `age1tagpq1...` has been verified here.
+
 ## Sources
 
 - NIST IR 8547 (ECC/RSA deprecation 2030, disallowance 2035): https://csrc.nist.gov/pubs/ir/8547/ipd
@@ -41,3 +57,4 @@ agents run locally:
 - Google DeepMind CaMeL (prompt injection external capability boundaries, 2025): https://arxiv.org/abs/2503.18813
 - Anthropic threat intelligence & Project Glasswing (2025-2026): https://www.anthropic.com
 - Yubico Firmware 5.8 / CTAP 2.3 human-in-the-loop authorization (2026): https://www.yubico.com
+- Yubico PQC beta program (new hardware, not for production, 2026): https://www.yubico.com/pqc-beta-program/

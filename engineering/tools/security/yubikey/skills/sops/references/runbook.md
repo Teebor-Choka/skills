@@ -3,6 +3,48 @@
 This runbook pairs with `scripts/*.sh`. Every mutating or credential-handling script runs in the user's terminal;
 read-only validators and non-secret config generators can run in session after confirmation.
 
+## 0. Choose a YubiKey profile
+
+Ask which profile the user wants before generating anything. Both stay in this skill.
+
+**Profile A: standalone YubiKey** (classical, AI-safe, not post-quantum)
+
+- Recipients: two `age1yubikey1...` keys (`sops-yubikey-age-init.sh`, run in the user's terminal; PIN + touch policy set
+  at generation). The private key never leaves the YubiKey and no key file exists; the identity file is only a stub.
+- Not PQ: P-256 ciphertext in git can be harvested now and decrypted later. Say so, get the user's explicit acceptance,
+  then run the generator with the flag that records it:
+
+```sh
+sh scripts/sops-config-init.sh --mode yubikey --accept-hndl-risk \
+  --yubikey-age age1yubikey1...nano \
+  --yubikey-age age1yubikey1...nfc
+sh scripts/sops-validate-config.sh --allow-classical .sops.yaml   # warns, exits 0
+```
+
+- Decrypt: plain `sops <file>` with `SOPS_AGE_KEY_FILE` pointing at the stub identity; the YubiKey asks for PIN/touch.
+- Upgrade path to B: add `age1pq1...` recipients under `--mode shamir-agepq-yubikey`, then `sops updatekeys`.
+
+**Profile B: PQ + AI-safe** (default for long-lived secrets)
+
+- Recipients: two `age1pq1...` keys (`sops-age-pq-keygen.sh`). Optionally also a YubiKey group with
+  `--mode shamir-agepq-yubikey` (AND, `shamir_threshold: 2`) for one extra touch per decrypt.
+- The PQ private key lives in a KDBX 4 database as an entry's Password field (never an attachment, never a file). The
+  database is symmetric and is unlocked by the password plus the YubiKey as a challenge-response factor (OTP slot 2,
+  HMAC-SHA1, `ykman otp chalresp --touch 2`, which overwrites slot 2). Both are PQ-safe; the YubiKey supplies presence.
+- Load the key per command, from the user's own terminal:
+
+```sh
+sh scripts/sops-exec-vault.sh --provider keepassxc --db ~/vault.kdbx --entry sops/age-pq --yubikey 2 -- sops secrets/prod.yaml
+# or, without the wrapper (confirm flags with `keepassxc-cli show --help`):
+export SOPS_AGE_KEY_CMD='keepassxc-cli show -s -a Password -y 2 ~/vault.kdbx sops/age-pq'
+```
+
+- Limits to state to the user: `keepassxc-cli` re-opens the file on every call, so each decrypt asks for the password
+  and a touch (it cannot attach to a database the GUI holds unlocked); a touch does not show what it approves, so never
+  run `sops` from an agent shell; keep a second YubiKey with the same HMAC secret and an offline copy of a second PQ key.
+- Do not keep a copy of the PQ key wrapped to a YubiKey recipient for convenience. The wrapper is classical, and it
+  turns "disk copy + touch" into the whole secret.
+
 ## 1. Threat model: why default OR mode downgrades post-quantum security
 
 SOPS encrypts a file's payload with a random 256-bit data key (`AES256_GCM`, 128-bit post-quantum security against
