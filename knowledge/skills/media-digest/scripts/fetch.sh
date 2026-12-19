@@ -312,9 +312,9 @@ else
   # shellcheck disable=SC2086
   yt-dlp $ck -x --audio-format wav --postprocessor-args "ffmpeg:-ar 16000 -ac 1" --no-warnings --no-playlist \
     -o "$dir/audio.%(ext)s" "$src" >&2 || {
-    emit error none "$dir"
-    exit 1
-  }
+      emit error none "$dir"
+      exit 1
+    }
   audio="$dir/audio.wav"
 fi
 if "$HERE/transcribe.sh" "$audio" "$model" "$lang" >"$tmp/w.vtt" &&
