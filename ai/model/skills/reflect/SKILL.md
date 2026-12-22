@@ -28,6 +28,7 @@ Read [`references/lenses.md`](references/lenses.md) for the table of lenses (wha
 - **A judgement-call rule a review missed:** the relevant skill, then the nearest `AGENTS.md`, then a review step's standards. Never a bare line in always-loaded steering.
 - **A skill or workflow step that misled:** fix the step, or the process (order, missing gate, sequential work that should fan out).
 - **Steering bloat or no-ops:** move it into a skill or a check; delete lines that change nothing.
+- **A procedure the agent did by hand in two or more runs:** likely a skill or a workflow. Check for an existing one first (an unused or unmatched skill is a dispatch finding, not a new skill). Propose a skill for agent-run steps, or a workflow when the steps need gates, roles or a human decision. Each occurrence must trace to a transcript line, or the finding is dropped. No script detects the repeat: it is a judgement from the flagged moments.
 - **Expensive tool call for its return:** streamline or replace the tool.
 - **Coordination failure, or agents costing more than they return:** the orchestrating skill's step, sizing or brief; a check there beats a sentence.
 - **Information the agent could not reach:** widen access (tee a log, read-only access).
