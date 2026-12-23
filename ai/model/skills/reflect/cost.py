@@ -10,7 +10,11 @@ cost_state_usd  the harness's own running cost, summed over segments: a drop in 
 An unknown model id adds a warning and costs nothing, so a missing price shows up as a
 warning, not as a silently low total. Quote both figures and say which one you use.
 
-Usage: cost.py PATH [PATH ...] [--since ISO] [--until ISO] [--prices FILE.json]
+--top N         adds the N most expensive single requests (one assistant message id), each with
+                its path and line and the tool whose result came right before it, so a bill
+                audit can ask: cheaper model, shorter prompt or cached result?
+
+Usage: cost.py PATH [PATH ...] [--since ISO] [--until ISO] [--prices FILE.json] [--top N]
 PATH is a .jsonl file or a folder (searched recursively, so subagents are included).
 """
 import argparse
@@ -41,7 +45,10 @@ class CostMeter:
     """Both cost figures, fed one transcript entry at a time (so a caller that already walks
     the file does not read it twice). Call end_file() after each file, then result()."""
 
-    def __init__(self, prices=None, since=None, until=None):
+    def __init__(self, prices=None, since=None, until=None, top=None):
+        self.top = top
+        self.tool_names = {}  # tool_use id -> tool name, to name what a request followed
+        self.after_tool = None  # tool whose result is the latest entry before the next request
         self.prices = prices or PRICES
         self.lo = lib.parse_ts(since) if isinstance(since, str) else since
         self.hi = lib.parse_ts(until) if isinstance(until, str) else until
@@ -61,17 +68,29 @@ class CostMeter:
                 self.state_total += self.seg_last
             self.prev = self.seg_last = v
             return
+        if o.get("type") == "user":
+            self._note_tool_result(o)
+            return
         if o.get("type") != "assistant":
             return
         if not lib.in_window(lib.entry_time(o), self.lo, self.hi):
             return
         msg = lib.message_of(o)
+        after, self.after_tool = self.after_tool, None  # any assistant entry ends "right before"
+        content = msg.get("content")
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
+                self.tool_names[block["id"]] = block.get("name")
         usage = msg.get("usage")
         if not isinstance(usage, dict):
             return
         key = msg.get("id") if isinstance(msg.get("id"), str) and msg.get("id") \
             else f"{path}:{ln}"
-        rec = self.messages.setdefault(key, {"model": msg.get("model")})
+        if key not in self.messages:
+            self.messages[key] = {"model": msg.get("model"), "path": path, "line": ln,
+                                  "message_id": msg.get("id") or None,
+                                  "after_tool": after}
+        rec = self.messages[key]
         if msg.get("model"):
             rec["model"] = msg["model"]
         for field, _ in FIELDS:
@@ -79,13 +98,22 @@ class CostMeter:
             if isinstance(v, (int, float)):
                 rec[field] = max(rec.get(field, 0), v)
 
+    def _note_tool_result(self, o):
+        content = lib.message_of(o).get("content")
+        ids = [b.get("tool_use_id") for b in content if isinstance(b, dict)
+               and b.get("type") == "tool_result"] if isinstance(content, list) else []
+        # a human turn between a result and the next request clears it: the request follows a human
+        self.after_tool = self.tool_names.get(ids[-1]) if ids else None
+
     def end_file(self):
         if self.seg_last is not None:
             self.state_total += self.seg_last
         self.prev = self.seg_last = None
+        self.after_tool = None
+        self.tool_names = {}
 
     def result(self):
-        by_model, warnings, total = {}, [], 0.0
+        by_model, warnings, total, ranked = {}, [], 0.0, []
         for rec in self.messages.values():
             model = rec["model"]
             entry = by_model.setdefault(str(model), {"messages": 0, "usd": 0.0, "tokens": 0})
@@ -100,9 +128,10 @@ class CostMeter:
             usd = sum(rec.get(f, 0) * rate[k] for f, k in FIELDS) / 1_000_000
             entry["usd"] += usd
             total += usd
+            ranked.append((usd, rec))
         for entry in by_model.values():
             entry["usd"] = round(entry["usd"], 4)
-        return {
+        out = {
             "usage_usd": round(total, 4),
             "cost_state_usd": round(self.state_total, 4) if self.saw_state else None,
             "unknown_model_cost": self.unknown_flag,
@@ -112,10 +141,17 @@ class CostMeter:
             "windowed": self.lo is not None or self.hi is not None,
             "note": "cost_state_usd is cumulative and ignores the window",
         }
+        if self.top is not None:
+            ranked.sort(key=lambda t: (-t[0], t[1]["path"], t[1]["line"]))
+            out["top"] = [{"usd": round(usd, 4), "path": r["path"], "line": r["line"],
+                           "message_id": r["message_id"], "model": r["model"],
+                           "after_tool": r["after_tool"],
+                           **{f: r.get(f, 0) for f, _ in FIELDS}} for usd, r in ranked[:self.top]]
+        return out
 
 
-def cost_of(paths, prices=None, since=None, until=None):
-    meter = CostMeter(prices, since, until)
+def cost_of(paths, prices=None, since=None, until=None, top=None):
+    meter = CostMeter(prices, since, until, top)
     for path in lib.collect_files(paths):
         for ln, o in lib.iter_entries(path):
             meter.feed(path, ln, o)
@@ -129,12 +165,14 @@ def main(argv=None):
     ap.add_argument("--since")
     ap.add_argument("--until")
     ap.add_argument("--prices", help="JSON file: {model-prefix: {in, out, cache_write, cache_read}}")
+    ap.add_argument("--top", type=int, metavar="N",
+                    help="add the N most expensive single requests, with the tool result before each")
     a = ap.parse_args(argv)
     prices = None
     if a.prices:
         with open(a.prices) as fh:
             prices = json.load(fh)
-    result = cost_of(a.paths, prices, a.since, a.until)
+    result = cost_of(a.paths, prices, a.since, a.until, a.top)
     json.dump(result, sys.stdout, indent=2, sort_keys=True)
     print()
     for w in result["warnings"]:

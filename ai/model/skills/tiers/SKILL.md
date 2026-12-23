@@ -48,3 +48,12 @@ stays out until you add it.
 Each agent file declares its tier in a `tier:` frontmatter key. Its `tools:` list uses Claude Code tool
 names (`Read`, `Grep`, `Glob`, `Bash`, `Edit`, `Write`). The per-harness agent adapter, which would map
 the tier and the tools to another harness's names, is not built yet.
+
+## Changing a model in the map
+
+Before you edit a model in `tiers.json`, run the approved replay jobs on the new model. A job is a
+past task with a known-good merged answer, proposed by `reflect`'s `harvest-jobs.py`. Compare, per
+job: the check passes, the change matches the merged one, and the cost. Swap only when the pass
+rate holds and the cost per passing job drops. Keep the job store outside any public repo, since
+prompts name private repos. No runner ships yet: replay each job by hand with the harness's
+non-interactive mode (see `extension-author`'s `references/evaluation.md`) until one does.
