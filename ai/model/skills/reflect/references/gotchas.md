@@ -37,3 +37,11 @@ Traps that produced a wrong number or a wrong claim.
   wording across two renames can fall below the threshold and read as two different skills.
   A disappeared name with no description ever captured (an old session predating the
   description-text field) can't be matched at all — it just reads `-`, same as before.
+- **`cost.py` is an estimate that runs below the harness's cost state.** On 2026-12-23 the
+  repriced transcripts came to 87% of the cost state over the 153 sessions that carry one. The
+  rest is billed but not logged: small side calls (a title request adds about 1,200 cache-read
+  tokens per session) and streamed output counts. Quote both figures and the window. The cost
+  state exists only in some sessions and ignores `--since`, so compare the two only over the same
+  sessions and the full window. An advisor call is priced from `usage.iterations`, at the advisor's
+  model; the top-level token fields do not hold it. The price table is a dated copy of the
+  published list: reprice when a model or price changes.
