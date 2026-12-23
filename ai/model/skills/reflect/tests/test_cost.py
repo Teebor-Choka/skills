@@ -155,3 +155,99 @@ def test_top_tool_names_do_not_leak_across_files(tmp_path):
     b = write(tmp_path, [tool_result("x", use_id="t1"), req("m2", usage(10))], name="b.jsonl")
     by_id = {t["message_id"]: t for t in cost.cost_of([a, b], prices=PRICES, top=5)["top"]}
     assert by_id["m2"]["after_tool"] is None
+
+
+# --- the default price table: list prices of the 5.x models, 5m and 1h cache writes ----------
+
+
+def split_usage(inp=0, out=0, cw5m=0, cw1h=0, cr=0):
+    return {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": cr,
+            "cache_creation_input_tokens": cw5m + cw1h,
+            "cache_creation": {"ephemeral_5m_input_tokens": cw5m, "ephemeral_1h_input_tokens": cw1h}}
+
+
+def usd_of(model, u, tmp_path):
+    tmp_path.mkdir(exist_ok=True)
+    rows = [at(asst_text("x", msg_id="m", model=model, usage=u), "2026-03-04T10:00:00Z")]
+    r = cost.cost_of([write(tmp_path, rows)])
+    assert r["warnings"] == []
+    return r["usage_usd"]
+
+
+M = 1_000_000
+
+
+@pytest.mark.parametrize("model, expected", [
+    ("claude-sonnet-5-5", 2 + 10 + 0.10 + 2.5 + 4),
+    ("claude-sonnet-5-6", 2 + 10 + 0.10 + 2.5 + 4),
+    ("claude-sonnet-5", 2 + 10 + 0.20 + 2.5 + 4),
+    ("claude-opus-5-5", 4 + 20 + 0.20 + 5 + 8),
+    ("claude-opus-5", 5 + 25 + 0.50 + 6.25 + 10),
+    ("claude-haiku-5-5", 0.50 + 2.50 + 0.05 + 0.625 + 1.0),  # prompt over 100k: higher prices
+    ("claude-haiku-4-5-20251001", 1 + 5 + 0.10 + 1.25 + 2),
+])
+def test_default_prices_match_the_published_list_per_token_class(model, expected, tmp_path):
+    u = split_usage(M, M, M, M, M)
+    assert usd_of(model, u, tmp_path) == pytest.approx(expected)
+
+
+def test_one_hour_cache_writes_cost_more_than_five_minute_ones(tmp_path):
+    five = usd_of("claude-sonnet-5-5", split_usage(cw5m=M), tmp_path)
+    hour = usd_of("claude-sonnet-5-5", split_usage(cw1h=M), tmp_path / "h")
+    assert (five, hour) == (pytest.approx(2.5), pytest.approx(4.0))
+
+
+def test_a_transcript_without_the_cache_split_prices_every_write_as_five_minute(tmp_path):
+    assert usd_of("claude-sonnet-5-5", usage(cw=M), tmp_path) == pytest.approx(2.5)
+
+
+def test_haiku_55_pays_the_higher_prices_when_the_whole_prompt_is_over_100k(tmp_path):
+    # the prompt counts input, cache writes and cache reads together
+    u = split_usage(inp=1000, out=M, cr=100_000)
+    assert usd_of("claude-haiku-5-5", u, tmp_path) == pytest.approx(
+        1000 * 0.50 / M + 2.50 + 100_000 * 0.05 / M)
+    small = split_usage(inp=1000, out=M, cr=90_000)
+    assert usd_of("claude-haiku-5-5", small, tmp_path / "s") == pytest.approx(
+        1000 * 0.10 / M + 0.50 + 90_000 * 0.01 / M)
+
+
+def test_a_model_the_table_lists_without_a_one_hour_price_uses_the_write_price(tmp_path):
+    p = {"claude-sonnet": {"in": 3.0, "out": 15.0, "cache_write": 3.75, "cache_read": 0.30}}
+    rows = [msg("m1", split_usage(cw1h=M))]
+    assert cost.cost_of([write(tmp_path, rows)], prices=p)["usage_usd"] == pytest.approx(3.75)
+
+
+# --- advisor calls: logged only in usage.iterations, never in the top-level token fields -------
+
+
+def with_advisor(u, model="claude-opus-5-5", inp=M, out=M):
+    adv = {"type": "advisor_message", "model": model, "input_tokens": inp, "output_tokens": out,
+           "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    return {**u, "iterations": [{"type": "message", **u}, adv, {"type": "message", **u}]}
+
+
+def test_an_advisor_call_is_priced_at_the_advisor_model_not_the_caller(tmp_path):
+    u = with_advisor(split_usage(inp=2))  # caller tokens negligible
+    r = cost.cost_of([write(tmp_path, [at(asst_text("x", msg_id="m", model="claude-sonnet-5-5",
+                                                     usage=u), "2026-03-04T10:00:00Z")])])
+    assert r["usage_usd"] == pytest.approx(4.0 + 20.0, abs=1e-3)
+    assert r["by_model"]["claude-opus-5-5"]["usd"] == pytest.approx(24.0)
+
+
+def test_an_advisor_call_logged_on_every_content_block_of_a_message_is_priced_once(tmp_path):
+    u = with_advisor(split_usage(inp=2))
+    row = at(asst_text("x", msg_id="m", model="claude-sonnet-5-5", usage=u), "2026-03-04T10:00:00Z")
+    assert cost.cost_of([write(tmp_path, [row, row, row])])["usage_usd"] == pytest.approx(24.0, abs=1e-3)
+
+
+def test_an_advisor_on_an_unpriced_model_warns(tmp_path):
+    u = with_advisor(split_usage(inp=2), model="mystery-model-9")
+    row = at(asst_text("x", msg_id="m", model="claude-sonnet-5-5", usage=u), "2026-03-04T10:00:00Z")
+    assert any("mystery-model-9" in w for w in cost.cost_of([write(tmp_path, [row])])["warnings"])
+
+
+def test_top_counts_the_advisor_cost_inside_the_request_that_called_it(tmp_path):
+    u = with_advisor(split_usage(inp=2))
+    row = at(asst_text("x", msg_id="m", model="claude-sonnet-5-5", usage=u), "2026-03-04T10:00:00Z")
+    top = cost.cost_of([write(tmp_path, [row])], top=1)["top"][0]
+    assert top["usd"] == pytest.approx(24.0, abs=1e-3) and top["advisor_usd"] == pytest.approx(24.0)
