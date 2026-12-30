@@ -1,0 +1,5 @@
+{
+  "name": "visualization",
+  "version": "0.1.0",
+  "description": "Author, validate, format, and render D2 diagrams into zero-network offline HTML views and sanitized SVGs with hierarchical layout and hand-drawn sketch styling. Standard-library Python library and CLI."
+}
