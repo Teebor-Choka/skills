@@ -1,0 +1,37 @@
+{
+  "owner": "example-owner",
+  "namespace": "org",
+  "roles": {
+    "lead": {
+      "escalates-to": "owner",
+      "may-spawn": [
+        "worker",
+        "reviewer",
+        "tester",
+        "ci",
+        "architect",
+        "pm",
+        "approver",
+        "eval-primary",
+        "eval-secondary"
+      ]
+    },
+    "worker": {
+      "escalates-to": "lead"
+    },
+    "reviewer": {
+      "escalates-to": "lead"
+    }
+  },
+  "workflows": {
+    "tdd-unit": {
+      "path": "workflows/tdd-unit.yaml",
+      "floors": []
+    },
+    "sample-flow": {
+      "path": "workflows/sample-flow.yaml",
+      "floors": ["verify", "review"]
+    }
+  },
+  "targets": {}
+}

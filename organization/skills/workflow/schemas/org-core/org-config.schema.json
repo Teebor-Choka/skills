@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://org.example/schemas/org-core/org-config.schema.json",
+  "title": "Organization Assembly Config (org-config/v1)",
+  "type": "object",
+  "required": ["schema", "owner", "namespace", "packs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "org-config/v1"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
+    },
+    "packs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "anyOf": [{ "required": ["path"] }, { "required": ["flake_ref"] }],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "flake_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rev": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "shared_roles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      }
+    },
+    "proposer_roles": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "enum": ["free", "ordinary", "protected"]
+        }
+      }
+    },
+    "vetoes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "targets": {
+      "type": "object"
+    },
+    "policies": {
+      "type": "object"
+    }
+  }
+}

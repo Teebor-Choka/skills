@@ -1,0 +1,34 @@
+{
+  "memory-ops": {
+    "scope": "node",
+    "unit": "count per run",
+    "better": "context",
+    "formula": "Memory seam operations (recall, remember, forget) executed in the run, including refused calls.",
+    "collector": "collectors/memory/memory_ops.py",
+    "reads": ["memory-log"]
+  },
+  "memory-refusals": {
+    "scope": "node",
+    "unit": "count per run",
+    "better": "lower",
+    "formula": "Memory seam calls refused with access-denied because the caller role lacked a grant.",
+    "collector": "collectors/memory/memory_refusals.py",
+    "reads": ["memory-log"]
+  },
+  "memory-recall-hit-rate": {
+    "scope": "node",
+    "unit": "ratio, 0 to 1",
+    "better": "higher",
+    "formula": "Granted recall calls that returned at least one entry, divided by all granted recall calls in the run.",
+    "collector": "collectors/memory/memory_recall_hit_rate.py",
+    "reads": ["memory-log"]
+  },
+  "memory-recall-cost": {
+    "scope": "node",
+    "unit": "bytes per recall",
+    "better": "lower",
+    "formula": "UTF-8 bytes returned across all entries of a granted recall call.",
+    "collector": "collectors/memory/memory_recall_cost.py",
+    "reads": ["memory-log"]
+  }
+}

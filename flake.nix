@@ -35,10 +35,32 @@
         pkgs = nixpkgs.legacyPackages.${system};
         # The baseline the skills promise; pinned so a nixpkgs bump cannot move it.
         python = pkgs.python313;
+        pyYaml = python.withPackages (ps: [ ps.pyyaml ]);
         py = python.withPackages (ps: [
           ps.pyyaml
           ps.pytest
         ]);
+        # Organization execution core package: exposes `org` and `org-memory` on PATH (AF-04) and keeps
+        # share/org-core unpatched so CLI and Nix `mkOrgRoot` share identical engine/collector bytes (AF-03).
+        orgCore = pkgs.runCommand "org-core" { } ''
+          mkdir -p $out/share $out/bin
+          cp -r ${self}/organization $out/share/org-core
+          chmod -R u+w $out/share/org-core
+          rm -rf $out/share/org-core/skills/workflow/tests $out/share/org-core/skills/status/tests $out/share/org-core/skills/atlas/tests
+          cat > $out/bin/org <<'EOF'
+          #!${pkgs.runtimeShell}
+          exec ${pyYaml}/bin/python3 "${placeholder "out"}/share/org-core/skills/workflow/scripts/org.py" "$@"
+          EOF
+          cat > $out/bin/org-memory <<'EOF'
+          #!${pkgs.runtimeShell}
+          exec ${pyYaml}/bin/python3 "${placeholder "out"}/share/org-core/skills/workflow/bin/org-memory" "$@"
+          EOF
+          chmod 0755 $out/bin/org $out/bin/org-memory
+        '';
+        mkOrgRoot = import ./nix/mk-org-root.nix {
+          inherit pkgs orgCore;
+          py = pyYaml;
+        };
         # The pytest suites run on the systems they ran on while the code-quality suite (tools with no
         # aarch64-linux build) shared this check.
         testsSupportedSystem = builtins.elem system [
@@ -103,6 +125,14 @@
       in
       {
         formatter = treefmtEval.config.build.wrapper;
+
+        lib = {
+          inherit mkOrgRoot;
+        };
+
+        packages = {
+          org-core = orgCore;
+        };
 
         checks = {
           formatting = treefmtEval.config.build.check self;
@@ -303,11 +333,53 @@
                 fi
                 touch $out
               '';
+
+          # The organization plugin's pytest suite (workflow, status + render.test.js, atlas).
+          # ssh-keygen signs and verifies owner snapshots, jsonschema validates OWS schemas, and
+          # SKILLS_PUBLIC points at the repo's own ows and policy plugins so vendored validators
+          # and per-step policy rendering stay byte-for-byte in sync.
+          organization-tests =
+            pkgs.runCommand "organization-tests"
+              {
+                nativeBuildInputs = [
+                  (python.withPackages (ps: [
+                    ps.pytest
+                    ps.pyyaml
+                    ps.jsonschema
+                  ]))
+                  pkgs.git
+                  pkgs.openssh
+                  pkgs.nodejs
+                  pkgs.coreutils
+                ];
+              }
+              ''
+                export HOME=$TMPDIR
+                export SKILLS_PUBLIC=$TMPDIR/skills-public
+                mkdir -p $SKILLS_PUBLIC/engineering/tools $SKILLS_PUBLIC/ai/harness/skills
+                cp -r ${self}/engineering/tools/ows $SKILLS_PUBLIC/engineering/tools/ows
+                cp -r ${self}/ai/harness/skills/policy $SKILLS_PUBLIC/ai/harness/skills/policy
+                mkdir -p src/.claude-plugin
+                cp ${self}/.claude-plugin/marketplace.json src/.claude-plugin/
+                cp ${self}/flake.nix src/flake.nix
+                cp -r ${self}/nix src/nix
+                cp -r ${self}/organization src/organization
+                chmod -R u+w src
+                patchShebangs src
+                cd src/organization/skills/workflow
+                python3 -m pytest tests -q -p no:cacheprovider
+                cd ../status
+                python3 -m pytest tests -q -p no:cacheprovider
+                cd ../atlas
+                python3 -m pytest tests -q -p no:cacheprovider
+                touch $out
+              '';
         }
         // pkgs.lib.optionalAttrs testsSupportedSystem {
           # Single target for every pytest suite in the repo: it discovers each
           # `tests/` directory and runs them in one invocation. The suites need only
-          # python/pytest/git (plus jq and prettier for a few cases).
+          # python/pytest/git (plus jq and prettier for a few cases). Organization
+          # has its own check above because it needs openssh, nodejs, and jsonschema.
           tests =
             pkgs.runCommand "tests"
               {
@@ -340,7 +412,8 @@
 
                 mapfile -t testdirs < <(
                   find . -type d -name tests \
-                    -not -path '*/node_modules/*' -not -path '*/.claude/*' | sort
+                    -not -path '*/node_modules/*' -not -path '*/.claude/*' \
+                    -not -path './organization/*' | sort
                 )
                 python3 -m pytest "''${testdirs[@]}" -v -p no:cacheprovider
                 touch $out

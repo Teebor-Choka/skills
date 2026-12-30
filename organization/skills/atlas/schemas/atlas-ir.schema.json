@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://org.example/schemas/atlas-ir-v1.schema.json",
+  "title": "Atlas Canonical Graph IR v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "workspace", "lenses", "nodes", "edges"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "baseline": { "type": ["string", "null"], "maxLength": 120 },
+        "head": { "type": ["string", "null"], "maxLength": 120 }
+      }
+    },
+    "lenses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      "uniqueItems": true
+    },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "edges": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/edge" }
+    },
+    "decisions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/decision" },
+      "default": []
+    },
+    "memory": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/memoryItem" },
+      "default": []
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "code", "message"],
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "code": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 }
+        }
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "uri": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 240,
+      "pattern": "^[a-z][a-z0-9+.-]*:[^\\s]+$"
+    },
+    "provenanceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+        "symbol": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
+    "diffOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "enum": [
+            "added",
+            "modified",
+            "removed",
+            "replaced",
+            "api-changed",
+            "stale",
+            "unchanged"
+          ]
+        },
+        "summary": { "type": "string", "maxLength": 300 },
+        "stats": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "files": { "type": "integer", "minimum": 0 },
+            "insertions": { "type": "integer", "minimum": 0 },
+            "deletions": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "liveOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "waiting-gate",
+            "done",
+            "blocked",
+            "failed",
+            "escalated"
+          ]
+        },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "cost_partial": { "type": "boolean" },
+        "metric": { "type": "string", "maxLength": 160 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "riskOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tier": { "enum": ["T0", "T1", "T2", "T3"] },
+        "floor": { "type": "boolean" },
+        "hard_stop": { "type": "boolean" },
+        "findings": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 240 }
+        }
+      }
+    },
+    "memoryOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "conflict": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "refs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/uri" }
+        }
+      }
+    },
+    "overlays": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "diff": { "$ref": "#/$defs/diffOverlay" },
+        "live": { "$ref": "#/$defs/liveOverlay" },
+        "risk": { "$ref": "#/$defs/riskOverlay" },
+        "memory": { "$ref": "#/$defs/memoryOverlay" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "lens", "kind", "label", "summary"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uri" },
+        "lens": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+        "kind": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "parent": { "anyOf": [{ "$ref": "#/$defs/uri" }, { "type": "null" }] },
+        "layer": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "proposed": { "type": "boolean" },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          }
+        },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenanceRef" }
+        },
+        "overlays": { "$ref": "#/$defs/overlays" }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "target", "relation"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "source": { "$ref": "#/$defs/uri" },
+        "target": { "$ref": "#/$defs/uri" },
+        "relation": {
+          "enum": [
+            "depends_on",
+            "flows_to",
+            "governs",
+            "remembers",
+            "contradicts"
+          ]
+        },
+        "label": { "type": "string", "maxLength": 120 },
+        "protocol": { "type": "string", "maxLength": 64 },
+        "inferred": { "type": "boolean" },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenanceRef" }
+        },
+        "overlays": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "diff": { "$ref": "#/$defs/diffOverlay" },
+            "risk": { "$ref": "#/$defs/riskOverlay" }
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "status", "summary", "governs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uri" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "enum": ["open", "proposed", "accepted", "superseded"] },
+        "hinge": { "type": "boolean" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "options": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 240 }
+        },
+        "rejected_footnotes": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 300 }
+        },
+        "governs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/uri" }
+        },
+        "provenance": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/provenanceRef" }
+        }
+      }
+    },
+    "memoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "provider",
+        "title",
+        "summary",
+        "source_kind",
+        "links"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uri" },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "source_kind": { "const": "memory" },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "source_commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+        "conflict": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "links": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/uri" }
+        },
+        "uri": { "type": "string", "maxLength": 300 }
+      }
+    }
+  }
+}

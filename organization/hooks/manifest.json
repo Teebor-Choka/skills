@@ -1,0 +1,19 @@
+{
+  "hooks": [
+    {
+      "id": "visual-nudge-prompt",
+      "event": "prompt.submit",
+      "script": "hooks/visual-nudge.py",
+      "timeout": 10,
+      "enforce": "warn"
+    },
+    {
+      "id": "visual-nudge-edit",
+      "event": "tool.before",
+      "tools": ["file.edit"],
+      "script": "hooks/visual-nudge.py",
+      "timeout": 10,
+      "enforce": "warn"
+    }
+  ]
+}
