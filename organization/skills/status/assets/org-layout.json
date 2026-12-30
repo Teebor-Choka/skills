@@ -1,0 +1,66 @@
+{
+  "segments": [
+    {
+      "id": "platform",
+      "name": "Platform",
+      "items": [
+        "validators",
+        "interpreter",
+        "org-runtime",
+        "dispatcher",
+        "harness",
+        "cli"
+      ],
+      "about": "The machinery that checks and runs the workflows. It has no workflows of its own."
+    }
+  ],
+  "components": [
+    {
+      "id": "validators",
+      "name": "Validators",
+      "files": [
+        "scripts/validate_org.py",
+        "scripts/check_flow_schema.py",
+        "scripts/validate_catalog.py",
+        "scripts/validate_manifest.py",
+        "scripts/expr.py"
+      ]
+    },
+    {
+      "id": "interpreter",
+      "name": "Interpreter",
+      "files": ["scripts/interpreter.py"]
+    },
+    {
+      "id": "org-runtime",
+      "name": "Org runtime and ledger",
+      "files": ["scripts/org_runtime.py"]
+    },
+    {
+      "id": "harness",
+      "name": "Harness adapter and bindings",
+      "files": [
+        "scripts/agent_run.py",
+        "harness/harness.json",
+        "bindings/github.py",
+        "bindings/terminal.py",
+        "bindings/events.py",
+        "scripts/op_conformance.py",
+        "contracts/",
+        "scripts/session_export.py"
+      ]
+    },
+    {
+      "id": "dispatcher",
+      "name": "Event dispatcher",
+      "files": ["scripts/dispatcher.py"]
+    },
+    {
+      "id": "cli",
+      "name": "Command line",
+      "files": ["scripts/org.py"]
+    }
+  ],
+  "describe": {},
+  "inferred_edges": []
+}

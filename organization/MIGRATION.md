@@ -1,0 +1,38 @@
+# Migration to organization 8.6.2: synthetic workflow test fixtures
+
+Replaces real domain workflow fixtures and private workflow or owner names in tests with compact synthetic samples (`sample-flow.yaml`, `delivery-flow.json`, `rollout-flow`, `audit-scan`, `example-owner`), and expands `test_public_export_purity` to enforce fixture size limits and zero pack-specific or personal handle leaks.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
+# Migration to organization 8.6.1: public-export cleanup
+
+Scrubs pre-8.0.0 workflow-pack history from `MIGRATION.md`, generalizes `workflow` docs and craft vendoring (`--skills`, keeping `--swe` as an alias), removes internal infrastructure names from `atlas` and `status` examples and tests, and adds `test_public_export_purity` to enforce zero private URLs or pack-specific paths in the execution core.
+
+Changed frozen files: `scripts/core_version.py`, `scripts/crafts.py`, `scripts/vendor-crafts.py`, `SKILL.md`, `plugin.json`, `marketplace.json`.
+
+# Migration to organization 8.0.0-rc.1: core version contract and pack schemas
+
+Begins the `8.0.0` decoupling series separating the domain-neutral execution core (`org-core` and `mkOrgRoot`) from external workflow packs. Adds `scripts/core_version.py` (`CORE_VERSION`, `CORE_API = 1`, `CORE_BINS = ("org-memory",)`, shebang-normalized `engine_digest()`, stdlib SemVer 2.0.0 prerelease range matcher, and schema validators) plus Draft 2020-12 JSON Schemas under `schemas/org-core/` (`pack.schema.json`, `org-config.schema.json`, `org-lock.schema.json`).
+
+## Signing a new snapshot
+
+`skills/workflow/scripts/` and the other core paths are frozen outside the org root (`DEFAULT_FROZEN_OUTSIDE` in `org_runtime.py`). When running `org.py serve` in signed mode, upgrading the core requires the owner to sign a new snapshot against the target org root (`ROOT`), state directory (`STATE`), repository (`REPO`), owner SSH private key (`OWNER_KEY`), and plugin directory (`PLUGIN`):
+
+```sh
+python3 - "$ROOT" "$STATE" "$REPO" "$OWNER_KEY" "$PLUGIN" <<'EOF'
+import hashlib, os, subprocess, sys
+root, state, repo, key, plugin = sys.argv[1:6]
+sys.path.insert(0, os.path.join(plugin, "skills", "workflow", "scripts"))
+import org, org_runtime as ort
+ring = org._load_ring(state, ort.SshKeygenVerifier())
+store = ort.SnapshotStore(os.path.join(state, "snapshots"))
+files = ort.build_file_map(root)
+outside = ort.FrozenOutside(repo, ort.DEFAULT_FROZEN_OUTSIDE).map()
+root_id = hashlib.sha256(os.path.realpath(root).encode()).hexdigest()[:32]
+event = store.next_event(files, outside, root_id, ring)
+sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", key, "-n", "org-snapshot"],
+                     input=ort.event_payload(event), capture_output=True, check=True).stdout.decode()
+store.add(event, sig, files, outside)
+print(f"signed snapshot {event['data']['seq']} of {root} ({len(files)} root files, {len(outside)} outside)")
+EOF
+```

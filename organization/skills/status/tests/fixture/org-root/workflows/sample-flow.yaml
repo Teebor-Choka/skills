@@ -1,0 +1,140 @@
+document:
+  dsl: 1.1.0
+  namespace: org
+  name: sample-flow
+  version: 0.1.0
+  title: Sample multi-branch flow
+  summary: >-
+    Synthetic fixture exercising switch, fork, bounded loop, floor checks,
+    escalation, human gate, and event emission.
+schedule:
+  on:
+    one:
+      with:
+        type: org.sample-requested
+input:
+  schema:
+    format: json
+    document:
+      type: object
+      required: [topic]
+do:
+  - intake:
+      run:
+        shell: { command: agent-run, arguments: [] }
+      metadata:
+        org:
+          by: model
+          bucket: create
+          role: worker
+          brief: briefs/sample/intake.md
+          metrics: [escalations]
+          acceptance:
+            - rubric: criteria/sample/intake.md
+              judge: lead
+  - route:
+      switch:
+        - quick:
+            when: ${ $context.fast == true }
+            then: signoff
+        - full:
+            then: continue
+  - gather:
+      fork:
+        compete: false
+        branches:
+          - branch-a:
+              run:
+                shell: { command: agent-run, arguments: [] }
+              metadata:
+                org:
+                  by: model
+                  bucket: create
+                  role: worker
+                  brief: briefs/sample/branch-a.md
+                  metrics: [escalations]
+                  acceptance:
+                    - rubric: criteria/sample/branch.md
+                      judge: lead
+          - branch-b:
+              run:
+                await: false
+                shell: { command: sample-check, arguments: [] }
+              metadata:
+                org:
+                  by: code
+                  bucket: rule
+                  role: worker
+                  metrics: [escalations]
+                  acceptance:
+                    - check: sample-recorded
+  - review-loop:
+      for: { each: round, in: [1, 2] }
+      while: ${ $accepted["review-loop/review"] != true }
+      do:
+        - verify:
+            run:
+              shell: { command: sample-check, arguments: [verify] }
+            metadata:
+              org:
+                by: code
+                bucket: rule
+                role: worker
+                floor: true
+                metrics: [escalations]
+                acceptance:
+                  - check: sample-verified
+        - review:
+            run:
+              shell: { command: agent-run, arguments: [--isolated] }
+            metadata:
+              org:
+                by: model
+                bucket: create
+                role: reviewer
+                brief: briefs/sample/review.md
+                floor: true
+                metrics: [review-rounds]
+                acceptance:
+                  - rubric: criteria/sample/review.md
+                    judge: lead
+  - not-verified:
+      if: ${ $accepted["review-loop/review"] != true }
+      raise:
+        error:
+          type: https://org.example/errors/escalation/unsolvable
+          status: 409
+          title: Sample flow not accepted after two rounds
+          detail: The sample review did not pass within the round bound.
+      metadata:
+        org: { to: lead }
+  - signoff:
+      listen:
+        to:
+          one:
+            with:
+              type: org.sample-approved
+      timeout:
+        after: { days: 2 }
+      metadata:
+        org:
+          by: human
+          bucket: irreversible
+          role: owner
+          metrics: [escalations]
+          acceptance:
+            - human: owner signs off on the sample output
+  - emit-done:
+      emit:
+        event:
+          with:
+            type: org.sample-finished
+            source: sample-flow
+      metadata:
+        org:
+          by: code
+          bucket: rule
+          role: worker
+          metrics: [escalations]
+          acceptance:
+            - check: sample-complete

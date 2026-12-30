@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""org-memory: CLI binding for the organization Memory port (`contracts/memory.json`).
+
+Usage:
+  org-memory --db DIR [--grants FILE] call <recall|remember|forget>   (JSON stdin -> JSON stdout)
+  org-memory --db DIR inspect --run RUN_ID                            (JSON array of audit entries)
+  org-memory --db DIR metrics [--run RUN_ID]                          (JSON array of metric rows)
+
+Exit codes: 0 ok, 2 usage/setup error, 3 declared PortError (JSON {"error", "message"} on stdout).
+Standard library only.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL))
+sys.path.insert(0, str(SKILL / "scripts"))
+
+from bindings.memory import LocalMemory  # noqa: E402
+from op_conformance import PortError  # noqa: E402
+
+
+def _load_grants(path):
+    if not path:
+        return None
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("grants file must be a JSON object mapping role to list of operations")
+    return data
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="org-memory")
+    parser.add_argument("--db", required=True, help="memory state directory")
+    parser.add_argument("--grants", help="optional JSON file mapping role -> allowed operations")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("call")
+    c.add_argument("op", choices=["recall", "remember", "forget"])
+
+    insp = sub.add_parser("inspect")
+    insp.add_argument("--run", required=True)
+
+    met = sub.add_parser("metrics")
+    met.add_argument("--run")
+
+    args = parser.parse_args(argv)
+    try:
+        grants = _load_grants(args.grants)
+        mem = LocalMemory(args.db, grants=grants)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"org-memory: {e}\n")
+        return 2
+
+    try:
+        if args.cmd == "call":
+            raw = sys.stdin.read()
+            try:
+                inp = json.loads(raw) if raw.strip() else {}
+            except ValueError as e:
+                sys.stdout.write(json.dumps({"error": "invalid-input", "message": str(e)}) + "\n")
+                return 3
+            if not isinstance(inp, dict):
+                sys.stdout.write(json.dumps({"error": "invalid-input", "message": "input must be a JSON object"}) + "\n")
+                return 3
+            try:
+                out = mem.call(args.op, inp)
+            except PortError as e:
+                sys.stdout.write(json.dumps({"error": e.code, "message": str(e)}) + "\n")
+                return 3
+            sys.stdout.write(json.dumps(out) + "\n")
+            return 0
+        if args.cmd == "inspect":
+            sys.stdout.write(json.dumps(mem.inspect(args.run)) + "\n")
+            return 0
+        sys.stdout.write(json.dumps(mem.metrics(args.run)) + "\n")
+        return 0
+    finally:
+        mem.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

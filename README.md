@@ -5,7 +5,7 @@ Portable [Agent Skills](https://code.claude.com/docs/en/skills) for Claude Code,
 ## Skills
 
 Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin is the plugin root
-(`research`, `knowledge`, `education`). The host shows `plugin:skill`.
+(`research`, `knowledge`, `education`, `organization`). The host shows `plugin:skill`.
 
 | Plugin         | Skill               | What it does                                                                |
 | -------------- | ------------------- | --------------------------------------------------------------------------- |
@@ -47,6 +47,13 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 | `nix`          | `nix`               | Nix + direnv dev workflow traps                                             |
 | `git`          | `workflow`          | Git and PR workflow; git-guard hooks and the pr-watcher agent               |
 | `ows`          | `reader`            | Read and validate OWS workflow files: tasks, floors, catalog, manifest      |
+| `organization` | `workflow`          | OWS execution core: validator, interpreter, run ledger, pack assembler      |
+|                | `status`            | Local live site for OWS workflows, ledgers, build units, and owner gates    |
+|                | `atlas`             | Visual-first schematics, terminal boxes, and `/tmp` offline pan/zoom HTML   |
+|                | `present`           | Pick stakeholder update form and structure for decisions                    |
+|                | `visualize`         | Turn text, numbers, or processes into diagrams, charts, or images           |
+|                | `consult`           | Check settled decisions before escalating to the stakeholder                |
+|                | `frame-decision`    | Frame one open decision with options, recommendation, and evidence          |
 | `yubikey`      | `yubikey`           | Hardware-backed keys: offline OpenPGP root, FIDO2 SSH, signing              |
 |                | `offline-ca`        | Offline CA root on Tails: YubiKey PIV (P-384) or post-quantum ML-DSA-87     |
 |                | `sops`              | Post-quantum-safe SOPS: OpenBao, GCP KMS, PQ age, Shamir YubiKey, guards    |

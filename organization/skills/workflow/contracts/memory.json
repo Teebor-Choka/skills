@@ -1,0 +1,214 @@
+{
+  "port": "Memory",
+  "operations": {
+    "recall": {
+      "name": "recall",
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["working-context", "repo-docs"]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["role"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "found": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": ["working-context", "repo-docs"]
+                },
+                "score": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "key",
+                "value",
+                "source",
+                "revision",
+                "scope",
+                "score"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["found", "entries"],
+        "additionalProperties": false
+      },
+      "requirements": {
+        "lifetime": "returns within the caller's step timeout"
+      },
+      "guarantees": [
+        "read-only",
+        "source-and-revision-preserved",
+        "query-recall",
+        "grants-enforced",
+        "metrics-emitted",
+        "inspectable"
+      ],
+      "errors": ["invalid-input", "access-denied"],
+      "metrics": [
+        "memory-ops",
+        "memory-refusals",
+        "memory-recall-hit-rate",
+        "memory-recall-cost"
+      ]
+    },
+    "remember": {
+      "name": "remember",
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["working-context", "repo-docs"]
+          }
+        },
+        "required": ["role", "key", "value", "source", "revision"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["working-context", "repo-docs"]
+          }
+        },
+        "required": ["key", "source", "revision", "scope"],
+        "additionalProperties": false
+      },
+      "requirements": {
+        "lifetime": "returns within the caller's step timeout"
+      },
+      "guarantees": [
+        "idempotent",
+        "durable",
+        "source-and-revision-preserved",
+        "grants-enforced",
+        "metrics-emitted",
+        "inspectable"
+      ],
+      "errors": ["invalid-input", "access-denied"],
+      "metrics": ["memory-ops", "memory-refusals"]
+    },
+    "forget": {
+      "name": "forget",
+      "input": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": ["role", "key"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "forgotten": {
+            "type": "boolean"
+          }
+        },
+        "required": ["key", "forgotten"],
+        "additionalProperties": false
+      },
+      "requirements": {
+        "lifetime": "returns within the caller's step timeout"
+      },
+      "guarantees": [
+        "idempotent",
+        "forgotten-not-recalled",
+        "grants-enforced",
+        "metrics-emitted",
+        "inspectable"
+      ],
+      "errors": ["invalid-input", "access-denied"],
+      "metrics": ["memory-ops", "memory-refusals"]
+    }
+  },
+  "notes": [
+    "Every remembered entry carries non-empty source and revision; every recalled item returns its source, revision, scope and score.",
+    "recall requires either a non-empty key (exact lookup) or a non-empty query (ranked retrieval). Missing key or zero matches returns found false with an empty entries list, not an error.",
+    "Access follows caller role grants (fail-closed by default): an ungranted role fails with access-denied, records the refusal in the inspectable run log, and emits memory-refusals.",
+    "Every operation records metrics from metrics.memory.json and writes an inspectable per-run audit record."
+  ]
+}

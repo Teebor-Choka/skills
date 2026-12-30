@@ -1,0 +1,28 @@
+{
+  "files": [
+    {
+      "source": "engineering/tools/ows/skills/reader/scripts/ows/expr.py",
+      "rev": "7b5bd9a9b96ba6ffb05ef3da8adf0cd5c38203fb",
+      "sha256": "f721f1d78aa9762ebf3351f7ff2398e6603156fc1c400c48cd3c113ea78eca31",
+      "dest": "skills/workflow/scripts/expr.py"
+    },
+    {
+      "source": "engineering/tools/ows/skills/reader/scripts/ows/validate_catalog.py",
+      "rev": "7b5bd9a9b96ba6ffb05ef3da8adf0cd5c38203fb",
+      "sha256": "f0dbc5129ce95e52df3c8c507d444541b3e11e80ab41b6ea57769abb9cbc17ef",
+      "dest": "skills/workflow/scripts/validate_catalog.py"
+    },
+    {
+      "source": "engineering/tools/ows/skills/reader/scripts/ows/validate_manifest.py",
+      "rev": "7b5bd9a9b96ba6ffb05ef3da8adf0cd5c38203fb",
+      "sha256": "2c9c3da58026123480279ac5549a09b793a653348d2f941ab84567bec52e2a82",
+      "dest": "skills/workflow/scripts/validate_manifest.py"
+    },
+    {
+      "source": "engineering/tools/ows/skills/reader/scripts/ows/validate_org.py",
+      "rev": "7b5bd9a9b96ba6ffb05ef3da8adf0cd5c38203fb",
+      "sha256": "5fc34c79bc16965b31fbe8518d468b41b5954b062ad63138785069b179e36567",
+      "dest": "skills/workflow/scripts/validate_org.py"
+    }
+  ]
+}
