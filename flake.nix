@@ -362,6 +362,7 @@
                 mkdir -p src/.claude-plugin
                 cp ${self}/.claude-plugin/marketplace.json src/.claude-plugin/
                 cp ${self}/flake.nix src/flake.nix
+                cp -r ${self}/nix src/nix
                 cp -r ${self}/organization src/organization
                 chmod -R u+w src
                 patchShebangs src
