@@ -141,7 +141,7 @@
       "source": "./engineering/tools/visualization",
       "strict": true,
       "metadata": {
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     },
     {
@@ -168,7 +168,7 @@
       "source": "./organization",
       "strict": true,
       "metadata": {
-        "version": "8.9.0"
+        "version": "8.9.1"
       }
     },
     {

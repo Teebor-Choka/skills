@@ -54,13 +54,37 @@ def test_csp_header_constant() -> None:
 
 
 def test_safe_svg_tags_constant() -> None:
-    """SAFE_SVG_TAGS must include safe SVG elements plus 'a' and 'image'."""
+    """SAFE_SVG_TAGS must include safe SVG elements plus 'a', 'image', and 'mask'."""
     assert "svg" in SAFE_SVG_TAGS
     assert "a" in SAFE_SVG_TAGS
     assert "image" in SAFE_SVG_TAGS
+    assert "mask" in SAFE_SVG_TAGS
     assert "script" not in SAFE_SVG_TAGS
     assert "foreignobject" not in SAFE_SVG_TAGS
     assert "iframe" not in SAFE_SVG_TAGS
+
+
+def test_d2_edge_label_mask_preserved_and_sanitized() -> None:
+    """D2 emits <mask> knockout rects so arrows do not strike through edge labels."""
+    svg_in = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+  <g>
+    <path d="M 10 50 L 390 50" stroke="#0D32B2" fill="none" mask="url(#d2-12345)"/>
+    <text x="200" y="55" text-anchor="middle">SPIFFE mTLS</text>
+  </g>
+  <mask id="d2-12345" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="100">
+    <rect x="0" y="0" width="400" height="100" fill="white"/>
+    <rect x="150" y="38" width="100" height="24" fill="black"/>
+    <script>alert(1)</script>
+  </mask>
+</svg>"""
+
+    sanitized = sanitize_d2_svg(svg_in)
+    assert "<mask" in sanitized
+    assert 'id="d2-12345"' in sanitized
+    assert 'mask="url(#d2-12345)"' in sanitized
+    assert 'fill="black"' in sanitized
+    assert "<script" not in sanitized
+    assert "alert(" not in sanitized
 
 
 def test_sketch_fonts_and_local_icons_preserved() -> None:

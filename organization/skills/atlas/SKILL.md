@@ -30,8 +30,9 @@ wide horizontal blocks wrap into unreadable text. Pick the smallest tier that st
 3. **Interactive loopback UI (multi-layer zoom, live OWS ledgers, diffs)**: serve the workspace
    through the `organization:status` loopback runtime.
 
-Markdown files committed to Git (`README.md`, `docs/`, PR descriptions) keep standard Mermaid or
-Fireworks SVG where GitHub renders them natively.
+Markdown architecture references and multi-cluster topologies should prefer **D2** (`d2` or
+`nix run nixpkgs#d2 --` when absent from `PATH`) rendered to sanitized SVG/PNG over dense Mermaid
+blocks where arrows and labels collide; keep Mermaid only for simple GitHub-native inline diagrams.
 
 ## When to trigger (and when to skip)
 
@@ -99,4 +100,9 @@ Per-repository Atlas state lives under `.agents/atlas/`. Read
   or diff. Label unapproved items `proposed`.
 - **No wide terminal code**: never paste a wide `flowchart LR` or raw multi-screen Mermaid block
   into terminal chat.
+- **Always inspect rendered figures**: before presenting or embedding any rendered SVG/HTML
+  diagram, rasterize the SVG to PNG (`rsvg-convert` or `nix run nixpkgs#librsvg`) and inspect the
+  PNG with the host's image reader. Check for arrow-through-text overlaps, container-header
+  collisions, avoidable edge crossings, and missing key hosts; wrap edge labels to 2 short lines
+  (<=30 chars/line) and iterate until clean.
 - **Read-only**: rendering a view never mutates repository files, signs a gate, or approves a PR.

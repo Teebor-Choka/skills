@@ -10,8 +10,7 @@ metadata:
 
 # visualize: text into a picture that explains
 
-Builds on the `artifact-diagramming` and `dataviz` skills when the host has them; without them, write Mermaid or
-plain SVG and say so. A visual is one claim made visible. If you cannot state the claim, do not draw.
+Builds on `visualization:d2` (`d2` or `nix run nixpkgs#d2 --`), `artifact-diagramming`, and `dataviz` skills when the host has them; prefer D2 over Mermaid for multi-container architecture and sequence diagrams where edge labels collide with arrows. Without them, write Mermaid or plain SVG and say so. A visual is one claim made visible. If you cannot state the claim, do not draw.
 
 ## Steps
 
@@ -27,7 +26,9 @@ plain SVG and say so. A visual is one claim made visible. If you cannot state th
 7. **Check against the text.** Re-read the source and tick each element. Fix what does not match, delete what has
    no source.
 8. **Render and look** at the output before handing it over. Source that does not render is not delivered.
-   Run the checks in `references/layout-checks.md` on the rendered picture.
+   Rasterize SVG output to PNG (`rsvg-convert` or `nix run nixpkgs#librsvg`) and inspect the PNG with the host's image
+   reader. Run the checks in `references/layout-checks.md` on the rendered picture and iterate until labels, borders,
+   and arrows are clean.
 
 ## Kinds
 

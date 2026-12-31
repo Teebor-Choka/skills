@@ -53,6 +53,7 @@ def test_graph_render_deterministic_private_and_offline(tmp_path: Path, capsys: 
 
     html_text = out_path.read_text(encoding="utf-8")
     assert "prefers-color-scheme: dark" in html_text
+    assert "paint-order: stroke" in html_text
     assert "LLM Gateway" in html_text
     assert "FLOOR" in html_text
     # Zero external network URLs in output (only the W3C SVG XML namespace is allowed)

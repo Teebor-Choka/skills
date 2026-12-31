@@ -10,22 +10,25 @@ Run the automated checks before visual inspection:
 # Full static gate (scan, validate, format check, compile)
 python3 scripts/d2_tool.py check path/to/diagram.d2
 
-# Render interactive HTML viewer
+# Render sanitized SVG, rasterize to PNG, and render interactive HTML viewer
+python3 scripts/d2_tool.py render-svg path/to/diagram.d2 --out /tmp/diagram.svg
+rsvg-convert /tmp/diagram.svg -o /tmp/diagram.png  # or: nix run nixpkgs#librsvg -- /tmp/diagram.svg -o /tmp/diagram.png
 python3 scripts/d2_tool.py render-html path/to/diagram.d2 --out /tmp/diagram.html
 ```
 
 ## Structural and Visual Inspection Checklist
 
-Open the compiled HTML in a browser or inspect the generated SVG output against this checklist:
+Inspect the rasterized PNG with the host's image reader (or open the compiled HTML in a browser) against this checklist before presenting or embedding the diagram:
 
 1. **Hierarchy and containment**:
    - Verify that all child elements reside fully within their enclosing container boundaries.
-   - Confirm container labels do not collide with child node borders.
+   - Confirm container labels do not collide with child node borders or incoming arrows. For nested containers with multiple top-entry arrows, set `label.near: outside-top-left` to move the title clear of vertical edges.
 
 2. **Edge readability and routing**:
-   - Verify that arrows clearly indicate flow direction.
-   - Check that connection labels do not overlap lines or adjacent shapes.
-   - Confirm bidirectional arrows display correctly if specified.
+   - Verify that arrows clearly indicate flow direction and avoid unnecessary crossings (reorder sibling nodes inside containers when two outgoing edges cross).
+   - Check that connection labels do not sit over arrow strokes, container borders, arrowheads, or adjacent shapes.
+   - Keep edge and `sequence_diagram` labels short and wrapped onto 2 lines (`\n`, <=30 chars per line) so D2's `<mask>` knockout stays centered and clear of lifelines and arrowheads.
+   - Confirm bidirectional arrows (`<->`) display cleanly instead of creating long return loops around outer containers.
 
 3. **Dark mode contrast (`terrastruct/d2#831`)**:
    - Click the theme toggle in the HTML viewer header to switch between light mode (theme `0`) and dark mode (theme `200`).
@@ -50,7 +53,5 @@ When automated or visual verification cannot run due to missing dependencies or 
    - Never report success or produce empty files when compilation is skipped.
 
 2. **Headless or terminal-only environments**:
-   - When an interactive browser or image viewer is not available, verify the compiled SVG structure programmatically:
-     - Check exit code 0 from `d2_tool.py check`.
-     - Confirm generated SVG contains valid `<svg>` root and non-empty element tree.
-     - Log the generated artifact path (`file:///tmp/.../diagram.html`) so it can be reviewed when a browser session is available.
+   - When an interactive browser is not available, rasterize the compiled SVG with `rsvg-convert` (`nix run nixpkgs#librsvg`) and inspect the resulting PNG with the host's image reader.
+   - If neither a rasterizer nor an image reader is available, report the visual check as not run, verify exit code 0 from `d2_tool.py check` plus a non-empty `<svg>` root, and log the generated `file:///tmp/.../diagram.html` path for human review.

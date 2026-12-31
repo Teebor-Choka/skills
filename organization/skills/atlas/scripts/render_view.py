@@ -425,7 +425,7 @@ def build_html(title: str, svg_markup: str) -> str:
   svg .node-detail {{ fill: var(--muted); font-size: 11px; }}
   svg .edge {{ fill: none; stroke: var(--edge); stroke-width: 1.6; }}
   svg .arrow-head {{ fill: var(--edge); }}
-  svg .edge-label {{ fill: var(--muted); font-size: 11px; }}
+  svg .edge-label {{ fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }}
 </style>
 </head>
 <body>

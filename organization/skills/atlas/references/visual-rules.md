@@ -30,9 +30,15 @@ changes into schematics a human can scan in seconds.
    - Emit a 3-line summary in terminal chat plus the clickable `file://` link.
    - Reuse `fireworks-tech-graph` (`fireworks.py render` + `export-html`) when an editable
      Fireworks JSON (`topology.json`) already exists.
-3. **Markdown / GitHub PRs**:
-   - Emit valid Mermaid (explicit single edges; avoid `&` chained edges that older parsers reject)
-     or a Fireworks SVG attachment.
+3. **Architecture references & Markdown docs**:
+   - Prefer **D2** (`--layout elk`, resolved from `PATH` or `nix run nixpkgs#d2 --`) compiled to
+     sanitized SVG/PNG for multi-cluster topologies, layered systems, and dense sequence flows
+     where Mermaid routes labels across arrows. Keep Mermaid only for small GitHub-native diagrams.
+   - Always rasterize rendered SVGs to PNG (`rsvg-convert` or `nix run nixpkgs#librsvg`) and
+     inspect the PNG with the host's image reader before sharing or embedding: verify zero
+     arrow-through-text overlaps, zero container-title collisions (use `label.near: outside-top-left`
+     when multiple vertical edges enter a container), concise 2-line edge labels (<=30 chars/line),
+     and every required host or trust boundary present.
 
 ## Modes (`/organization:visual-mode`)
 

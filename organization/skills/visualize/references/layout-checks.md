@@ -10,8 +10,10 @@ adapted from yizhiyanhua-ai/fireworks-tech-graph and nicobailon/visual-explainer
 - **At most 2 bends per arrow.** A longer route means the layout is wrong.
 - **Space.** Keep at least 40 px between nodes and 20 px inside a container, so labels do not
   touch borders.
-- **Labels fit.** No clipped or ellipsized text. An arrow label must not sit on another arrow
-  or node. Shorten the label before shrinking the font.
+- **Labels fit.** No clipped or ellipsized text. An arrow label must not sit on its own arrow
+  stroke, another arrow, a container title, or a node. Shorten and wrap edge labels onto 2 short
+  lines (`\n`, <=30 chars/line) before shrinking the font, and inspect the rasterized PNG
+  (`rsvg-convert` / `nix run nixpkgs#librsvg`) to verify.
 - **Draw the difference, not the name.** Show what changes between two states, not two
   boxes labelled with the state names.
 - **State in shape, not color alone.** A reader with a grayscale print must still tell
