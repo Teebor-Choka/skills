@@ -996,7 +996,8 @@ def _dismissals(run: Run, cluster: Mapping[str, Any], wanted: list[str] | None, 
     for node_id in wanted if wanted is not None else sorted(entries):
         item = run.state["items"].get(node_id)
         if item is None or node_id not in fingerprints:
-            raise SessionError(f"{nodes.label(node_id)} cannot be dismissed: the run holds no verdict key for it",
+            raise SessionError(f"{nodes.label(node_id)} cannot be dismissed: the run holds no verdict key for it "
+                               "(a run saved by an older version has none: `finish`, then `start` again)",
                                "no-fingerprint")
         out.append(verdicts.make_record(
             item=node_id, kind=kind, cluster=cluster["type"], fingerprint=fingerprints[node_id],
