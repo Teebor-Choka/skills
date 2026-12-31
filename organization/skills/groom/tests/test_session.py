@@ -471,6 +471,31 @@ def test_analyze_fails_naming_the_item_on_a_secret(h):
     assert node("35") in str(err.value) and SECRET not in str(err.value)
 
 
+def test_analyze_fails_naming_the_item_on_a_secret_in_a_comment(h):
+    """INV-9: comment bodies reach the saved run state, so they are scanned like title and description."""
+    h.fake.inject_edit("35", comments=[{"body": f"key for testing: {SECRET}", "at": NOW}])
+    run = h.prepare()
+    items = session.collect(run, h.execute)
+    with pytest.raises(session.SessionError) as err:
+        session.analyze(run, items)
+    assert err.value.rule == "secret-in-comment"
+    assert node("35") in str(err.value) and SECRET not in str(err.value)
+
+
+def test_rerun_after_apply_adds_no_stale_proposal_for_a_touched_item(h):
+    """INV-14: groom's own change block must not make the item look stale on the next run."""
+    run = h.prepare("write")
+    analysis = session.analyze(run, session.collect(run, h.execute))
+    decided = [session.decide(run, cluster_of(analysis, "54"), "accept")]
+    session.approval_summary(run, decided)
+    session.apply_decisions(run, decided, h.execute, conflict_errors=(ft.VersionConflict,))
+    session.finish(run)
+    nxt = h.prepare()
+    again = session.analyze(nxt, session.collect(nxt, h.execute))
+    proposals = [p for c in again["clusters"]["clusters"] for p in c["proposals"] if p["item"] == node("54")]
+    assert not any("looks stale" in str(p.get("after")) for p in proposals)
+
+
 # ---- present, decide ----------------------------------------------------------------------------------
 
 

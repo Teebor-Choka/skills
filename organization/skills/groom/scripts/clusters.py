@@ -26,6 +26,8 @@ DEFAULT_PAGE_SIZE = 25
 
 DUPLICATE = "duplicate-candidate"
 STALE = "stale"
+STALE_COMMENT = "Groom: this item looks stale. Please confirm it is still needed or update it."
+UNKNOWN_FRESHNESS = ("no activity timestamp", "activity is not a valid")
 UNVERIFIED = "unverified-ref"
 UNMATCHED = "unmatched-mirror"
 NO_PARENT = "no-parent"
@@ -76,6 +78,14 @@ def _normalize(raw: Any) -> dict[str, Any]:
 
 def _names(rec: Mapping[str, Any]) -> set[str]:
     return {name for name, _ in rec["flags"]}
+
+
+def _known_stale(rec: Mapping[str, Any], carried: frozenset[str]) -> bool:
+    """A stale flag that earns a stale placement: its age is measured, or groom already called the item
+    stale (`carried`, so it stays in its batch while the comment sits there). Unknown freshness otherwise
+    stays a flag only: groom's own write hid the real age, and a "looks stale" comment on an item groom just
+    fixed would repeat on every run (INV-14)."""
+    return any(n == STALE and (rec["id"] in carried or not e.startswith(UNKNOWN_FRESHNESS)) for n, e in rec["flags"])
 
 
 def _evidence(rec: Mapping[str, Any], names: Iterable[str]) -> str:
@@ -170,6 +180,7 @@ def build_clusters(
     deferred_ids: Iterable[str] = (),
     pairs: Sequence[Mapping[str, Any]] | None = None,
     parent_hints: Mapping[str, str] | None = None,
+    stale_carried: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Cluster the flagged nodes.
 
@@ -177,6 +188,7 @@ def build_clusters(
     `page_size`: at most this many items per page; a cluster above it is split into parts, except a duplicate set.
     `deferred_ids`: ask-later ids for this run; a flagged node among them is listed under `deferred` and nowhere else.
     `pairs`: the `{a, b}` duplicate pairs from `checks.duplicate_candidates`; without them the flags' evidence is parsed.
+    `stale_carried`: ids groom already commented as stale; their unknown-freshness stale flag still places them.
     `parent_hints`: `{orphan id: parent id}`; a hint inside the item's candidates becomes a move proposal.
     """
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
@@ -188,6 +200,7 @@ def build_clusters(
         raise ValueError(f"node {label(dup[0])} appears more than once; each node id is one node")
     deferred_set = set(deferred_ids)
     hints = dict(parent_hints or {})
+    carried = frozenset(stale_carried)
 
     deferred: list[dict[str, Any]] = []
     queue: list[dict[str, Any]] = []
@@ -215,7 +228,7 @@ def build_clusters(
         parent = recs.get(rec["parent"]) if rec["parent"] else None
         if node_id in dup_of:
             home = ("duplicate-set", dup_of[node_id][0])
-        elif STALE in names:
+        elif _known_stale(rec, carried):
             home = ("stale-batch", "")
         elif names & set(REWRITE_FLAGS) and parent is not None and parent["kind"] == "epic" and not parent["mirror_of"]:
             home = ("epic-children", parent["id"])
@@ -296,7 +309,7 @@ def _cluster(
             made = [_comment(node_id, f"Groom: possible duplicate of {others}. Decide whether to merge or keep.", "possible duplicate", evidence)]
         elif ctype == "stale-batch":
             evidence = _evidence(rec, {STALE, UNVERIFIED})
-            made = [_comment(node_id, "Groom: this item looks stale. Please confirm it is still needed or update it.", "likely abandoned", evidence)]
+            made = [_comment(node_id, STALE_COMMENT, "likely abandoned", evidence)]
         elif ctype in ("epic-children", "unclear"):
             wanted = REWRITE_FLAGS if ctype == "epic-children" else UNCLEAR_FLAGS
             evidence = _evidence(rec, wanted)

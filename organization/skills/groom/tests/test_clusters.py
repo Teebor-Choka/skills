@@ -616,3 +616,17 @@ def test_a_mirror_epic_in_the_same_scope_is_never_an_orphan_candidate():
     (orphans,) = by_type(result, "orphans")
     assert f"{SCOPE}/ENG-3" not in orphans["candidates"][nid(1)]
     assert orphans["candidates"][nid(1)] == [EPIC, EPIC_B, PROJECT] and orphans["proposals"] == []
+
+
+def test_unknown_freshness_is_a_flag_but_never_a_stale_cluster():
+    """INV-14: an item whose age cannot be read (groom's own comment was the last write) must not be
+    proposed a "looks stale" comment on every run."""
+    unknown = node(1, [], parent=EPIC)
+    unknown["flags"] = [("stale", "no activity timestamp recorded, so freshness cannot be verified")]
+    unknown["flags"] = [{"name": n, "evidence": e} for n, e in unknown["flags"]]
+    measured = node(2, ["stale"])
+    result = build([unknown, measured])
+    assert item_ids(by_type(result, "stale-batch")[0]) == [nid(2)]
+    assert nid(1) not in [i for c in result["clusters"] if c["type"] == "stale-batch" for i in item_ids(c)]
+    carried = build([unknown, measured], stale_carried=[nid(1)])  # groom already called it stale
+    assert item_ids(by_type(carried, "stale-batch")[0]) == [nid(1), nid(2)]

@@ -630,6 +630,18 @@ def _read_docs(run: Run, known: Mapping[str, str]) -> list[dict[str, Any]]:
     return list(docs.values())
 
 
+def _refuse_secret_comments(items: Sequence[Mapping[str, Any]]) -> None:
+    """INV-9: comment bodies reach the saved run state, and the snapshot scan never sees them, so scan
+    them here. The error names the item, never the value."""
+    for item in items:
+        for comment in item.get("comments") or []:
+            body = comment.get("body") if isinstance(comment, Mapping) else None
+            kinds = secretscan.scan_text(body) if isinstance(body, str) else []
+            if kinds:
+                raise SessionError(f"item {nodes.label(item.get('node_id'))}: secret-shaped string ({kinds[0]}) "
+                                   "in a comment; value not shown", "secret-in-comment")
+
+
 def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """Segments, mirror pairs, quality checks, the snapshot (with doc nodes from the manifest's sources
     when `docs` is None) and the clusters. Proposals already in place are dropped (INV-14); items with
@@ -640,6 +652,7 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     could tell whether one is already there (INV-14). A single reply without comments keeps them; the
     change engine refuses those writes (`no-comments`) after its own read."""
     run.steps.append("analyze")
+    _refuse_secret_comments(items)
     manifest = run.manifest
     now = run.now or datetime.now(timezone.utc).isoformat()
     closed = {i["node_id"] for i in items if i.get("state") == "closed"}
@@ -660,8 +673,10 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     for n in check_nodes:
         n["flags"] = flags.get(n["id"], [])
     deferred = sorted(i["node_id"] for i in items if _has_marker(i) and i["node_id"] not in closed)
+    carried = [i["node_id"] for i in items if any(isinstance(c, Mapping) and c.get("body") == clusters_mod.STALE_COMMENT
+                                                    for c in i.get("comments") or [])]
     built = clusters_mod.build_clusters([n for n in check_nodes if n["id"] not in closed], deferred_ids=deferred,
-                                        pairs=pairs)
+                                        pairs=pairs, stale_carried=carried)
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
     blind = 0
