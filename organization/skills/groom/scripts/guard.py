@@ -90,6 +90,9 @@ SESSION_SOURCE = "session"
 # channel trusts its own reads only: the hook passes `trusted_sources=(HOOK_SOURCE,)` and the executor
 # `(SESSION_SOURCE,)`, so a read the executor made never unlocks a write the agent runs itself.
 TRUSTED_READ_SOURCES = (HOOK_SOURCE, SESSION_SOURCE)
+# Ops only the session's own executor may run (a revert's inverse). The agent's own tool call arrives on the
+# hook channel, which is refused them: a revert is approved per item, a raw call is approved by no one.
+REVERT_ONLY_OPS = ("clear_parent",)
 # Placeholders that name an item of the tracker: in a `gh` form each binds only an `item_pattern` match
 # (a bare issue number for GitHub, never a URL or an `owner/repo#n` reference).
 _ITEM_REFS = ("item", "parent")
@@ -499,6 +502,8 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
     if not active:
         return _deny("no-guard-marker", f"{op} needs write mode: no active groom run")
 
+    if op in REVERT_ONLY_OPS and trusted == (HOOK_SOURCE,):
+        return _deny("revert-only", f"{op} is made by a revert through the session, never by a raw call")
     item = bound.get("item")
     bare = "" if item is None else str(item)
     key = scoped_key(scope, bare)

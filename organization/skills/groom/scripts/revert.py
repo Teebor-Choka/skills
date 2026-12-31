@@ -184,7 +184,7 @@ def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_r
         for f, (first, last, op) in _fold(records).items():
             if first == last:
                 continue
-            if first is None and op in ("set_parent", "clear_parent"):
+            if first is None and op == "set_parent" and f == "parent":
                 # an adopted orphan: the inverse removes its parent, the one value an op may clear
                 plan.proposals.append(Proposal.new(
                     run_id=revert_run_id, item=key, op="clear_parent", field=f, before=last, after=None, cluster=None,

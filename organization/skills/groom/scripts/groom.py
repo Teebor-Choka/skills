@@ -183,7 +183,7 @@ def _decision_in(raw: Mapping[str, Any]) -> dict[str, Any]:
     props = []
     for p in raw["proposals"]:
         prop = changes.Proposal(**dict(p, evidence=tuple(p.get("evidence") or ())))
-        if not prop.intact():
+        if not prop.intact() or (prop.op in changes.REVERT_ONLY and raw["answer"] != "revert"):
             raise Refused(CORRUPT)
         props.append(prop)
     return {"decision_id": raw["decision_id"], "cluster": raw["cluster"], "answer": raw["answer"], "proposals": props,

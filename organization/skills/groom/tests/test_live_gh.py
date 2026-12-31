@@ -793,3 +793,18 @@ def test_clear_parent_renders_only_in_write_mode(tmp_path, gh):
     run = prepare(tmp_path)  # read-only
     with pytest.raises(session.ReadOnlyError):
         session._render(run, "clear_parent", SCOPE, item="54")
+
+
+def test_an_edit_answer_cannot_move_an_item_under_something_that_is_not_a_parent_in_its_scope(tmp_path, gh):
+    run = prepare(tmp_path)
+    session.analyze(run, session.collect(run, session.GhExecutor(run)))
+    cluster = next(c for c in run.state["analysis"]["clusters"]["clusters"] if len(c["items"]) > 1)
+    first, second = cluster["items"][0]["id"], cluster["items"][1]["id"]
+    for target in ("tracker:someone-else/other-repo/4", "doc:notes/4", first, "tracker:example-owner/example-repo/9999"):
+        with pytest.raises(session.SessionError) as err:
+            session.decide(run, cluster, session.edit([{"op": "set_parent", "item": first, "field": "parent",
+                                                        "after": target}]))
+        assert err.value.rule == "bad-parent", target
+    ok = session.decide(run, cluster, session.edit([{"op": "set_parent", "item": first, "field": "parent",
+                                                     "after": second}]))
+    assert [(p.op, p.after) for p in ok["proposals"]] == [("set_parent", second.rsplit("/", 1)[-1])]

@@ -175,6 +175,9 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             here = f"{where}.ops.{op}"
             kinds = [k for k in ("tool", "argv", "api") if k in spec]
             expected = ["tool"] if t["name"] == "mcp" else ["argv", "api"]
+            if op == "clear_parent" and not (t["name"] == "gh" and kinds == ["argv"]):
+                errors.append(f"{here}: clear_parent is a gh argv form only (it is the one op that removes)")
+                continue
             if len(kinds) != 1 or kinds[0] not in expected:
                 errors.append(f"{here}: needs exactly one of {' or '.join(expected)}")
                 continue

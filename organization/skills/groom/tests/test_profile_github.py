@@ -1152,3 +1152,40 @@ def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_they_never_ra
     assert "unverified" not in gh_ops["set_parent"] and "unverified" not in gh_ops["clear_parent"]
     text = PROFILE_PATH.read_text(encoding="utf-8")
     assert "NOT run against a live repo" in text  # INV-13: what is not verified is said so
+
+
+# ---- review findings: clear_parent is a revert's op, on every channel -------------------------------------------
+
+
+def test_the_agents_own_gh_call_can_never_remove_a_parent_only_the_executor_channel_can(tmp_path, profile):
+    """The hook channel (the agent's own Bash call) is denied `clear_parent` whatever it has read; a revert runs
+    through the session executor, which trusts its own reads."""
+    call = gh(f"gh issue edit 20 {REPO_FLAG} --remove-parent")
+    run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    hooked = guard.decide(call, profile, run, trusted_sources=(guard.HOOK_SOURCE,))
+    assert (hooked["decision"], hooked["rule"]) == ("deny", "revert-only")
+    payload = {"tool_name": "Bash", "tool_input": {"command": call["command"]}, "hook_event_name": "PreToolUse",
+               "session_id": SESSION}
+    out = guard.hook_main(json.dumps(payload), {"GROOM_STATE_DIR": str(tmp_path)})
+    assert "revert-only" in out
+    run_session = start_run(tmp_path / "s", profile, "gh", server=SERVER, scope=SCOPE, reads=["20"],
+                            wire_item=gh_wire_item, base=OWN)
+    for state in run_session["read_set"].values():
+        state["source"] = guard.SESSION_SOURCE  # what GhExecutor records for its own reads
+    assert guard.decide(call, profile, run_session, trusted_sources=(guard.SESSION_SOURCE,))["decision"] == "allow"
+
+
+def test_a_profile_may_declare_clear_parent_only_as_a_gh_argv_form():
+    doc = load()
+    mcp_t = _transport(doc, "mcp")
+    mcp_t["ops"]["clear_parent"] = {"tool": "issue_write", "params": {"method": "update", "owner": "{owner}",
+                                                                      "repo": "{repo}", "issue_number": "{item}"}}
+    with pytest.raises(pf.ProfileError, match="clear_parent"):
+        pf.validate_profile(doc)
+    doc = load()
+    gh_t = _transport(doc, "gh")
+    gh_t["ops"]["clear_parent"] = {"api": {"method": "POST", "path": "repos/{owner}/{repo}/issues/{item}/labels"}}
+    gh_t["allow"] = [f for f in gh_t["allow"] if f != EDIT + ["--remove-parent"]] + [
+        {"api": {"method": "POST", "path": "repos/{owner}/{repo}/issues/{item}/labels"}}]
+    with pytest.raises(pf.ProfileError, match="clear_parent"):
+        pf.validate_profile(doc)

@@ -916,6 +916,18 @@ def _proposal(run: Run, cluster_id: str, p: Mapping[str, Any], decision_id: str 
         raise SessionError(str(err), "unknown-field") from None
 
 
+def _check_parent(run: Run, item: str, target: Any) -> None:
+    """An `edit` move names a parent the run read, in the item's own scope, that is not the item and not a
+    synced mirror: a key outside the run would otherwise read as a different issue of this repo."""
+    known = run.state["items"].get(target) if isinstance(target, str) else None
+    mine = run.state["items"].get(item)
+    if known is None or mine is None or target == item or known.get("scope") != mine.get("scope") \
+            or known.get("mirror_of") or known.get("state") == "closed":
+        raise SessionError(f"{nodes.label(target)} is not a parent this run can move {nodes.label(item)} under: it "
+                           "must be another open item the run read, in the same scope, never the item itself or a "
+                           "synced mirror", "bad-parent")
+
+
 def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, Any]]) -> None:
     members = {i["id"] for i in cluster.get("items", [])}
     for p in proposals:
@@ -929,6 +941,8 @@ def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, 
             raise SessionError("a rewrite changes the title or the description only", "unknown-field")
         if p.get("after") is None:
             raise SessionError("a proposal needs an after value; no op clears a field", "no-after")
+        if p["op"] == "set_parent":
+            _check_parent(run, p["item"], p["after"])
         for n in run.state["analysis"]["snapshot"]["nodes"]:
             if n["id"] == p["item"]:
                 try:

@@ -36,8 +36,11 @@ TIERS = ("additive", "rewrite", "move")
 OP_TIER = {"comment": "additive", "add_label": "additive", "add_link": "additive", "edit_text": "rewrite",
            "set_parent": "move", "clear_parent": "move"}
 # `clear_parent` removes a parent (`gh issue edit --remove-parent`). It exists to undo a move that gave an
-# orphan its first parent, so only a revert makes it: no cluster proposes it and an `edit` answer is refused.
-REVERT_ONLY = ("clear_parent",)
+# orphan its first parent, so only a revert makes it, enforced in four places: a proposal of it takes no cluster
+# (`Proposal.new`, so `cluster_proposal` and a cluster approval cannot reach it), an `edit` answer is refused
+# (`session._check_edit`), the profile validator accepts it only as the exact gh argv form, and the guard
+# denies it on the hook channel, the agent's own call (`guard.REVERT_ONLY_OPS`).
+REVERT_ONLY = guard.REVERT_ONLY_OPS
 # The field each op may write (the name the normalized item and the change record use). A rewrite never
 # reaches labels or the parent, and a move never records a text field as its before-value.
 FIELDS = {"comment": ("comments",), "add_label": ("labels",), "add_link": ("links",),
@@ -104,8 +107,8 @@ class Proposal:
         if tier is not None and tier != OP_TIER[op]:
             raise ProposalError(f"op {op} is tier {OP_TIER[op]}, not {tier}")
         tier = OP_TIER[op]
-        if op == "clear_parent" and after is not None:
-            raise ProposalError("clear_parent clears the parent: its after value is None")
+        if op in REVERT_ONLY and (after is not None or cluster is not None):
+            raise ProposalError(f"{op} is made by a revert: its after value is None and it belongs to no cluster")
         item = str(item)
         pid = cls.content_id(run_id, item, op, field, before, after, tier, cluster)
         return cls(pid, run_id, item, op, field, before, after, tier, reason, tuple(evidence), cluster)
@@ -144,6 +147,8 @@ def cluster_proposal(p: Mapping[str, Any], *, cluster_id: str | None, run_id: st
     op = p.get("op")
     if op not in OP_TIER:
         raise ProposalError(f"unknown op {op}")
+    if op in REVERT_ONLY:
+        raise ProposalError(f"{op} comes from a revert, not from a cluster")
     key = item_key_of(p["item"])
     after = item_key_of(p["after"]) if op == "set_parent" and isinstance(p.get("after"), str) else p.get("after")
     before = None if OP_TIER[op] == "additive" else before_of(key, p.get("field"))
@@ -227,7 +232,8 @@ def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
     if items:  # a per-item record overrides a cluster approval, both ways; the last one wins
         last = items[-1]
         return last if proposal.id in _ids(last, "approved") else None
-    if proposal.tier == "move" and move_granularity == "cluster" and proposal.cluster is not None:
+    if proposal.tier == "move" and move_granularity == "cluster" and proposal.cluster is not None \
+            and proposal.op not in REVERT_ONLY:
         return next((a for a in mine if a.get("granularity") == "cluster" and a.get("cluster") == proposal.cluster
                      and proposal.id in _ids(a, "approved") and proposal.id not in _ids(a, "rejected")), None)
     return None
@@ -302,7 +308,7 @@ VALUE_BINDING: dict[tuple[str, str], dict[str, Callable[[Proposal, Mapping[str, 
 
 def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[str, Any]) -> dict[str, Any]:
     """The render values of `p` against the read `item`. Raises Unsupported when the contract cannot
-    express it: no op clears a value, and edit_text needs both text fields from the read."""
+    express it: no op clears a value (but `clear_parent`, a revert's), and edit_text needs both text fields."""
     if p.op == "clear_parent":
         return {"item": p.item, "version": item.get("version")}
     if p.after is None:

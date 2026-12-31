@@ -299,7 +299,8 @@ transports:
             "{parent}",
           ]
       # Only a revert makes this: it undoes a move that gave an orphan its first parent. `--remove-parent` is
-      # the one `--remove-*` flag the profile allows (tracker_profile.py checks the form exactly).
+      # the one `--remove-*` flag the profile allows (tracker_profile.py accepts the exact gh argv form only; the
+      # guard denies it on the agent's own call and allows it on the session executor, a revert's channel).
       clear_parent:
         argv:
           [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]

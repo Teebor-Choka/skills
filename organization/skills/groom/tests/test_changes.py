@@ -1025,3 +1025,27 @@ def test_lock_timeout_is_bounded(tmp_path, timeout):
 def test_lock_dir_is_private(tmp_path):
     runlock.acquire(SCOPE, "r1", state_dir=tmp_path, now=NOW)
     assert oct((tmp_path / runlock.LOCK_DIR).stat().st_mode & 0o777) == "0o700"
+
+
+# ---- review findings: clear_parent is made by a revert and approved per item ----------------------------------
+
+
+def test_a_clear_parent_cannot_carry_a_cluster_so_no_cluster_approval_covers_it():
+    with pytest.raises(changes.ProposalError, match="cluster"):
+        changes.Proposal.new(run_id="r", item="10", op="clear_parent", field="parent", before="3", after=None,
+                             cluster="c1")
+    p = changes.Proposal.new(run_id="r", item="10", op="clear_parent", field="parent", before="3", after=None)
+    forged = changes.Proposal(**dict(p.to_dict(), cluster="c1", evidence=(), id=changes.Proposal.content_id(
+        "r", "10", "clear_parent", "parent", "3", None, "move", "c1")))
+    assert forged.intact()
+    cluster_approval = {"decision_id": "d", "tier": "move", "granularity": "cluster", "cluster": "c1",
+                        "approved": [forged.id], "rejected": []}
+    assert changes.approval_for(forged, [cluster_approval]) is None
+    assert changes.approval_for(p, [changes.approve_item(p, "d")]) is not None
+
+
+def test_a_cluster_proposal_dict_cannot_name_clear_parent():
+    with pytest.raises(changes.ProposalError, match="revert"):
+        changes.cluster_proposal({"op": "clear_parent", "item": "x/10", "field": "parent", "after": None},
+                                 cluster_id="c1", run_id="r", item_key_of=lambda n: n.rsplit("/", 1)[-1],
+                                 before_of=lambda k, f: "3")

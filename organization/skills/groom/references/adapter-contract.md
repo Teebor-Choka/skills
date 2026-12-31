@@ -94,7 +94,9 @@ scope. A template may not name a forbidden field, nor a key named like a removal
 `removed*`, any spelling): no op removes anything, with one exception: the gh-only op `clear_parent`
 is exactly `gh issue edit {item} --repo {owner}/{repo} --remove-parent` and the validator refuses it in any
 other shape (`--remove-parent=false`, extra flags, another `--remove-*`). Only `revert.plan_revert` makes it,
-to undo a move that gave an orphan its first parent; no cluster proposes it and an `edit` answer is refused.
+to undo a move that gave an orphan its first parent; no cluster proposes it, a proposal of it takes no cluster, an `edit`
+answer is refused, the validator accepts it only as that gh argv form, and the guard denies it (`revert-only`) on the hook
+channel, the agent's own call: only the session's executor runs it.
 
 How an op's values bind to the placeholders is the change engine's `changes.write_values`, keyed by
 (profile name, transport) in `changes.VALUE_BINDING` next to the session's response normalization:
