@@ -38,7 +38,8 @@ to the read issue (for example by recording the response's `id` next to the numb
 ("Set the parent issue by number or URL") and names the child by number, so the guard can bind it. The op is
 enabled, but that is confirmed from the CLI help only: it has not run against a live repo, so whether it
 replaces an existing parent and the first gh version with the flag are unconfirmed. Groom proposes it for an
-orphan (an item with no parent), so a replace is not what it relies on. Run the first live move on a scratch
+orphan (an item with no parent); an `edit` answer or a revert can also send it for an item that has one, and
+what gh does there (replace or refuse) is unconfirmed. Run the first live move on a scratch
 issue. The `{parent}` value is bound to `item_pattern`, a bare issue number, so a URL or an `owner/repo#n`
 reference for another repo is refused by the guard. This replaces the `gh api` form the spec text expected: that
 path needs the child's internal id and an integer body field, and the guard refuses typed (`-F`) fields.

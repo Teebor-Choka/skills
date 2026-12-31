@@ -284,8 +284,8 @@ transports:
       # NOT run against a live repo: whether it replaces an existing parent is unconfirmed, and so is the
       # first gh version with the flag. It names the child by number, which the guard binds. The guard binds
       # {parent} to item_pattern, like {item}: a bare issue number, never a URL. Groom proposes it for an
-      # item that has no parent, so a replace is not what it relies on. The first live move belongs on a
-      # scratch issue (references/adapters-github-linear.md, open items).
+      # item with no parent; an `edit` answer or a revert can also send it for an item that has one, and what
+      # gh does there (replace or refuse) is unconfirmed. The first live move belongs on a scratch issue (references/adapters-github-linear.md, open items).
       set_parent:
         argv:
           [
