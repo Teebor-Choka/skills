@@ -4,6 +4,7 @@ components and has no docs/components/ is flagged, unless `docs.components.adopt
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import validate_docs  # noqa: E402  (path wired in conftest.py)
 from docs_helpers import cargo_member, cargo_workspace, policy, write, write_page
@@ -91,6 +92,7 @@ def test_validator_copied_alone_still_passes_a_multi_component_repo(make_repo, t
     lone = tmp_path / "lone"
     lone.mkdir()
     shutil.copy(SCRIPT, lone / "validate_docs.py")
+    shutil.copy(Path(SCRIPT).parent / "d2_cli.py", lone / "d2_cli.py")
     run = subprocess.run([sys.executable, str(lone / "validate_docs.py"), str(two_crates(make_repo))],
                          capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stdout + run.stderr

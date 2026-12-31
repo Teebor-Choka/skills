@@ -31,11 +31,18 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import d2_cli
 
 # --- contract constants (references/contract.md) -----------------------------
 
@@ -256,7 +263,11 @@ class ToolError(Exception):
 # --- per-project validation --------------------------------------------------
 
 
-def validate_project(project_path: Path, project_label: str | None = None) -> list[Finding]:
+def validate_project(
+    project_path: Path,
+    project_label: str | None = None,
+    allow_missing_d2: bool = False,
+) -> list[Finding]:
     project = project_label or project_path.name or str(project_path)
     findings: list[Finding] = []
     docs = project_path / "docs"
@@ -271,6 +282,9 @@ def validate_project(project_path: Path, project_label: str | None = None) -> li
     overview = docs / "overview.md"
     decisions = docs / "decisions"
     index = decisions / "README.md"
+
+    fmt_mode, diag_dir_rel = _diagram_policy(project_path)
+    d2_cache: dict[Path, list[Finding]] = {}
 
     # --- tree --------------------------------------------------------------
     if not overview.is_file():
@@ -360,7 +374,9 @@ def validate_project(project_path: Path, project_label: str | None = None) -> li
     # --- project value must be identical across all docs -------------------
     findings.extend(_check_name_divergence(project, name_values))
     if comp_dir.is_dir():
-        findings.extend(_check_components(project, project_path, component_pages))
+        findings.extend(_check_components(
+            project, project_path, component_pages, fmt_mode, diag_dir_rel, allow_missing_d2, d2_cache
+        ))
     else:
         findings.extend(_check_adoption(project, project_path))
 
@@ -393,12 +409,34 @@ def validate_project(project_path: Path, project_label: str | None = None) -> li
     # --- AGENTS.md pointer -------------------------------------------------
     findings.extend(_check_agents(project, project_path))
 
-    # --- diagrams (per the doc-kind table) ---------------------------------
+    # --- diagrams (format-aware: D2 modes or Mermaid) ----------------------
     for spec in present_specs:
         text = texts.get(docs / spec.relpath)
-        if spec.requires_mermaid and text is not None and not _has_mermaid_block(text):
-            findings.append(Finding(project, f"docs/{spec.relpath}", "diagram",
-                                    f"{spec.relpath} has no ```mermaid block with a body"))
+        if spec.requires_mermaid and text is not None:
+            findings.extend(_check_doc_diagram(
+                project,
+                f"docs/{spec.relpath}",
+                text,
+                project_path,
+                fmt_mode,
+                diag_dir_rel,
+                allow_missing_d2,
+                d2_cache,
+            ))
+
+    # --- gitignore and tracked generated checks -----------------------------
+    findings.extend(_check_gitignore(project, project_path))
+    findings.extend(_check_generated_tracked(project, project_path))
+
+    # --- all diagrams in diagrams_dir ---------------------------------------
+    if fmt_mode in ("d2-sketch", "d2-clean"):
+        diag_dir = project_path / diag_dir_rel
+        if diag_dir.is_dir():
+            for d2_file in sorted(diag_dir.rglob("*.d2")):
+                d2_rel = d2_file.relative_to(project_path).as_posix()
+                findings.extend(_validate_single_d2(
+                    project, d2_rel, d2_file.resolve(), project_path, allow_missing_d2, d2_cache
+                ))
 
     # --- secrets (checked docs only; kind reported, value never echoed) ----
     for path, text in texts.items():
@@ -650,6 +688,244 @@ def _check_agents(project: str, project_path: Path) -> list[Finding]:
     ]
 
 
+def _diagram_policy(project_path: Path) -> tuple[str, str]:
+    """Return (format_mode, diagrams_dir_rel) from .agents/policy.md or defaults."""
+    fmt = "d2-sketch"
+    diag_dir = "docs/diagrams"
+    policy_path = project_path / ".agents" / "policy.md"
+    if not policy_path.is_file():
+        return fmt, diag_dir
+
+    try:
+        text = policy_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return fmt, diag_dir
+
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return fmt, diag_dir
+
+    fm_lines = []
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        fm_lines.append(line)
+
+    curr_section: list[str] = []
+    for line in fm_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in line:
+            continue
+        indent = len(line) - len(line.lstrip())
+        key, _, val = line.partition(":")
+        key = key.strip().strip("\"'")
+        val = val.strip().split("#", 1)[0].strip().strip("\"'")
+
+        level = indent // 2
+        curr_section = curr_section[:level]
+        curr_section.append(key)
+        full_key = ".".join(curr_section)
+
+        if full_key == "docs.diagrams.format" or key == "docs.diagrams.format":
+            if val in ("d2-sketch", "d2-clean", "mermaid"):
+                fmt = val
+        elif full_key == "docs.diagrams.dir" or key == "docs.diagrams.dir":
+            if val:
+                diag_dir = val.strip().strip("/")
+
+    return fmt, diag_dir
+
+
+def _check_doc_diagram(
+    project: str,
+    rel: str,
+    text: str,
+    project_path: Path,
+    fmt_mode: str,
+    diag_dir_rel: str,
+    allow_missing_d2: bool,
+    d2_cache: dict[Path, list[Finding]],
+) -> list[Finding]:
+    if fmt_mode == "mermaid":
+        if not _has_mermaid_block(text):
+            return [Finding(project, rel, "diagram", "doc has no ```mermaid block with a body")]
+        return []
+
+    # In D2 modes (d2-sketch, d2-clean):
+    diag_links = []
+    for target in LINK_RE.findall(text):
+        clean_target = target.split("#", 1)[0].split("?", 1)[0].strip()
+        if clean_target.endswith(".d2"):
+            diag_links.append((target, clean_target))
+
+    if not diag_links:
+        return [
+            Finding(
+                project,
+                rel,
+                "missing-diagram-ref",
+                f"doc has no relative link to a .d2 diagram in {diag_dir_rel}",
+            )
+        ]
+
+    doc_p = project_path / rel
+    doc_dir = doc_p.parent
+    root_resolved = project_path.resolve()
+    diag_dir_p = (project_path / diag_dir_rel).resolve()
+
+    findings: list[Finding] = []
+    for raw_link, clean_target in diag_links:
+        lower = clean_target.lower()
+        if lower.startswith(("http://", "https://", "ftp://", "//")):
+            findings.append(Finding(
+                project, rel, "diagram-safety",
+                f"diagram link {raw_link!r} is a remote URL; local relative path required",
+            ))
+            continue
+        if clean_target.startswith(("/", "\\")):
+            findings.append(Finding(
+                project, rel, "diagram-safety",
+                f"diagram link {raw_link!r} is an absolute path; relative path required",
+            ))
+            continue
+
+        target_p = (doc_dir / clean_target).resolve()
+        if not target_p.is_relative_to(root_resolved):
+            findings.append(Finding(
+                project, rel, "diagram-safety",
+                f"diagram link {raw_link!r} resolves outside workspace root",
+            ))
+            continue
+        if not target_p.is_relative_to(diag_dir_p):
+            findings.append(Finding(
+                project, rel, "diagram-safety",
+                f"diagram link {raw_link!r} resolves outside {diag_dir_rel}",
+            ))
+            continue
+
+        unresolved = doc_dir / clean_target
+        if unresolved.is_symlink():
+            sym_target = unresolved.resolve()
+            if not sym_target.is_relative_to(root_resolved):
+                findings.append(Finding(
+                    project, rel, "diagram-safety",
+                    f"diagram link {raw_link!r} symlink points outside workspace root",
+                ))
+                continue
+
+        target_rel = target_p.relative_to(root_resolved).as_posix()
+        findings.extend(_validate_single_d2(
+            project, target_rel, target_p, project_path, allow_missing_d2, d2_cache
+        ))
+
+    return findings
+
+
+def _validate_single_d2(
+    project: str,
+    rel: str,
+    target_path: Path,
+    project_path: Path,
+    allow_missing_d2: bool,
+    cache: dict[Path, list[Finding]],
+) -> list[Finding]:
+    if target_path in cache:
+        return cache[target_path]
+
+    out: list[Finding] = []
+    if not target_path.exists():
+        out.append(Finding(project, rel, "missing-diagram-ref", f"diagram file {rel} does not exist"))
+        cache[target_path] = out
+        return out
+
+    if not target_path.is_file():
+        out.append(Finding(project, rel, "missing-diagram-ref", f"diagram {rel} is not a regular file"))
+        cache[target_path] = out
+        return out
+
+    try:
+        if target_path.stat().st_size == 0:
+            out.append(Finding(project, rel, "missing-diagram-ref", f"diagram file {rel} is empty"))
+            cache[target_path] = out
+            return out
+    except OSError:
+        out.append(Finding(project, rel, "unreadable-file", f"cannot stat diagram {rel}"))
+        cache[target_path] = out
+        return out
+
+    try:
+        d2_cli.scan_d2_tree(target_path, project_path, allow_remote_icons=False)
+    except d2_cli.SafetyError as exc:
+        out.append(Finding(project, rel, "diagram-safety", str(exc)))
+        cache[target_path] = out
+        return out
+
+    try:
+        val_res = d2_cli.validate_d2(target_path, project_path)
+        if not val_res.ok:
+            err_msg = "; ".join(val_res.errors) if val_res.errors else "D2 validation failed"
+            out.append(Finding(project, rel, "diagram-syntax", err_msg))
+        fmt_res = d2_cli.fmt_d2(target_path, check_only=True)
+        if not fmt_res.ok or fmt_res.changed:
+            out.append(Finding(project, rel, "diagram-format", f"diagram {rel} is not formatted (run d2 fmt)"))
+    except d2_cli.D2Unavailable:
+        if allow_missing_d2:
+            print(f"warning: d2 is unavailable; skipping d2 validation on {rel}", file=sys.stderr)
+        else:
+            out.append(Finding(project, rel, "d2-unavailable", "d2 binary is unavailable on PATH or via nix run nixpkgs#d2"))
+
+    cache[target_path] = out
+    return out
+
+
+def _check_gitignore(project: str, project_path: Path) -> list[Finding]:
+    gi_path = project_path / ".gitignore"
+    if not gi_path.is_file():
+        return [Finding(project, ".gitignore", "generated-not-gitignored", ".gitignore missing; must ignore docs/generated/")]
+    try:
+        text = gi_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [Finding(project, ".gitignore", "unreadable-file", "cannot read .gitignore")]
+
+    for line in text.splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith("#"):
+            continue
+        pattern = clean.rstrip("/")
+        if pattern.startswith("/"):
+            pattern = pattern[1:]
+        if pattern in ("docs/generated", "docs/generated/*") or pattern.startswith("docs/generated/"):
+            return []
+    return [Finding(project, ".gitignore", "generated-not-gitignored", ".gitignore must ignore docs/generated/")]
+
+
+def _check_generated_tracked(project: str, project_path: Path) -> list[Finding]:
+    git_dir = project_path / ".git"
+    if not git_dir.exists():
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "docs/generated"],
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            tracked = proc.stdout.strip().splitlines()
+            return [
+                Finding(
+                    project,
+                    "docs/generated",
+                    "generated-tracked",
+                    f"docs/generated contains tracked files ({len(tracked)} files); run: git rm -r --cached docs/generated",
+                )
+            ]
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return []
+
+
 # --- component pages -----------------------------------------------------------
 
 
@@ -703,7 +979,16 @@ def _api_identifiers(cell: str) -> list[str]:
     return [tok for span in CODE_SPAN_RE.findall(cell) for tok in API_TOKEN_SPLIT_RE.split(span) if tok]
 
 
-def _check_component_page(project: str, rel: str, text: str) -> tuple[list[Finding], dict | None]:
+def _check_component_page(
+    project: str,
+    rel: str,
+    text: str,
+    project_path: Path,
+    fmt_mode: str,
+    diag_dir_rel: str,
+    allow_missing_d2: bool,
+    d2_cache: dict[Path, list[Finding]],
+) -> tuple[list[Finding], dict | None]:
     out: list[Finding] = []
 
     def add(rule: str, message: str) -> None:
@@ -742,8 +1027,13 @@ def _check_component_page(project: str, rel: str, text: str) -> tuple[list[Findi
         if present != list(COMPONENT_SECTIONS):
             add("component-sections", f"sections are {present}, expected {list(COMPONENT_SECTIONS)} in order")
 
-    if not _has_mermaid_block(text):
-        add("component-mermaid", "page has no ```mermaid block with a body (the Flow diagram)")
+    if fmt_mode == "mermaid":
+        if not _has_mermaid_block(text):
+            add("component-mermaid", "page has no ```mermaid block with a body (the Flow diagram)")
+    else:
+        out.extend(_check_doc_diagram(
+            project, rel, text, project_path, fmt_mode, diag_dir_rel, allow_missing_d2, d2_cache
+        ))
 
     api = next((ln for t, ln in sections if t == "Public API"), [])
     if len(_api_rows(api)) > COMPONENT_API_MAX_ROWS:
@@ -793,11 +1083,21 @@ def _check_adoption(project: str, project_path: Path) -> list[Finding]:
                     "or set docs.components.adopt: false in .agents/policy.md")]
 
 
-def _check_components(project: str, project_path: Path, pages: dict[str, str]) -> list[Finding]:
+def _check_components(
+    project: str,
+    project_path: Path,
+    pages: dict[str, str],
+    fmt_mode: str,
+    diag_dir_rel: str,
+    allow_missing_d2: bool,
+    d2_cache: dict[Path, list[Finding]],
+) -> list[Finding]:
     out: list[Finding] = []
     parsed: dict[str, dict | None] = {}
     for rel, text in pages.items():
-        found, parsed[rel] = _check_component_page(project, rel, text)
+        found, parsed[rel] = _check_component_page(
+            project, rel, text, project_path, fmt_mode, diag_dir_rel, allow_missing_d2, d2_cache
+        )
         out += found
 
     mod = _components_module()
@@ -899,6 +1199,8 @@ def _run(argv: list[str] | None) -> int:
     parser.add_argument("--all", action="store_true",
                         help="treat path as a root and validate every project under it")
     parser.add_argument("--json", action="store_true", help="machine-readable findings")
+    parser.add_argument("--allow-missing-d2", action="store_true",
+                        help="skip d2 validation error when d2 executable is missing (warning only)")
     args = parser.parse_args(argv)
 
     root = Path(args.path)
@@ -918,7 +1220,7 @@ def _run(argv: list[str] | None) -> int:
             label = project_path.relative_to(root).as_posix()
         else:
             label = project_path.name or str(project_path)
-        findings = validate_project(project_path, project_label=label)
+        findings = validate_project(project_path, project_label=label, allow_missing_d2=args.allow_missing_d2)
         all_findings.extend(findings)
         per_project.append((label, len(findings)))
 

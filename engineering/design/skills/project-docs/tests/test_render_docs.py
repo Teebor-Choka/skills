@@ -156,7 +156,7 @@ def test_component_section_has_purpose_and_derived_used_by(tmp_path):
     zeta = text[text.index("\n### Zeta\n"):text.index("\n### alpha\n")]
     assert "Does one thing." in zeta
     assert "Used by: mid\n" in zeta
-    assert "A --> B" in zeta
+    assert "A -> B" in zeta
     assert "(../components/Zeta.md#flow)" in zeta
     assert "Used by: none\n" in text[text.index("\n### app\n"):]
 
@@ -164,9 +164,9 @@ def test_component_section_has_purpose_and_derived_used_by(tmp_path):
 def test_dependency_graph_is_a_flowchart_of_depends_on(tmp_path):
     text = render_docs.render(bare_project(tmp_path))[ARCH]
     graph = text[text.index("### Dependency graph"):text.index("\n### Zeta\n")]
-    assert "```mermaid\nflowchart" in graph
-    ids = {n: re.search(rf'(n\d+)\["{n}"\]', graph).group(1) for n in ("mid", "Zeta")}
-    assert f"{ids['mid']} --> {ids['Zeta']}" in graph
+    assert "```d2\ndirection: right" in graph
+    ids = {n: re.search(rf'(n\d+): "{n}"', graph).group(1) for n in ("mid", "Zeta")}
+    assert f"{ids['mid']} -> {ids['Zeta']}" in graph
 
 
 # --- AT-13: nested fences -----------------------------------------------------
@@ -174,6 +174,7 @@ def test_dependency_graph_is_a_flowchart_of_depends_on(tmp_path):
 
 def test_mermaid_block_containing_a_fence_gets_a_longer_fence(tmp_path):
     repo = bare_project(tmp_path)
+    policy(repo, {"docs": {"diagrams": {"format": "mermaid"}}})
     write(repo, "docs/design/nested.md",
           '# nested\n\n## Flow\n\nHas a fence inside.\n\n~~~mermaid\nflowchart TD\n  A["x ``` y"]\n~~~\n\n'
           '## Deeper\n\n```mermaid\nflowchart TD\n  B["x ```` y"]\n```\n')
@@ -184,7 +185,7 @@ def test_mermaid_block_containing_a_fence_gets_a_longer_fence(tmp_path):
 
 def test_fence_is_three_backticks_when_the_body_has_none(tmp_path):
     text = render_docs.render(bare_project(tmp_path))[ARCH]
-    assert "```mermaid\nflowchart TD\n    client[client]" in text
+    assert "```d2\ndirection: right\nclient -> widgetd:" in text
 
 
 # --- diagram sections ---------------------------------------------------------
@@ -217,6 +218,7 @@ def test_repeated_headings_get_distinct_anchors(tmp_path):
 
 def test_html_escapes_every_interpolated_string(tmp_path):
     repo = bare_project(tmp_path)
+    policy(repo, {"docs": {"diagrams": {"format": "mermaid"}}})
     write(repo, "docs/design/xss.md",
           '---\ntitle: <script>alert(1)</script>\n---\n\n## Flow <img src=x onerror=1> & "q"\n\n'
           'Para <b>bold</b>.\n\n```mermaid\nflowchart TD\n  A["<script>alert(2)</script>"]\n```\n')
@@ -228,7 +230,9 @@ def test_html_escapes_every_interpolated_string(tmp_path):
 
 
 def test_html_has_pinned_mermaid_themes_and_scrolling_frames(tmp_path):
-    page = render_docs.render(bare_project(tmp_path))[HTML]
+    repo = bare_project(tmp_path)
+    policy(repo, {"docs": {"diagrams": {"format": "mermaid"}}})
+    page = render_docs.render(repo)[HTML]
     assert re.search(r'<script src="https://cdn\.jsdelivr\.net/npm/mermaid@\d+\.\d+\.\d+/dist/mermaid\.min\.js"'
                      r'[^>]*integrity="sha384-[A-Za-z0-9+/=]{64}"', page)
     assert "prefers-color-scheme: dark" in page
@@ -238,25 +242,29 @@ def test_html_has_pinned_mermaid_themes_and_scrolling_frames(tmp_path):
     assert page.index(">Project<") < page.index(">Components<")
 
 
+def test_html_has_zero_cdn_in_d2_mode(tmp_path):
+    repo = bare_project(tmp_path)
+    page = render_docs.render(repo)[HTML]
+    assert "cdn.jsdelivr.net" not in page
+    assert 'name="viewport"' in page
+    assert page.index(">Project<") < page.index(">Components<")
+
+
 # --- AT-15: --check -----------------------------------------------------------
 
 
-def test_check_passes_on_fresh_render_and_names_the_drifted_file(tmp_path):
+def test_check_passes_and_writes_nothing(tmp_path):
     repo = bare_project(tmp_path)
-    assert run(repo).returncode == 0
-    assert (repo / ARCH).is_file() and (repo / HTML).is_file()
     assert run(repo, "--check", "--no-trigger").returncode == 0
-    target = repo / HTML
-    target.write_bytes(target.read_bytes().replace(b"Project", b"Projeqt", 1))
+    assert not (repo / "docs/generated").exists()
+
+
+def test_check_fails_on_broken_diagram(tmp_path):
+    repo = bare_project(tmp_path)
+    (repo / "docs/diagrams/overview.d2").write_text("broken { syntax error")
     r = run(repo, "--check", "--no-trigger")
     assert r.returncode == 1
-    assert HTML in r.stderr and "render_docs.py" in r.stderr
-    assert ARCH not in r.stderr
-
-
-def test_check_fails_when_generated_files_are_missing(tmp_path):
-    r = run(bare_project(tmp_path), "--check", "--no-trigger")
-    assert r.returncode == 1 and ARCH in r.stderr and HTML in r.stderr
+    assert "diagram-syntax" in r.stderr
 
 
 def test_check_writes_nothing(tmp_path):
@@ -596,8 +604,8 @@ def test_old_python_exits_2_naming_the_interpreter(tmp_path, capsys):
 
 def pr_repo(tmp_path: Path, remote: str | None = "git@github.com:acme/widgetd.git") -> tuple[Path, str, str]:
     repo, base = git_project(tmp_path)
-    overview = repo / "docs/overview.md"
-    overview.write_text(overview.read_text().replace("widgetd --> db[(SQLite)]", "widgetd --> store[(Store)]"))
+    overview_d2 = repo / "docs/diagrams/overview.d2"
+    overview_d2.write_text(overview_d2.read_text().replace('widgetd -> db: "insert"', 'widgetd -> store: "insert"'))
     run(repo)
     head = commit(repo, "docs: change overview diagram")
     if remote:
@@ -609,33 +617,33 @@ def test_pr_summary_links_head_and_shows_only_changed_docs(tmp_path):
     repo, base, head = pr_repo(tmp_path)
     r = run(repo, "--pr-summary", "--base", base)
     assert r.returncode == 0
-    link = f"https://github.com/acme/widgetd/blob/{head}/docs/generated/architecture.md"
+    link = f"https://github.com/acme/widgetd/blob/{head}/docs/diagrams/overview.d2"
     assert r.stdout.count(link) == 1
-    assert "widgetd --> store[(Store)]" in r.stdout
-    assert "docs/overview.md" in r.stdout and "Diagram" in r.stdout
+    assert 'widgetd -> store: "insert"' in r.stdout
+    assert "docs/diagrams/overview.d2" in r.stdout
     assert "INSERT" not in r.stdout  # spec.md did not change
     assert "generated by render_docs.py" not in r.stdout  # generated files are excluded
-    assert "```mermaid" in r.stdout
+    assert "```d2" in r.stdout
 
 
 @pytest.mark.parametrize("remote", ["https://github.com/acme/widgetd.git", "ssh://git@github.com/acme/widgetd.git",
                                     "git@github.com:acme/widgetd"])
 def test_pr_summary_github_remote_forms(tmp_path, remote):
     repo, base, head = pr_repo(tmp_path, remote)
-    link = f"https://github.com/acme/widgetd/blob/{head}/docs/generated/architecture.md"
+    link = f"https://github.com/acme/widgetd/blob/{head}/docs/diagrams/overview.d2"
     assert link in run(repo, "--pr-summary", "--base", base).stdout
 
 
 def test_pr_summary_non_github_remote_uses_the_relative_form(tmp_path):
     repo, base, head = pr_repo(tmp_path, "https://git.example.org/acme/widgetd.git")
     out = run(repo, "--pr-summary", "--base", base).stdout
-    assert f"docs/generated/architecture.md @ {head}" in out
+    assert f"docs/diagrams/overview.d2 @ {head}" in out
     assert "https://" not in out
 
 
 def test_pr_summary_without_a_remote_uses_the_relative_form(tmp_path):
     repo, base, head = pr_repo(tmp_path, None)
-    assert f"docs/generated/architecture.md @ {head}" in run(repo, "--pr-summary", "--base", base).stdout
+    assert f"docs/diagrams/overview.d2 @ {head}" in run(repo, "--pr-summary", "--base", base).stdout
 
 
 def test_pr_summary_warns_when_head_is_unpushed_and_not_when_pushed(tmp_path):
@@ -648,6 +656,7 @@ def test_pr_summary_warns_when_head_is_unpushed_and_not_when_pushed(tmp_path):
 
 def test_pr_summary_truncates_an_oversized_block_with_the_count(tmp_path):
     repo, base = git_project(tmp_path)
+    policy(repo, {"docs": {"diagrams": {"format": "mermaid"}}})
     body = "".join(f"## Big {i}\n\nPara {i}.\n\n```mermaid\nflowchart TD\n" + "".join(
         f"  N{i}x{j}[node {j}] --> N{i}x{j + 1}\n" for j in range(700)) + "```\n\n" for i in range(5))
     write(repo, "docs/design/big.md", "# big\n\n" + body)
@@ -655,7 +664,7 @@ def test_pr_summary_truncates_an_oversized_block_with_the_count(tmp_path):
     out = run(repo, "--pr-summary", "--base", base).stdout
     assert len(out) <= 60_000
     shown = out.count("```mermaid")
-    m = re.search(r"^(\d+) more diagrams in architecture\.md$", out, re.M)
+    m = re.search(r"^(\d+) more diagrams omitted$", out, re.M)
     assert m and 0 < shown < 5 and shown + int(m.group(1)) == 5
     assert "Big 0" in out  # drops from the end
 
@@ -691,6 +700,7 @@ def test_trigger_audit_unresolvable_range_exits_2(tmp_path):
 
 def test_render_time_at_500_docs_and_200_components(tmp_path):
     repo = bare_project(tmp_path, components=())
+    policy(repo, {"docs": {"diagrams": {"format": "mermaid"}}})
     for i in range(200):
         write_page(repo, f"c{i:03d}", f"crates/c{i:03d}", (f"c{i - 1:03d}",) if i else ())
     for i in range(300):
@@ -701,3 +711,50 @@ def test_render_time_at_500_docs_and_200_components(tmp_path):
     elapsed = time.perf_counter() - start
     assert "### c199" in out[ARCH]
     assert elapsed < 3.0, f"{elapsed:.2f}s"
+
+
+# --- AV tests: D2 caching, salt, and availability ----------------------------
+
+
+def test_render_cache_incremental_and_import_invalidation_av5(tmp_path):
+    repo = bare_project(tmp_path)
+    write(repo, "docs/diagrams/common.d2", "colors: { primary: red }\n")
+    overview = repo / "docs/diagrams/overview.d2"
+    overview.write_text("...@common.d2\n" + overview.read_text())
+
+    assert render_docs.main([str(repo)]) == 0
+    cache_file = repo / "docs/generated/.render-cache.json"
+    assert cache_file.is_file()
+
+    cache1 = json.loads(cache_file.read_text())
+    assert "docs/diagrams/overview.d2" in cache1["diagrams"]
+    hash1 = cache1["diagrams"]["docs/diagrams/overview.d2"]["hash"]
+
+    # Rerunning without changes preserves the cache
+    assert render_docs.main([str(repo)]) == 0
+    cache2 = json.loads(cache_file.read_text())
+    assert cache2["diagrams"]["docs/diagrams/overview.d2"]["hash"] == hash1
+
+    # Editing the transitive @import invalidates the cache
+    write(repo, "docs/diagrams/common.d2", "colors: { primary: blue }\n")
+    assert render_docs.main([str(repo)]) == 0
+    cache3 = json.loads(cache_file.read_text())
+    hash3 = cache3["diagrams"]["docs/diagrams/overview.d2"]["hash"]
+    assert hash3 != hash1
+
+    # --no-cache forces fresh render
+    assert render_docs.main([str(repo), "--no-cache"]) == 0
+
+
+def test_deterministic_salt_av2(tmp_path):
+    repo = bare_project(tmp_path)
+    out1 = render_docs.render(repo)
+    out2 = render_docs.render(repo)
+    assert out1[HTML] == out2[HTML]
+
+
+def test_check_mode_exits_3_when_d2_unavailable_av4(tmp_path, monkeypatch):
+    repo = bare_project(tmp_path)
+    monkeypatch.setattr(render_docs.d2_cli, "resolve_d2", lambda: (_ for _ in ()).throw(render_docs.d2_cli.D2Unavailable("d2 binary not found")))
+    assert render_docs.main([str(repo), "--check", "--no-trigger"]) == 3
+

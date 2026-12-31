@@ -22,8 +22,4 @@ docs inside a change request. An agent proposes process changes and never applie
 
 ## Diagram
 
-```mermaid
-flowchart LR
-    spec --> test --> build --> review --> merge
-    review -- changes requested --> build
-```
+[Process](diagrams/process.d2)

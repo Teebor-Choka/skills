@@ -69,11 +69,11 @@ done
 }
 
 # Resolve the scripts' absolute paths at install time, so the hooks do not
-# depend on this script's location later. The three scripts import each other from
+# depend on this script's location later. The five scripts import each other from
 # their own directory, so they must sit together.
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 VALIDATOR="$SCRIPT_DIR/validate_docs.py"
-for f in validate_docs.py components.py render_docs.py; do
+for f in validate_docs.py components.py render_docs.py d2_cli.py d2_viewer.py; do
   [ -f "$SCRIPT_DIR/$f" ] || {
     echo "error: $f not found next to this script: $SCRIPT_DIR/$f" >&2
     exit 1
@@ -93,7 +93,9 @@ SUBDIR=$(git -C "$TARGET_ABS" rev-parse --show-prefix 2>/dev/null || true)
 emit_hook_cmd() {
   cat <<EOF
 (
-  VALIDATOR=$(sh_quote "$VALIDATOR")
+  SCRIPTS=$(sh_quote "$SCRIPT_DIR")
+  VALIDATOR="\$SCRIPTS/validate_docs.py"
+  RENDERER="\$SCRIPTS/render_docs.py"
   SUBDIR=$(sh_quote "$SUBDIR")
   [ -f "\$VALIDATOR" ] || {
     echo "project-docs: validator not found: \$VALIDATOR (moved or garbage collected); re-run install_hook.sh" >&2
@@ -106,12 +108,24 @@ emit_hook_cmd() {
   trap 'exit 143' TERM
   name=\$(basename "\$root")
   # export only what the validator reads, not the whole index
-  git ls-files -z -- "\${SUBDIR}docs" "\${SUBDIR}AGENTS.md" |
+  git ls-files -z -- "\${SUBDIR}docs" "\${SUBDIR}AGENTS.md" "\${SUBDIR}.gitignore" |
     git checkout-index -z --stdin -f --prefix="\$tmp/\$name/" || exit \$?
   [ -z "\$SUBDIR" ] && mkdir -p "\$tmp/\$name"
   # a subproject with nothing in the index has nothing to validate
   [ -d "\$tmp/\$name/\$SUBDIR" ] || exit 0
-  python3 "\$VALIDATOR" "\$tmp/\$name/\$SUBDIR"
+  python3 "\$VALIDATOR" "\$tmp/\$name/\$SUBDIR" --allow-missing-d2 || exit \$?
+
+  # refresh local gitignored docs/generated/ when d2 is available
+  if [ -f "\$RENDERER" ]; then
+    render_rc=0
+    python3 "\$RENDERER" "\$root/\$SUBDIR" 2>"\$tmp/render.err" || render_rc=\$?
+    if [ "\$render_rc" -eq 3 ]; then
+      echo "warning: d2 is unavailable; skipping local docs/generated/ render" >&2
+    elif [ "\$render_rc" -ne 0 ]; then
+      cat "\$tmp/render.err" >&2
+      exit "\$render_rc"
+    fi
+  fi
 ) || exit \$?
 EOF
 }
@@ -128,7 +142,7 @@ emit_push_cmd() {
 (
   SCRIPTS=$(sh_quote "$SCRIPT_DIR")
   SUBDIR=$(sh_quote "$SUBDIR")
-  for f in validate_docs.py components.py render_docs.py; do
+  for f in validate_docs.py components.py render_docs.py d2_cli.py d2_viewer.py; do
     [ -f "\$SCRIPTS/\$f" ] || {
       echo "project-docs: \$f not found in \$SCRIPTS (moved or garbage collected); re-run install_hook.sh" >&2
       exit 1
@@ -235,7 +249,7 @@ if [ -f "$TARGET_ABS/.pre-commit-config.yaml" ]; then
       - id: project-docs
         name: project-docs contract
         entry: $(yaml_sq "python3 $(sh_quote "$VALIDATOR")")
-        args: ["."]
+        args: [".", "--allow-missing-d2"]
         language: system
         pass_filenames: false
         always_run: true
@@ -295,8 +309,8 @@ fi
 if [ -f "$TARGET_ABS/flake.nix" ]; then
   echo
   echo "flake.nix detected. A git hook is invisible to 'nix flake check'."
-  echo "Vendor the three scripts together (they import each other; stdlib only), e.g.:"
-  echo "    mkdir -p ci && cp $(sh_quote "$SCRIPT_DIR")/{validate_docs,components,render_docs}.py ci/"
+  echo "Vendor the five scripts together (they import each other; stdlib only), e.g.:"
+  echo "    mkdir -p ci && cp $(sh_quote "$SCRIPT_DIR")/{validate_docs,components,render_docs,d2_cli,d2_viewer}.py ci/"
   echo "then add flake checks that reference the in-tree directory (an absolute"
   echo "out-of-tree path is unreadable in the build sandbox; reference ./ci as a"
   echo "directory, not one file, so components.py stays beside the others)."
@@ -309,7 +323,7 @@ if [ -f "$TARGET_ABS/flake.nix" ]; then
     ${pkgs.python3}/bin/python3 ${./ci}/validate_docs.py ${./.}
     touch $out
   '';
-  checks.${system}.project-docs-render = pkgs.runCommand "project-docs-render" { } ''
+  checks.${system}.project-docs-render = pkgs.runCommand "project-docs-render" { nativeBuildInputs = [ pkgs.d2 ]; } ''
     ${pkgs.python3}/bin/python3 ${./ci}/render_docs.py ${./.} --check --no-trigger
     touch $out
   '';

@@ -27,12 +27,7 @@ Rust, axum for HTTP, SQLite via rusqlite. Built with cargo.
 
 ## Diagram
 
-```mermaid
-flowchart TD
-    client[client] --> widgetd
-    widgetd --> db[(SQLite)]
-    widgetd --> metrics[metrics collector]
-```
+[Diagram](diagrams/overview.d2)
 
 ## Pointers
 

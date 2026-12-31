@@ -6,13 +6,28 @@ boundary that keeps `docs/` from turning into a dump of generated graphs.
 
 ## Format
 
-Mermaid, in a ` ```mermaid ` fenced block, inline in the markdown. It diffs as text, renders
-in GitHub and most editors, needs no build step, and commits no binary. Two exceptions:
+The default diagram format is D2 (`--layout elk --sketch`), stored in dedicated source files under
+`docs/diagrams/<name>.d2` and linked from Markdown documentation via relative links (for example
+`[System context](diagrams/overview.d2)`).
 
-- A **cross-project / portfolio dashboard** (docs coverage across many projects, live) is better as an
-  HTML artifact than as mermaid in a file. Off-project and interactive is the right call there.
-- A **rendered SVG/PNG** only when a doc needs a visual mermaid cannot do, and even then prefer
-  committing the source and generating on build over committing the image.
+Configuration in `.agents/policy.md` selects the format and directory:
+
+```yaml
+docs:
+  diagrams:
+    format: d2-sketch # default: d2-sketch | d2-clean | mermaid
+    dir: docs/diagrams # default: docs/diagrams
+```
+
+In D2 modes (`d2-sketch` and `d2-clean`):
+
+- Source files are kept in `docs/diagrams/`, versioned cleanly in git.
+- Diagrams are compiled to offline standalone SVG artifacts in `docs/generated/index.html` (zero external CDN) and fenced ` ```d2 ` blocks in `docs/generated/architecture.md`.
+- Compilations are cached incrementally by transitive hash in `docs/generated/.render-cache.json`.
+
+In `mermaid` mode:
+
+- Diagrams remain inline in Markdown as ` ```mermaid ` fenced blocks.
 
 ## Two tracks, kept apart
 

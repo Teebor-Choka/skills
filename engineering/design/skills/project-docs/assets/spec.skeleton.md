@@ -25,12 +25,7 @@ goes in the matching ADR under `decisions/`; link it.
 - Adversarial: what would prove it wrong: the input or state that would break the invariant if the
   decision were violated. Not happy-path.
 
-```mermaid
-sequenceDiagram
-    participant A
-    participant B
-    A->>B: the real flow
-```
+[Sequence](diagrams/spec.d2)
 
 ## Subsystem: NAME
 

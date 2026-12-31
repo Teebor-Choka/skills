@@ -119,9 +119,9 @@ def test_headings_inside_a_fence_do_not_count(two):
     assert rules(two) == ["component-sections"]
 
 
-def test_no_mermaid_block(two):
-    edit(two, "a", "```mermaid\nflowchart LR\n  A --> B\n```", "A --> B")
-    assert rules(two) == ["component-mermaid"]
+def test_no_diagram_link(two):
+    edit(two, "a", "[Flow](../diagrams/a.d2)", "A --> B")
+    assert rules(two) == ["missing-diagram-ref"]
 
 
 def pad_to(repo: Path, name: str, lines: int) -> None:
@@ -286,6 +286,7 @@ def test_validator_copied_alone_still_works_without_components_dir(make_repo, tm
     lone = tmp_path / "lone"
     lone.mkdir()
     shutil.copy(SCRIPT, lone / "validate_docs.py")
+    shutil.copy(SCRIPT.with_name("d2_cli.py"), lone / "d2_cli.py")
     run = subprocess.run([sys.executable, str(lone / "validate_docs.py"), str(make_repo())],
                          capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stdout + run.stderr
@@ -295,6 +296,7 @@ def test_validator_copied_alone_exits_2_when_it_needs_the_resolver(two, tmp_path
     lone = tmp_path / "lone"
     lone.mkdir()
     shutil.copy(SCRIPT, lone / "validate_docs.py")
+    shutil.copy(SCRIPT.with_name("d2_cli.py"), lone / "d2_cli.py")
     run = subprocess.run([sys.executable, str(lone / "validate_docs.py"), str(two)],
                          capture_output=True, text=True, timeout=60)
     assert run.returncode == 2 and "components.py" in run.stderr
@@ -310,6 +312,7 @@ def test_skeleton_filled_in_conforms(make_repo):
     repo = make_repo()
     write(repo, "Cargo.toml", '[package]\nname = "widgetd"\n')
     write(repo, "src/lib.rs", "pub fn Item() {}\n")
+    write(repo, "docs/diagrams/widgetd.d2", "widgetd -> item\n")
     skeleton = (Path(validate_docs.__file__).parent.parent / "assets" / "component.skeleton.md").read_text()
     filled = (skeleton.replace("COMPONENT", "widgetd").replace("PROJECT", "widgetd")
               .replace("YYYY-MM-DD", "2026-11-19").replace("DIR", "."))
