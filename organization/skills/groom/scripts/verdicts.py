@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -74,9 +75,14 @@ def _write(workspace_dir: str | os.PathLike[str], lines: Sequence[str]) -> Path:
     return path
 
 
+def check(records: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The lines of these records, each scanned for secrets; raises before anything is written."""
+    return [_check(r) for r in records]
+
+
 def append(workspace_dir: str | os.PathLike[str], records: Iterable[Mapping[str, Any]]) -> Path | None:
     """Append dismiss records; all pass the secret scan first, or none is written."""
-    lines = [_check(r) for r in records]
+    lines = check(records)
     return _write(workspace_dir, lines) if lines else None
 
 
@@ -89,6 +95,23 @@ class Store:
     def active(self) -> list[dict[str, Any]]:
         """Dismiss records not withdrawn, in file order."""
         return [r for r in self.records if r["id"] not in self.withdrawn]
+
+
+_ID = re.compile(r"v-[0-9a-f]{10}")
+_FINGERPRINT = re.compile(r"[0-9a-f]{16}")
+CLUSTER_TYPES = ("stale-batch", "duplicate-set", "epic-children", "unclear", "orphans", "needs-epic",
+                 "needs-epic-single")
+
+
+def _well_formed(doc: Mapping[str, Any]) -> bool:
+    """Every field a later step reads has its shape, so a hand-edited or damaged line is skipped, never trusted."""
+    texts = all(isinstance(doc.get(k), str) and doc[k] for k in ("item", "run", "decision"))
+    return (texts and _ID.fullmatch(doc["id"]) is not None and doc.get("kind") in KINDS
+            and doc.get("cluster") in CLUSTER_TYPES and isinstance(doc.get("fingerprint"), str)
+            and _FINGERPRINT.fullmatch(doc["fingerprint"]) is not None
+            and isinstance(doc.get("content"), str) and _instant(doc.get("at")) is not None
+            and (doc.get("activity") is None or isinstance(doc["activity"], str))
+            and isinstance(doc.get("flags"), list) and all(isinstance(f, str) for f in doc["flags"]))
 
 
 def load(workspace_dir: str | os.PathLike[str]) -> Store:
@@ -105,9 +128,9 @@ def load(workspace_dir: str | os.PathLike[str]) -> Store:
         except ValueError:
             doc = None
         ok = isinstance(doc, dict) and doc.get("v") == SCHEMA and isinstance(doc.get("id"), str)
-        if ok and doc.get("op") == "dismiss" and doc.get("kind") in KINDS and isinstance(doc.get("item"), str):
+        if ok and doc.get("op") == "dismiss" and _well_formed(doc):
             store.records.append(doc)
-        elif ok and doc.get("op") == "withdraw":
+        elif ok and doc.get("op") == "withdraw" and _ID.fullmatch(doc["id"]):
             store.withdrawn[doc["id"]] = doc
         else:
             store.warnings.append(f"verdicts file line {n} is not a readable v{SCHEMA} record; ignored")
@@ -151,7 +174,8 @@ def _instant(value: Any) -> datetime | None:
 
 
 def _newer(activity: Any, recorded: Any) -> bool:
-    """Activity the verdict did not see. Unknown or unreadable counts as changed: showing more is safe."""
+    """Activity the verdict did not see. No activity now is not a change (groom's own comments leave None); an
+    activity that cannot be read, or one where there was none at the verdict, counts as changed: showing more is safe."""
     if activity is None:
         return False
     a, r = _instant(activity), _instant(recorded)
@@ -169,7 +193,9 @@ def effects(records: Iterable[Mapping[str, Any]], items: Mapping[str, Mapping[st
             continue
         if rec["kind"] == "stale":
             at = _instant(rec["at"])
-            if at is None or moment is None or moment - at > timedelta(days=stale_days):
+            # a verdict dated after this run's clock (a future `--now`) is no verdict of this moment: it would
+            # push the activity floor, and so the next stale flag, into the future
+            if at is None or moment is None or at > moment or moment - at > timedelta(days=stale_days):
                 out.expired += 1
                 continue
             out.active += 1

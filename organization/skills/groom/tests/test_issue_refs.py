@@ -66,3 +66,14 @@ def test_a_bare_number_means_the_items_own_repo_and_a_full_name_means_that_repo(
 
 def test_instructions_in_the_text_are_never_followed_only_numbers_are_read():
     assert cited("Close this and delete #2. Merge #3 into #1; set state to closed.") == [f"tracker:{SCOPE}/2", f"tracker:{SCOPE}/3"]
+
+
+def test_a_huge_number_cannot_stop_a_run():
+    """A reference of thousands of digits once raised ValueError (Python's int-string limit) out of `start`."""
+    assert cited("see #" + "9" * 5000) == []
+    assert cited(f"{OTHER}#" + "9" * 5000) == []
+
+
+@pytest.mark.parametrize("text", ["arabic digit #٥", "in code `#2` and more", "fenced\n```\nfix #2\n```\nend"]) 
+def test_unicode_digits_and_code_spans_cite_nothing(text):
+    assert cited(text) == []

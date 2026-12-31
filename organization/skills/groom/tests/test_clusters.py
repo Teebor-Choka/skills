@@ -788,15 +788,13 @@ def test_a_lone_orphan_is_its_own_group_of_one_in_one_single_cluster():
     assert single["proposals"] == [] and "groom cannot create" in single["note"] and "suggested_epic" not in single
 
 
-def test_lone_orphans_are_split_by_page_size_but_a_needs_epic_group_is_not():
+def test_lone_orphans_and_a_needs_epic_group_are_split_by_page_size():
     singles = build([orphan(i) for i in range(1, 6)], page_size=2)
     assert [item_ids(c) for c in by_type(singles, "needs-epic-single")] == [[nid(1), nid(2)], [nid(3), nid(4)], [nid(5)]]
     members = [orphan(i) for i in range(10, 15)]
     refs = refs_of(*[(nid(i), nid(10)) for i in range(11, 15)])
     group = build(members, page_size=2, refs=refs)
-    (cluster,) = by_type(group, "needs-epic")
-    assert len(cluster["items"]) == 5 and "part" not in cluster
-    assert group["pages"] == [[cluster["id"]]]
+    assert [len(c["items"]) for c in by_type(group, "needs-epic")] == [2, 2, 1]  # split like the others
 
 
 def test_a_cycle_is_one_component():
@@ -837,7 +835,7 @@ def test_a_cross_scope_component_moves_each_member_under_an_epic_of_its_own_scop
     assert moves(result) == [("tracker:other-team/ENG-8", "tracker:other-team/ENG-7")]
     (group,) = by_type(result, "needs-epic")
     assert item_ids(group) == [nid(1)] and "another scope" in group["note"]
-    assert sorted(group["related"]) == sorted([far["id"], other_epic["id"]])
+    assert group["related"] == []  # the member that moved has no parent yet, so it is not an item to look at
 
 
 def test_a_component_that_reaches_two_epics_in_scope_gets_no_automatic_move():
@@ -920,3 +918,59 @@ def test_the_fingerprint_of_an_orphan_changes_when_an_epic_appears():
     created = {"id": f"{SCOPE}/ENG-50", "kind": "epic", "parent": PROJECT, "source": "tracker", "flags": []}
     after = build(items + [created], refs=refs_of((nid(2), nid(1)), (nid(1), created["id"])))
     assert before["clusters"][0]["fingerprints"][nid(1)] != after["clusters"][0]["fingerprints"][nid(1)]
+
+
+# ---- review findings: dismissal and orphan grouping --------------------------------------------------------------
+
+
+def test_dismissing_one_proposal_does_not_hide_the_items_other_finding():
+    """Unclear and no-parent on one item that cites an epic: dismissing the unclear comment leaves the move."""
+    a = node(1, ["no-acceptance", "no-parent"], parent=None)
+    refs = refs_of((nid(1), EPIC))
+    first = build([a], refs=refs)
+    assert [c["type"] for c in first["clusters"]] == ["unclear"]
+    fp = first["clusters"][0]["fingerprints"][nid(1)]
+    second = build([a], refs=refs, dismissed={nid(1): {fp}})
+    assert [c["type"] for c in second["clusters"]] == ["orphans"]
+    assert moves(second) == [(nid(1), EPIC)] and [d["id"] for d in second["dismissed"]] == [nid(1)]
+
+
+def test_dismissing_a_duplicate_set_member_leaves_its_orphan_finding():
+    items = [node(1, ["duplicate-candidate", "no-parent"], parent=None), node(2, ["duplicate-candidate"])]
+    pairs = [{"a": nid(1), "b": nid(2), "score": 0.9}]
+    fp = build(items, pairs=pairs)["clusters"][0]["fingerprints"][nid(1)]
+    result = build(items, pairs=pairs, dismissed={nid(1): {fp}})
+    assert sorted(c["type"] for c in result["clusters"]) == ["duplicate-set", "needs-epic-single"] or \
+        any(nid(1) in item_ids(c) for c in result["clusters"] if c["type"].startswith("needs-epic"))
+
+
+def test_an_epic_does_not_bridge_two_components():
+    refs = refs_of((nid(1), EPIC), (nid(2), EPIC_B), (EPIC, EPIC_B))
+    result = build([orphan(1), orphan(2)], refs=refs)
+    assert sorted(moves(result)) == [(nid(1), EPIC), (nid(2), EPIC_B)]
+
+
+def test_the_epic_move_names_the_items_that_link_the_orphan_to_it():
+    bridge = node(3, [], parent=PROJECT)
+    result = build([orphan(1), bridge], refs=refs_of((nid(3), nid(1)), (nid(3), EPIC)))
+    (p,) = [x for x in every_proposal(result) if x["op"] == "set_parent"]
+    assert nid(3) in p["evidence"] and "linked by" in p["evidence"]
+
+
+def test_related_lists_only_parented_items_and_the_suggestion_is_never_an_epic():
+    other_epic = {"id": "tracker:other-team/ENG-7", "kind": "epic", "parent": None, "source": "tracker", "flags": []}
+    items = [orphan(1, title="Alpha"), orphan(2, title="Beta"), node(3, [], parent=PROJECT), other_epic]
+    refs = refs_of((nid(1), nid(2)), (nid(2), nid(3)), (nid(1), other_epic["id"]), (nid(2), other_epic["id"]))
+    (group,) = by_type(build(items, refs=refs), "needs-epic")
+    assert group["related"] == [nid(3)]
+    assert not group["suggested_epic"]["from"].startswith("tracker:other-team")
+
+
+def test_a_needs_epic_group_is_split_by_page_size_and_each_part_keeps_the_note():
+    members = [orphan(i) for i in range(10, 15)]
+    refs = refs_of(*[(nid(i), nid(10)) for i in range(11, 15)])
+    result = build(members, page_size=2, refs=refs)
+    parts = by_type(result, "needs-epic")
+    assert [len(p["items"]) for p in parts] == [2, 2, 1] and all(len(p["items"]) <= 2 for p in parts)
+    assert all("groom cannot create" in p["note"] and p["suggested_epic"]["from"] == nid(10) for p in parts)
+    assert len({p["id"] for p in parts}) == 3 and result["pages"] == [[p["id"]] for p in parts]

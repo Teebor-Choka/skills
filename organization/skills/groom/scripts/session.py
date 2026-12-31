@@ -1028,6 +1028,7 @@ def decide(run: Run, cluster: Mapping[str, Any], answer: str | tuple) -> dict[st
     items = run.state["items"]
     proposals = [q for q, p in ((_proposal(run, cluster["id"], p, decision_id), p) for p in chosen)
                  if not changes.satisfied(q, items[p["item"]])]  # already in place: nothing to write (INV-14)
+    verdicts.check(records)  # a refusal must come before the earlier answer's verdicts are withdrawn
     for earlier in (d for d in run.decisions if d["cluster"] == cluster["id"]):
         _withdraw_decision(run, earlier)
     if records:

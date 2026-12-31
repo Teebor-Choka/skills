@@ -329,7 +329,8 @@ def _counts(run: session.Run) -> dict[str, Any]:
     return {"items": len(run.state["items"]), "pages": collect.get("pages"), "truncated": collect.get("truncated"),
             "flagged": sum(1 for v in analysis["flags"].values() if v), "closed": len(analysis["closed"]),
             "deferred": len(analysis["deferred_ids"]), "clusters": len(_clusters(run)),
-            "dismissed": len(set(analysis["verdicts"]["dismissed"]) | set(analysis["verdicts"]["stale_reset"])),
+            "dismissed": len(set(analysis.get("verdicts", {}).get("dismissed", ()))
+                             | set(analysis.get("verdicts", {}).get("stale_reset", ()))),
             "verdicts": session.verdict_count(run)}
 
 
@@ -474,7 +475,7 @@ def cmd_decide(args: argparse.Namespace) -> None:
         answer = args.answer
     try:
         decision = session.decide(run, cluster, answer)
-    except (session.SessionError, ValueError, KeyError, TypeError, AttributeError) as err:
+    except (session.SessionError, verdicts.VerdictError, ValueError, KeyError, TypeError, AttributeError) as err:
         raise Refused(_one_line(err) or "the edit is malformed") from None
     _persist(run, state)
     props = decision["proposals"]

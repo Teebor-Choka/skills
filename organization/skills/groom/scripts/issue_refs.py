@@ -15,16 +15,20 @@ from __future__ import annotations
 import re
 from typing import Mapping
 
+# ASCII digits only and at most 10 of them: a longer run is no issue number, and `int()` of thousands of digits
+# raises (Python's int-string limit), which would stop a whole run for one hostile description.
 # `owner/repo#N`: the repo name may not be glued to a longer word or path.
-_CROSS = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+)#(\d+)(?![\w-])")
+_CROSS = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+)#(\d{1,10})(?![\w-])", re.ASCII)
 # `#N`: not after a word character, `/`, `&` (an HTML entity) or `#`, and not the start of a longer word.
-_SAME = re.compile(r"(?<![\w/&#])#(\d+)(?![\w-])")
+_SAME = re.compile(r"(?<![\w/&#])#(\d{1,10})(?![\w-])", re.ASCII)
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)  # a number in code is not a reference to an issue
 
 
 def cited(text: str | None, *, scope: str, own: str, known: Mapping[tuple[str, str], str]) -> list[str]:
     """Node ids of the items `text` cites. `scope` is the item's own repo (`owner/repo`), `own` its node id."""
     if not isinstance(text, str) or "#" not in text:
         return []
+    text = _CODE.sub(" ", text)
     found: set[str] = set()
     for repo, number in _CROSS.findall(text):
         found.add(known.get((repo.casefold(), str(int(number)))) or "")

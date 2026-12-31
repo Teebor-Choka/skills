@@ -228,5 +228,6 @@ see verdicts. Answering the cluster again withdraws the verdicts of the answer i
 - An item with a verdict stays in the snapshot with a `verdict` flag saying what was decided, and
   `analysis["clusters"]["dismissed"]` lists the items kept out of clusters. `start` counts them (`counts.dismissed`),
   and `summary` and `status` show the verdicts in force (`counts.verdicts`).
-- A verdict line that cannot be read is skipped with a warning; it never counts.
+- A verdict line with a missing or malformed field is skipped with a warning; it never counts. A verdict dated after
+  the run's clock (a future `--now`) is treated as expired.
 - `verdicts` lists the workspace's verdicts and `verdicts withdraw ID` ends one (local only).

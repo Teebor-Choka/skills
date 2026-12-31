@@ -40,8 +40,12 @@ MISSING_WORDS = {
     "no-acceptance": "acceptance criteria",
     "no-owner": "an owner",
 }
-SPLITTABLE = ("stale-batch", "epic-children", "unclear", "orphans", "needs-epic-single")  # a set or a group is never split
+SPLITTABLE = ("stale-batch", "epic-children", "unclear", "orphans", "needs-epic", "needs-epic-single")  # a duplicate set is never split
 _SCORED_ID = re.compile(r"(\S+) \(score ")
+# The flags that put an item in each home: what a dismissal there takes the item out of.
+_PLACING = {"duplicate-set": {DUPLICATE}, "stale-batch": {STALE, UNVERIFIED}, "epic-children": set(REWRITE_FLAGS),
+            "unclear": set(UNCLEAR_FLAGS), "orphans": {NO_PARENT}, "needs-epic": {NO_PARENT},
+            "needs-epic-single": {NO_PARENT}}
 NEEDS_EPIC = "needs-epic"
 NEEDS_EPIC_SINGLE = "needs-epic-single"
 NEEDS_EPIC_NOTE = ("Every item belongs under an epic, and groom cannot create items: creating the epic is a human "
@@ -247,34 +251,46 @@ def build_clusters(
 
     dup_of = _duplicate_sets(recs, {i for i, r in live.items() if DUPLICATE in _names(r)}, pairs)
 
-    groups: dict[tuple[str, str], list[str]] = {}  # (type, key) -> member ids
-    for node_id, rec in live.items():
-        names = _names(rec)
-        parent = recs.get(rec["parent"]) if rec["parent"] else None
-        if node_id in dup_of:
-            home = ("duplicate-set", dup_of[node_id][0])
-        elif _known_stale(rec, carried):
-            home = ("stale-batch", "")
-        elif names & set(REWRITE_FLAGS) and parent is not None and parent["kind"] == "epic" and not parent["mirror_of"]:
-            home = ("epic-children", parent["id"])
-        elif names & set(UNCLEAR_FLAGS):
-            home = ("unclear", "")
-        elif NO_PARENT in names:
-            home = ("orphans", "")
-        else:
-            queue.append(_queued(rec, _queue_reason(names)))
-            continue
-        groups.setdefault(home, []).append(node_id)
-
-    plan = _orphan_plan(groups.pop(("orphans", ""), []), recs, refs or {}, hints)
-    for home, members in plan.homes.items():
-        groups[home] = members
-
-    built: list[dict[str, Any]] = []
+    # A dismissed proposal takes its item out of that home only: the item is placed again as if the flags that
+    # put it there were not there (`gone`), so its other findings stay visible. Each pass can only add to `gone`.
+    gone: dict[str, set[str]] = {}
     hidden: list[dict[str, Any]] = []
-    for (ctype, key), members in sorted(groups.items()):
-        whole = _cluster(ctype, key, sorted(members), recs, dup_of, hints, plan)
-        built += _split(_without_dismissed(whole, said_no, hidden), page_size)
+    for _ in range(len(live) + 1):
+        queue_now = list(queue)
+        groups: dict[tuple[str, str], list[str]] = {}  # (type, key) -> member ids
+        for node_id, rec in live.items():
+            names = _names(rec) - gone.get(node_id, set())
+            if node_id in gone and not names:
+                continue  # everything this item was flagged for was dismissed
+            parent = recs.get(rec["parent"]) if rec["parent"] else None
+            if node_id in dup_of and DUPLICATE in names:
+                home = ("duplicate-set", dup_of[node_id][0])
+            elif STALE in names and _known_stale(rec, carried):
+                home = ("stale-batch", "")
+            elif names & set(REWRITE_FLAGS) and parent is not None and parent["kind"] == "epic" and not parent["mirror_of"]:
+                home = ("epic-children", parent["id"])
+            elif names & set(UNCLEAR_FLAGS):
+                home = ("unclear", "")
+            elif NO_PARENT in names:
+                home = ("orphans", "")
+            else:
+                queue_now.append(_queued(rec, _queue_reason(names)))
+                continue
+            groups.setdefault(home, []).append(node_id)
+        plan = _orphan_plan(groups.pop(("orphans", ""), []), recs, refs or {}, hints)
+        for home, members in plan.homes.items():
+            groups[home] = members
+        built, found = [], []
+        for (ctype, key), members in sorted(groups.items()):
+            whole = _cluster(ctype, key, sorted(members), recs, dup_of, hints, plan)
+            built.append(_without_dismissed(whole, said_no, found))
+        if not found:
+            break
+        for entry in found:
+            gone.setdefault(entry["id"], set()).update(_PLACING[entry["cluster"]])
+            hidden.append(entry)
+    queue = queue_now
+    built = [piece for whole in built for piece in _split(whole, page_size)]
     built.sort(key=lambda c: (-len(c["items"]), c["id"]))
     pages = _paginate(built, page_size)
 
@@ -316,11 +332,15 @@ def _candidates(rec: Mapping[str, Any], recs: Mapping[str, Mapping[str, Any]]) -
     )
 
 
-def _components(recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterable[str]]) -> tuple[dict[str, str], Counter]:
-    """Connected components over the references, between open, non-mirror items and epics (flagged or not).
-    Returns node id -> component root, and how many distinct items cite each node."""
-    graph = {i for i, r in recs.items() if r["kind"] in ("item", "epic") and not r["mirror_of"]}
-    parent = {i: i for i in graph}
+def _components(recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterable[str]]):
+    """Connected components over the references between open, non-mirror items (flagged or not). Epics are not
+    nodes of the graph: an epic that links two components must not merge them, so each epic is kept as a target
+    next to the items that cite it or that it cites. Returns `root_of` (item -> component root), `cited` (how many
+    items cite each item), `epics_of` (root -> {epic: items linked to it}).
+    """
+    items = {i for i, r in recs.items() if r["kind"] == "item" and not r["mirror_of"]}
+    epics = {i for i, r in recs.items() if r["kind"] == "epic" and not r["mirror_of"]}
+    parent = {i: i for i in items}
 
     def find(x: str) -> str:
         while parent[x] != x:
@@ -329,23 +349,31 @@ def _components(recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterab
         return x
 
     cited: Counter = Counter()
+    touching: dict[str, set[str]] = {}  # epic -> items linked to it, either direction
     for src in sorted(refs):
         for dst in sorted(set(refs[src])):
-            if src in graph and dst in graph and src != dst:
+            if src == dst:
+                continue
+            if src in items and dst in items:
                 parent[find(src)] = find(dst)
                 cited[dst] += 1
-    return {i: find(i) for i in graph}, cited
+            elif src in items and dst in epics:
+                touching.setdefault(dst, set()).add(src)
+            elif src in epics and dst in items:
+                touching.setdefault(src, set()).add(dst)
+    root_of = {i: find(i) for i in items}
+    epics_of: dict[str, dict[str, list[str]]] = {}
+    for epic in sorted(touching):
+        for item in sorted(touching[epic]):
+            epics_of.setdefault(root_of[item], {}).setdefault(epic, []).append(item)
+    return root_of, cited, epics_of
 
 
 def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterable[str]],
                  hints: Mapping[str, str]) -> _OrphanPlan:
     plan = _OrphanPlan()
-    root_of, cited = _components(recs, refs)
+    root_of, cited, epics_of = _components(recs, refs)
     size = Counter(root_of.values())
-    epics_of: dict[str, list[str]] = {}
-    for i in sorted(root_of):
-        if recs[i]["kind"] == "epic":
-            epics_of.setdefault(root_of[i], []).append(i)
     movable = plan.homes.setdefault(("orphans", ""), [])
     pending: dict[str, list[str]] = {}  # component root -> orphans that need an epic
     for node_id in sorted(members):
@@ -356,11 +384,13 @@ def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs
         if hints.get(node_id) in _candidates(rec, recs):
             movable.append(node_id)
             continue
-        comp = epics_of.get(root_of[node_id], [])
-        valid = [e for e in comp if _same_scope(e, node_id)]
+        comp = epics_of.get(root_of[node_id], {})
+        valid = [e for e in sorted(comp) if _same_scope(e, node_id)]
         if len(valid) == 1:
             plan.targets[node_id] = valid[0]
-            plan.notes[node_id] = f"references reach epic {valid[0]}"
+            linked = ", ".join(comp[valid[0]][:5]) + (f" and {len(comp[valid[0]]) - 5} more" if len(comp[valid[0]]) > 5 else "")
+            plan.notes[node_id] = (f"references reach epic {valid[0]}, linked by {linked}; a reference is a hint, "
+                                   "check the link before approving")
             movable.append(node_id)
         elif len(valid) > 1:
             plan.notes[node_id] = f"references reach several epics ({', '.join(valid)}): no automatic move, choose one by hand"
@@ -371,7 +401,7 @@ def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs
             pending.setdefault(root_of[node_id], []).append(node_id)
     singles = plan.homes.setdefault((NEEDS_EPIC_SINGLE, ""), [])
     for root, group in sorted(pending.items()):
-        if size[root] == 1:
+        if size[root] == 1 and root not in epics_of:
             singles += group
             continue
         everyone = sorted(i for i, r in root_of.items() if r == root)  # once per group, not per orphan
@@ -379,7 +409,7 @@ def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs
         foreign = any(n in plan.notes and "another scope" in plan.notes[n] for n in group)
         home = (NEEDS_EPIC, min(group))
         plan.homes[home] = sorted(group)
-        plan.groups[home] = {"related": [i for i in everyone if i not in group],
+        plan.groups[home] = {"related": [i for i in everyone if i not in group and recs[i]["parent"]],
                              "suggested_epic": {"from": top, "title": recs[top]["title"]},
                              "note": NEEDS_EPIC_NOTE + (OTHER_SCOPE_NOTE if foreign else "")}
     plan.homes = {k: v for k, v in plan.homes.items() if v}

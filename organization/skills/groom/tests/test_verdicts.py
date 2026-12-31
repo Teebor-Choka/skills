@@ -149,3 +149,34 @@ def test_the_latest_stale_verdict_wins_the_floor():
 def test_a_verdict_for_an_item_not_in_the_run_is_ignored():
     effect = verdicts.effects([record()], {}, now=NOW, stale_days=90)
     assert effect.dismissed == {} and effect.stale_floor == {} and effect.active == 0
+
+
+# ---- review findings ---------------------------------------------------------------------------------------
+
+
+def test_a_stale_verdict_dated_after_now_has_expired_not_pushed_the_clock_into_the_future():
+    rec = record(kind="stale", cluster="stale-batch", at="2031-01-01T00:00:00+00:00")
+    effect = verdicts.effects([rec], {ITEM: item()}, now=NOW, stale_days=90)
+    assert effect.stale_floor == {} and effect.expired == 1 and effect.active == 0
+
+
+@pytest.mark.parametrize("damage", [
+    {"at": None}, {"at": "not a time"}, {"fingerprint": None}, {"fingerprint": "xyz"}, {"id": "v-zz"},
+    {"cluster": "no-such-cluster"}, {"content": None}, {"run": 5},
+])
+def test_a_line_with_a_wrong_field_is_skipped_with_a_warning_never_trusted(tmp_path, damage):
+    good = record()
+    bad = dict(record(item=ITEM + "9"), **damage)
+    path = tmp_path / verdicts.FILE
+    path.write_text(json.dumps(good) + "\n" + json.dumps(bad) + "\n", encoding="utf-8")
+    store = verdicts.load(tmp_path)
+    assert [r["id"] for r in store.active()] == [good["id"]] and len(store.warnings) == 1
+    verdicts.effects(store.active(), {ITEM: item()}, now=NOW, stale_days=90)  # never raises
+
+
+def test_prepare_checks_every_record_before_anything_is_written(tmp_path):
+    secret = "ghp_" + "a" * 36
+    ok = record()
+    with pytest.raises(verdicts.VerdictError):
+        verdicts.check([ok, record(run=secret)])
+    assert not (tmp_path / verdicts.FILE).exists()

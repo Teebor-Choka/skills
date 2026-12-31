@@ -133,20 +133,24 @@ Groom cannot create items, so it can move an orphan under an epic that exists an
 Orphans (row 9) are grouped by the issue references their descriptions cite: `#N` (same repo) and
 `owner/repo#N`, read by `issue_refs.py` and passed in as `refs`. A description that cites an issue is not a
 parent link: "Deferred #361" and "Found in #896 review" only connect the two items. The graph holds every open,
-non-mirror item and epic of the run, flagged or not, so a parented item can bridge two orphans (shown under
+non-mirror item of the run, flagged or not, so a parented item can bridge two orphans (shown under
 `related`); closed items and numbers nothing in the run has connect nothing. Epics are the nodes of kind `epic`
-(the manifest's `vocabulary.epic` labels); an epic is a target, never a member.
+(the manifest's `vocabulary.epic` labels); an epic is a target, never a node of the graph, so an epic that cites another epic joins nothing. The move's evidence
+names the items that link the orphan to the epic (`linked by ...`), since any item may cite any other: a reference is
+a hint for the human to check, not a fact. A reference inside a code span or fence, a number of more than 10 digits
+and a non-ASCII digit cite nothing.
 
-| Component of an orphan                          | Home and proposal                                                                                                                                                                                       |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| holds one epic in the orphan's scope            | `orphans`: `set_parent` under that epic, tier `move` (per cluster, per-item override as before)                                                                                                         |
-| holds several epics in the orphan's scope       | `orphans`, no proposal; the evidence names the epics: choose one with `edit`                                                                                                                            |
-| holds no epic, or only an epic of another scope | `needs-epic:<smallest member id>`: no proposal; `suggested_epic` is the most cited item's title (ties: smallest id), `note` says creating the epic is a human action; another scope is said in the note |
-| is the orphan alone                             | `needs-epic-single`, one cluster for all of them, each item its own group of one, no proposal                                                                                                           |
+| Component of an orphan                          | Home and proposal                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| holds one epic in the orphan's scope            | `orphans`: `set_parent` under that epic, tier `move` (per cluster, per-item override as before)                                                                                                                                                                                                    |
+| holds several epics in the orphan's scope       | `orphans`, no proposal; the evidence names the epics: choose one with `edit`                                                                                                                                                                                                                       |
+| holds no epic, or only an epic of another scope | `needs-epic:<smallest member id>`: no proposal; `suggested_epic` is the most cited item's title (ties: smallest id; an epic is never the pick), `related` lists the connected items that already have a parent, `note` says creating the epic is a human action; another scope is said in the note |
+| is the orphan alone                             | `needs-epic-single`, one cluster for all of them, each item its own group of one, no proposal                                                                                                                                                                                                      |
 
 A `parent_hints` entry inside the item's candidates still wins and stays in `orphans`. After the human
 creates the epic and labels it, and the epic's description cites the items (or they cite it), the next run
-proposes the moves. A `needs-epic` group is not split; `needs-epic-single` and `orphans` are, by page size.
+proposes the moves. `orphans`, `needs-epic` and `needs-epic-single` are split by page size; every part of a `needs-epic` group repeats
+the note and the suggestion.
 After the moves are applied the items have a parent, so a rerun proposes nothing (INV-14).
 
 ## Dismissed
@@ -154,6 +158,7 @@ After the moves are applied the items have a parent, so a rerun proposes nothing
 `dismissed` (argument) comes from `verdicts.effects`: the human's `decide N dismiss` verdicts that still hold. The
 fingerprint of an item is a hash of its cluster type, the flags that placed it and the proposals made for it (op,
 field, after), so it is the same on every run until the finding itself changes, and a new duplicate partner or a
-new epic is a new finding. The item is removed before the cluster is split and paged, so pages are cut from what
-is left. A duplicate set is still computed whole: dismissing one member does not break up the set. Stale
+new epic is a new finding. The item is removed from that cluster only, before it is split and paged, and is placed again as if the flags that put it there
+were absent, so a dismissed `unclear` comment leaves an item's move under an epic in place; an item whose every flag was
+dismissed is listed under `dismissed` and nowhere else. A duplicate set is still computed whole: dismissing one member does not break up the set. Stale
 dismissals work upstream (the activity clock, `dialog.md`), not here.
