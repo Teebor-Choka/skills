@@ -92,7 +92,11 @@ SESSION_SOURCE = "session"
 TRUSTED_READ_SOURCES = (HOOK_SOURCE, SESSION_SOURCE)
 # Ops only the session's own executor may run (a revert's inverse). The agent's own tool call arrives on the
 # hook channel, which is refused them: a revert is approved per item, a raw call is approved by no one.
-REVERT_ONLY_OPS = ("clear_parent",)
+REVERT_ONLY_OPS = ("clear_parent", "remove_label")
+# The label `remove_label` may name: 1 to 50 characters of letters, digits, `_`, space and `. : / + @ -`, starting
+# and ending with a non-space and never with `-`. It excludes flag-like text (`--title`) and every shell or
+# quoting character, whatever shlex would have done with them.
+LABEL_PATTERN = re.compile(r"\w(?:[\w .:/+@-]{0,48}[\w.:/+@-])?")
 # Placeholders that name an item of the tracker: in a `gh` form each binds only an `item_pattern` match
 # (a bare issue number for GitHub, never a URL or an `owner/repo#n` reference).
 _ITEM_REFS = ("item", "parent")
@@ -458,7 +462,10 @@ def classify(call: Mapping[str, Any], profile: Mapping[str, Any]):
     if transport == "mcp":
         return _classify_mcp(call, profile, forbidden)
     if transport == "gh":
-        return _classify_gh(call, profile, forbidden)
+        op, bound, verdict = _classify_gh(call, profile, forbidden)
+        if op == "remove_label" and not (isinstance(bound.get("label"), str) and LABEL_PATTERN.fullmatch(bound["label"])):
+            return None, {}, _deny("bad-label", "remove_label: the label is not a plain label name")
+        return op, bound, verdict
     return None, {}, _deny("unlisted-tool", "unknown transport")
 
 

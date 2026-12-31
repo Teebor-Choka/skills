@@ -323,7 +323,7 @@ def test_transport_pick_needs_the_server(prof):
 
 
 def test_add_link_degrades_everything_else_is_available(prof):
-    assert [op for op in pf.OPS if not pf.op_available(prof, "mcp", op)] == ["clear_parent", "add_link"]  # gh-only op
+    assert [op for op in pf.OPS if not pf.op_available(prof, "mcp", op)] == ["clear_parent", "remove_label", "add_link"]  # gh-only ops
     with pytest.raises(pf.ProfileError):
         pf.render_call(prof, "mcp", "add_link", item=tid(1), target=tid(2))
 

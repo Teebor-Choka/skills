@@ -514,7 +514,13 @@ def _revert(run_a, tmp_path, source: str):
 
 
 def _assert_restored(run_a, h, plan, result):
-    assert {o["status"] for o in result.outcomes} == {"applied"}, Counter(o["status"] for o in result.outcomes)
+    # A label removal (revert from the local log only) has no form on the fake tracker: it is `denied`
+    # (`unsupported`), a suggestion, and the label stays. Everything else applies.
+    removals = {p.id for p in plan.proposals if p.op == "remove_label"}
+    assert {o["status"] for o in result.outcomes if o["id"] not in removals} == {"applied"}, Counter(
+        o["status"] for o in result.outcomes)
+    assert {(o["status"], o["rule"]) for o in result.outcomes if o["id"] in removals} <= {("denied", "unsupported")}
+    unremoved = {p.item for p in plan.proposals if p.op == "remove_label"}
     now, before, after_a = items_of(h.fake), run_a.pristine, run_a.after
     assert set(now) == set(before)  # nothing deleted or merged away
     manual = {(m["item"], m["op"], m["field"]) for m in plan.manual}
@@ -531,15 +537,15 @@ def _assert_restored(run_a, h, plan, result):
         assert cur["comments"][: len(old["comments"])] == old["comments"], key  # comments never deleted
         assert set(old["labels"]) <= set(cur["labels"]), key  # lifecycle labels untouched (INV-15)
         if cur["labels"] != old["labels"]:
-            assert (key, "add_label", "labels") in manual, key
+            assert (key, "add_label", "labels") in manual or key in unremoved, key
         if cur["links"] != old["links"]:
             assert (key, "add_link", "links") in manual, key
     # the human's list is complete: every additive record and every adoption of run A is on it
     applied = _applied_records(run_a)
-    want = {(r["item"], r["op"], r["field"]) for r in applied if r["op"] in ("comment", "add_label", "add_link")}
+    want = {(r["item"], r["op"], r["field"]) for r in applied if r["op"] in ("comment", "add_link")}
     want |= {(r["item"], "set_parent", "parent") for r in applied if r["op"] == "set_parent" and r["before"] is None}
     assert manual and want <= manual, sorted(want - manual)[:5]
-    restored = {(p.item, p.field) for p in plan.proposals}
+    restored = {(p.item, p.field) for p in plan.proposals if p.op != "remove_label"}
     inverted = {(r["item"], r["field"]) for r in applied if r["op"] == "edit_text"}
     inverted |= {(r["item"], "parent") for r in applied if r["op"] == "set_parent" and r["before"] is not None}
     assert restored == inverted

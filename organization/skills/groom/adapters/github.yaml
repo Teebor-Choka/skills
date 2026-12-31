@@ -201,6 +201,16 @@ transports:
           "{parent}",
         ]
       - [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
+      - [
+          gh,
+          issue,
+          edit,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --remove-label,
+          "{label}",
+        ]
     deny:
       - issue close
       - issue delete
@@ -253,7 +263,7 @@ transports:
             --body,
             "{body}",
           ]
-      # --add-label only adds. There is no remove_label op, so --remove-label is not allowed.
+      # --add-label only adds. Removing a label is the revert-only op remove_label below.
       add_label:
         argv:
           [
@@ -306,3 +316,19 @@ transports:
       clear_parent:
         argv:
           [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
+      # Only a revert makes this: it undoes a label this run's change records show groom added, and only while the
+      # item still carries it. `--remove-label {label}` is the second `--remove-*` form the profile allows
+      # (tracker_profile.py accepts the exact gh argv form only; the guard allows a plain label name only, denies the
+      # agent's own call and allows the session executor, a revert's channel). No MCP form exists.
+      remove_label:
+        argv:
+          [
+            gh,
+            issue,
+            edit,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --remove-label,
+            "{label}",
+          ]

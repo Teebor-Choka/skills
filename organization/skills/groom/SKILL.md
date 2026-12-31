@@ -54,8 +54,9 @@ gives JSON). A refusal exits 1 with one line saying why; report it and stop.
    `--atlas-ir` set to that file; the `backlog` lens shows the snapshot at `#/atlas`.
 
 Revert: `revert RUN_ID` plans the inverse batch of a past run as one more decision; then `summary` and
-`apply --approve HASH` in a write run. Text and parent changes are reverted; labels, links, comments and
-adopted orphans are listed for the human. Without the local log only comment blocks by the groom login
+`apply --approve HASH` in a write run. Text, parent and label changes are reverted (a label only from the
+local log, only one groom added, and only while the item still carries it); links and comments are listed for the
+human. Without the local log only comment blocks by the groom login
 count: the token's login. In a write run `--groom-author LOGIN` is refused unless it is that login; a
 read-only run labels the plan with the author it trusted.
 

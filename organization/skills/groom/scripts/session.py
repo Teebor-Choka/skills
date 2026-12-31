@@ -877,6 +877,8 @@ def _describe(p: Mapping[str, Any]) -> str:
         return f"set the parent of {_safe(p['item'])} to {_safe(p['after'])}"
     if p["op"] == "clear_parent":
         return f"remove the parent of {_safe(p['item'])}"
+    if p["op"] == "remove_label":
+        return f"remove the label {_safe(p['after'])} from {_safe(p['item'])}"
     if p["op"] == "edit_text":
         return f"rewrite the {p['field']} of {p['item']}"
     return f"{p['op']} on {p['item']}: {_safe(p['after'])}"
@@ -956,7 +958,7 @@ def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, 
         allowed = [o for o in changes.OP_TIER if o not in changes.REVERT_ONLY]
         if p.get("op") not in allowed:
             raise SessionError(f"an edit may use only the ops {', '.join(allowed)}; never a close or "
-                               "state change (INV-1), and clear_parent only comes from a revert", "unknown-op")
+                               "state change (INV-1), and clear_parent and remove_label only come from a revert", "unknown-op")
         if p.get("item") not in members:
             raise SessionError(f"{nodes.label(p.get('item'))} is not in cluster {cluster['id']}", "outside-cluster")
         if p["op"] == "edit_text" and p.get("field") not in ("title", "description"):
@@ -1118,6 +1120,10 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
     def entry(p: changes.Proposal) -> list[str]:
         if p.id in refused:
             return [f"  {p.op} on {_safe(p.item)} {_safe(p.field)}: {REFUSED_SECRET}"]
+        if p.op == "remove_label":
+            source = str(p.before).split(":", 1)[0]
+            return [f"  remove_label on {_safe(p.item)}: {_safe(p.after)} (revert: undoes the label groom added in run "
+                    f"{_safe(source)}; approved per item)"]
         if p.tier == "rewrite":
             if p.id in reverts:
                 return ([f"  {_safe(p.item)} {_safe(p.field)} (revert: the current text, then the restored text):"]

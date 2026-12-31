@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
@@ -34,17 +35,23 @@ import tracker_profile
 
 TIERS = ("additive", "rewrite", "move")
 OP_TIER = {"comment": "additive", "add_label": "additive", "add_link": "additive", "edit_text": "rewrite",
-           "set_parent": "move", "clear_parent": "move"}
+           "set_parent": "move", "clear_parent": "move", "remove_label": "rewrite"}
 # `clear_parent` removes a parent (`gh issue edit --remove-parent`). It exists to undo a move that gave an
 # orphan its first parent, so only a revert makes it, enforced in four places: a proposal of it takes no cluster
 # (`Proposal.new`, so `cluster_proposal` and a cluster approval cannot reach it), an `edit` answer is refused
 # (`session._check_edit`), the profile validator accepts it only as the exact gh argv form, and the guard
 # denies it on the hook channel, the agent's own call (`guard.REVERT_ONLY_OPS`).
+# `remove_label` (`--remove-label`) undoes an `add_label` and is confined the same way, with two more rules. Its
+# tier is `rewrite`: a per-item approval, never a batch. Its `after` is the label, a plain name
+# (`guard.LABEL_PATTERN`); its `before` names the change it undoes as `<run id>:<proposal id>`, and `apply`
+# refuses it unless that run's local log shows groom applied that `add_label` on that item (`_added_by_groom`).
 REVERT_ONLY = guard.REVERT_ONLY_OPS
+_SOURCE = re.compile(r"([A-Za-z0-9._-]{1,80}):(p-[0-9a-f]{16})")
 # The field each op may write (the name the normalized item and the change record use). A rewrite never
 # reaches labels or the parent, and a move never records a text field as its before-value.
 FIELDS = {"comment": ("comments",), "add_label": ("labels",), "add_link": ("links",),
-          "edit_text": ("title", "description"), "set_parent": ("parent",), "clear_parent": ("parent",)}
+          "edit_text": ("title", "description"), "set_parent": ("parent",), "clear_parent": ("parent",),
+          "remove_label": ("labels",)}
 # Move approval granularity (D4): "cluster" lets one approval cover a cluster's moves, with a per-item
 # record overriding it either way; "item" demands a per-item record for every move. A move whose
 # `cluster` is None (revert moves) is per item whatever this says.
@@ -107,8 +114,16 @@ class Proposal:
         if tier is not None and tier != OP_TIER[op]:
             raise ProposalError(f"op {op} is tier {OP_TIER[op]}, not {tier}")
         tier = OP_TIER[op]
-        if op in REVERT_ONLY and (after is not None or cluster is not None):
-            raise ProposalError(f"{op} is made by a revert: its after value is None and it belongs to no cluster")
+        if op in REVERT_ONLY and cluster is not None:
+            raise ProposalError(f"{op} is made by a revert: it belongs to no cluster")
+        if op == "clear_parent" and after is not None:
+            raise ProposalError(f"{op} is made by a revert: its after value is None")
+        if op == "remove_label":
+            if not (isinstance(after, str) and guard.LABEL_PATTERN.fullmatch(after)):
+                raise ProposalError("remove_label names one plain label (letters, digits, space and . : / + @ - _; "
+                                    "50 characters at most, not starting with a dash)")
+            if not (isinstance(before, str) and _SOURCE.fullmatch(before)):
+                raise ProposalError("remove_label names the change it undoes in before, as `<run id>:<proposal id>`")
         item = str(item)
         pid = cls.content_id(run_id, item, op, field, before, after, tier, cluster)
         return cls(pid, run_id, item, op, field, before, after, tier, reason, tuple(evidence), cluster)
@@ -203,11 +218,21 @@ def approve_cluster(cluster: str, proposals: Iterable[Proposal], decision_id: st
     if not isinstance(cluster, str) or not cluster:
         raise BatchError("a cluster approval needs a cluster name; a move with no cluster is approved per item")
     moves = _only(proposals, "move", "a cluster approval")
+    replacing = [p.id for p in moves if replaces_parent(p)]
+    if replacing:
+        raise BatchError(f"a move that replaces an existing parent is approved per item, never per cluster; "
+                         f"rejected: {', '.join(replacing)}")
     stray = [p.id for p in moves if p.cluster != cluster]
     if stray:
         raise BatchError(f"proposals outside cluster {cluster}: {', '.join(stray)}")
     exclude = set(exclude)
     return _approval(decision_id, "move", "cluster", cluster, [p for p in moves if p.id not in exclude], sorted(exclude))
+
+
+def replaces_parent(p: Proposal) -> bool:
+    """A `set_parent` on an item that already has a parent. gh replaces the parent without an error (confirmed on
+    gh 2.106.1), so it is shown as a replacement and approved per item, never by a cluster approval."""
+    return p.op == "set_parent" and p.before not in (None, "")
 
 
 def _ids(a: Mapping[str, Any], key: str) -> list:
@@ -218,10 +243,6 @@ def _ids(a: Mapping[str, Any], key: str) -> list:
 def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
                  move_granularity: str = MOVE_APPROVAL) -> Mapping[str, Any] | None:
     """The approval that lets `proposal` run, or None. Tier, granularity and content must all match; a
-    replacing = [p.id for p in moves if replaces_parent(p)]
-    if replacing:
-        raise BatchError(f"a move that replaces an existing parent is approved per item, never per cluster; "
-                         f"rejected: {', '.join(replacing)}")
     per-item record names exactly one proposal."""
     if move_granularity not in MOVE_GRANULARITIES:
         raise ValueError(f"move_granularity is one of {MOVE_GRANULARITIES}")
@@ -229,12 +250,6 @@ def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
         return None
     mine = [a for a in approvals if isinstance(a, Mapping) and a.get("tier") == proposal.tier]
     if proposal.tier == "additive":
-def replaces_parent(p: Proposal) -> bool:
-    """A `set_parent` on an item that already has a parent. gh replaces the parent without an error (confirmed on
-    gh 2.106.1), so it is shown as a replacement and approved per item, never by a cluster approval."""
-    return p.op == "set_parent" and p.before not in (None, "")
-
-
         return next((a for a in mine if a.get("granularity") == "batch" and proposal.id in _ids(a, "approved")), None)
     items = [a for a in mine if a.get("granularity") == "item"
              and len(_ids(a, "approved")) + len(_ids(a, "rejected")) == 1
@@ -265,13 +280,16 @@ def satisfied(proposal: Proposal, item: Mapping[str, Any]) -> bool:
         return any(isinstance(c, Mapping) and c.get("body") == after for c in item.get("comments") or [])
     if op == "add_label":
         return after in (item.get("labels") or [])
+    if op == "remove_label":
+        labels = item.get("labels")
+        return isinstance(labels, list) and after not in labels
     if op == "add_link":
         return _link(after) in (item.get("links") or [])
     return proposal.field in item and item.get(proposal.field) == after
 
 
 def _before_holds(proposal: Proposal, item: Mapping[str, Any]) -> bool:
-    if proposal.tier == "additive":
+    if proposal.tier == "additive" or proposal.op == "remove_label":
         return True  # additive ops add to what is there; `satisfied` already ruled out a repeat
     return item.get(proposal.field) == proposal.before
 
@@ -324,7 +342,7 @@ def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[s
     if p.after is None:
         raise Unsupported("no op clears a value")
     values: dict[str, Any] = {"item": p.item, "version": item.get("version")}
-    if p.op in ("comment", "add_label", "set_parent", "edit_text") and not isinstance(p.after, str):
+    if p.op in ("comment", "add_label", "remove_label", "set_parent", "edit_text") and not isinstance(p.after, str):
         raise Unsupported(f"{p.op} takes a text value")
     if p.op == "add_link" and _link(p.after) is None:
         raise Unsupported("add_link takes {target, kind}")
@@ -339,7 +357,7 @@ def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[s
         return {**values, **custom(p, item)}
     if p.op == "comment":
         return {**values, "body": p.after}
-    if p.op == "add_label":
+    if p.op in ("add_label", "remove_label"):
         return {**values, "label": p.after}
     if p.op == "add_link":
         return {**values, **_link(p.after)}
@@ -468,6 +486,21 @@ def _log_quietly(eng: _Engine, run_id: str, event: str, record: Mapping[str, Any
         pass  # a line that cannot be written safely is dropped; the outcome still reports the refusal
 
 
+def _added_by_groom(p: Proposal, eng: _Engine) -> bool:
+    """True when the local log of the run named in `p.before` shows its `add_label` of exactly this label on
+    this item as applied. A log that is gone or unreadable proves nothing, so the removal is refused."""
+    source = _SOURCE.fullmatch(p.before) if isinstance(p.before, str) else None
+    if source is None:
+        return False
+    try:
+        events = changelog.read_log(source.group(1), state_dir=eng.state_dir)
+    except changelog.ChangeLogError:
+        return False
+    return any(e.get("event") == "applied" and e["record"].get("proposal") == source.group(2)
+               and e["record"].get("op") == "add_label" and str(e["record"].get("item")) == p.item
+               and e["record"].get("after") == p.after for e in events)
+
+
 def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], eng: _Engine,
              to_record: list) -> dict[str, Any]:
     run = eng.run()
@@ -501,6 +534,10 @@ def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], e
             eng.log(p.run_id, "applied", earlier[0]["record"])
         to_record.append((p, earlier[0]["record"]))
         return _outcome(p, "applied", None, f"{p.op} on item {p.item} (resumed: record pending)")
+    if p.op == "remove_label" and not _added_by_groom(p, eng):
+        _log_quietly(eng, p.run_id, "refused", _scrub(record, rule="not-added-by-groom"))
+        return _outcome(p, "refused", "not-added-by-groom", f"item {p.item}: the run's local log does not show that groom "
+                        "added this label; a revert removes only a label groom added (INV-15)")
     if not _before_holds(p, item):
         eng.log(p.run_id, "stale", _scrub(record))
         return _outcome(p, "stale", "stale-version", f"item {p.item} no longer holds the before-value; re-read it")

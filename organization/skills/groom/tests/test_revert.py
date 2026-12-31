@@ -3,8 +3,8 @@
 "Byte for byte" is checked on `FakeTracker.dumps()` through `normalized()`, which drops only what a
 write necessarily changes and the contract cannot undo: `version`, `updated_at` and groom's own
 change record comments (INV-6 records the revert too, and the contract has no comment delete).
-Additive changes (label, link, comment) have no inverse op in the contract, so revert lists them for
-a manual undo instead of claiming them reverted; the byte-for-byte run therefore uses rewrites and
+Additive changes (link, comment) have no inverse op in the contract, so revert lists them for
+a manual undo (a label has one, the revert-only `remove_label`, see `test_remove_label.py`) instead of claiming them reverted; the byte-for-byte run therefore uses rewrites and
 moves.
 """
 
@@ -147,12 +147,12 @@ def test_revert_batch_is_itself_guarded_and_tiered(tmp_path):
 
 def test_revert_lists_additive_changes_for_manual_undo(tmp_path):
     env = Env(tmp_path)
-    p = env.proposal("6", "add_label", "labels", "groomed")
+    p = env.proposal("6", "comment", "comments", "Groom: a note")  # a label has an inverse now: test_remove_label.py
     env.apply([p], [changes.approve_batch([p], "d")])
     plan = revert.plan_revert("run-a", {"6": env.item("6")}, revert_run_id="run-rev", state_dir=env.sd)
     assert plan.proposals == []
     (manual,) = plan.manual
-    assert manual["item"] == "6" and manual["op"] == "add_label" and manual["proposal"] == p.id
+    assert manual["item"] == "6" and manual["op"] == "comment" and manual["proposal"] == p.id
 
 
 def test_changed_items_from_the_log(tmp_path):

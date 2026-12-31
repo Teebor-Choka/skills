@@ -51,16 +51,23 @@ never by a cluster approval (the revert that restores the old parent is one). Th
 would accept. This replaces the `gh api` form the spec text expected: that
 path needs the child's internal id and an integer body field, and the guard refuses typed (`-F`) fields.
 
-`clear_parent` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-parent`, and it ran on the same
-scratch repo. It is the inverse of a move that gave an orphan its first parent, made by `revert` alone, and the one
-`--remove-*` form the profile allows (`adapter-contract.md`). MCP has no such form: there the revert is a suggestion.
+`clear_parent` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-parent`. It
+is the inverse of a move that gave an orphan its first parent, made by `revert` alone, and one of the two
+`--remove-*` forms the profile allows (`adapter-contract.md`). MCP has no such form: there the revert is a suggestion.
+
+`remove_label` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-label {label}`. It is the
+inverse of an `add_label`, made by `revert` alone and confined as `clear_parent` is (no cluster, no `edit`
+answer, the guard denies it on the agent's own call). It removes only a label the run's local log shows groom
+added, only while the item still carries it, only if the label is a plain name, and only with a per-item
+approval; the engine checks the log again at apply. It was not run against a live repo: the fake `gh` of the
+tests accepts it. MCP has no such form (and Linear and Kaneo none): there the revert is a suggestion.
 
 ## GitHub, `gh`
 
 Every form carries `--repo {owner}/{repo}` and none carries `--state`. `list` returns open issues only
 (gh's default; `--state all` is a forbidden field), newest first, paged by growing `--limit`.
-`--add-label` only adds. Not allowed: `--remove-label` (no `remove_label` op exists in the contract),
-`issue close`, `delete`, `transfer`, `lock`, `pin`, `reopen`, `pr merge`, `pr close`, `gh api`. The
+`--add-label` only adds. `--remove-label` is allowed only in the revert-only `remove_label` form (above). Not allowed:
+every other `--remove-*` (assignee, milestone, project, reviewer), `issue close`, `delete`, `transfer`, `lock`, `pin`, `reopen`, `pr merge`, `pr close`, `gh api`. The
 `deny` list repeats the destructive forms for the permission deny rules.
 
 ## Linear, `mcp`
@@ -124,6 +131,7 @@ connector's instructions and memory of the GitHub server's documented tools.
 - Closed: `gh` `--parent` and `--remove-parent` ran on a scratch repo with gh 2.106.1 (above): an existing parent is
   replaced silently, so a move onto an item that has a parent is shown as `REPLACES parent X` and approved per item.
   Still open: a cross-repo URL value, and the first gh version with the flag. MCP `set_parent` stays unverified.
+- `gh`: `--remove-label` (`remove_label`) has not run against a live repo.
 - Guard, for blocks 3 and 8: bind a child id to the issue number (above).
 - Neither tracker returns a top-level `version`, so no template has `{version}`: MCP writes get no
   stale-version check from the guard (the `gh` read-age limit still applies). The change engine's

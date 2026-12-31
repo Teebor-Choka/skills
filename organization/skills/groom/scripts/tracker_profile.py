@@ -30,7 +30,8 @@ import guard  # noqa: E402
 
 SCHEMA_ID = "groom-profile/v1"
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "profile.schema.json"
-OPS = ("list_items", "get_item", "set_parent", "clear_parent", "comment", "add_label", "add_link", "edit_text")
+OPS = ("list_items", "get_item", "set_parent", "clear_parent", "remove_label", "comment", "add_label", "add_link",
+       "edit_text")
 READ_OPS = guard.READ_OPS
 REQUIRED_FORBIDDEN = ("state", "status")
 # Each known tracker's own spellings of the fields that end an item's life, required on top of the above.
@@ -122,14 +123,18 @@ def _template_keys(value: Any) -> Iterable[str]:
 
 
 CLEAR_PARENT_FORM = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}", "--remove-parent"]
+REMOVE_LABEL_FORM = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}", "--remove-label", "{label}"]
+# The two ops that remove something, each exactly one gh argv form: a revert makes them, never a cluster.
+REMOVING_FORMS = {"clear_parent": (CLEAR_PARENT_FORM, "a parent"), "remove_label": (REMOVE_LABEL_FORM, "a label")}
 
 
 def _gh_argv_errors(argv: list[str], op: str | None = None) -> list[str]:
     """A gh form starts `gh <group> <verb>` with literal, non-destructive words and names its repo. No form
-    removes anything (`--remove-` is refused), except that op `clear_parent` is exactly CLEAR_PARENT_FORM."""
-    if op == "clear_parent":
-        return [] if argv == CLEAR_PARENT_FORM else [f"clear_parent is exactly `{' '.join(CLEAR_PARENT_FORM)}`; "
-                                                       "it is the one op that removes, and only a parent"]
+    removes anything (`--remove-` is refused), except that the ops in REMOVING_FORMS are exactly their form."""
+    if op in REMOVING_FORMS:
+        form, what = REMOVING_FORMS[op]
+        return [] if argv == form else [f"{op} is exactly `{' '.join(form)}`; it is one of the two ops that remove, "
+                                        f"and only {what}"]
     errors = []
     if argv[0] != "gh":
         errors.append("a gh form starts with gh")
@@ -175,8 +180,8 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             here = f"{where}.ops.{op}"
             kinds = [k for k in ("tool", "argv", "api") if k in spec]
             expected = ["tool"] if t["name"] == "mcp" else ["argv", "api"]
-            if op == "clear_parent" and not (t["name"] == "gh" and kinds == ["argv"]):
-                errors.append(f"{here}: clear_parent is a gh argv form only (it is the one op that removes)")
+            if op in REMOVING_FORMS and not (t["name"] == "gh" and kinds == ["argv"]):
+                errors.append(f"{here}: {op} is a gh argv form only (it is one of the two ops that remove)")
                 continue
             if len(kinds) != 1 or kinds[0] not in expected:
                 errors.append(f"{here}: needs exactly one of {' or '.join(expected)}")

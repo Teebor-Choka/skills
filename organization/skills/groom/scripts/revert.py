@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 import changelog
-from changes import Proposal
+from changes import Proposal, ProposalError
 
 INVERTIBLE = ("edit_text", "set_parent", "clear_parent")
 NO_LOG_RECORD = "block without a log record"
@@ -150,6 +150,39 @@ def _from_comment(key: str, item: Mapping[str, Any], blocks: list, authors: set[
     return records, ""
 
 
+def _plan_label_removals(run_id: str, key: str, item: Mapping[str, Any], records: list[Mapping[str, Any]],
+                         revert_run_id: str, plan: RevertPlan) -> set[str]:
+    """`remove_label` for each label the run's own log shows groom added to this item, while the item still
+    carries it. Only labels the log names are ever removed: never one the item holds from other automation or
+    a person. A label that is already gone is noted as satisfied. Returns the ids of the `add_label` records that
+    need no manual undo (removed or already gone)."""
+    done: set[str] = set()
+    planned: set[str] = set()
+    for rec in records:
+        label = rec.get("after")
+        if rec.get("op") != "add_label" or rec.get("field") != "labels" or not isinstance(label, str):
+            continue
+        labels = item.get("labels")
+        if not isinstance(labels, list):
+            continue  # the read holds no label list: nothing can be said to still be there; listed for a manual undo
+        if label not in labels:
+            plan.notes.append(f"item {key}: label added by run {run_id} is already gone; nothing to remove")
+            done.add(rec.get("proposal"))
+        elif label in planned:
+            done.add(rec.get("proposal"))
+        else:
+            try:
+                plan.proposals.append(Proposal.new(
+                    run_id=revert_run_id, item=key, op="remove_label", field="labels",
+                    before=f"{run_id}:{rec.get('proposal')}", after=label, cluster=None,
+                    reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
+            except ProposalError:
+                continue  # not a plain label name or a record id this revert cannot cite: a manual undo
+            planned.add(label)
+            done.add(rec.get("proposal"))
+    return done
+
+
 def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_run_id: str,
                 state_dir: str | os.PathLike[str] | None = None,
                 author_ids: Iterable[str] | None = None) -> RevertPlan:
@@ -199,9 +232,11 @@ def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_r
                 run_id=revert_run_id, item=key, op="set_parent" if op == "clear_parent" else op, field=f,
                 before=last, after=first, cluster=None,
                 reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
+        undone = _plan_label_removals(run_id, key, item, records, revert_run_id, plan) if log is not None else set()
         plan.manual += [{"item": key, "op": r.get("op"), "field": r.get("field"), "proposal": r.get("proposal"),
-                         "reason": "no inverse op"}
-                        for r in records if r.get("op") not in INVERTIBLE]
+                         "reason": ("a label is removed from the local log only" if r.get("op") == "add_label"
+                                    else "no inverse op")}
+                        for r in records if r.get("op") not in INVERTIBLE and r.get("proposal") not in undone]
     if refused:
         raise RevertError(f"revert of run {run_id} refused, nothing changed: no change record matches the "
                           f"current state of " + " | ".join(refused))
