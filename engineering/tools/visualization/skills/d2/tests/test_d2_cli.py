@@ -536,3 +536,144 @@ def test_pilot_latency_benchmark_oi1(tmp_path: Path) -> None:
 
     # Print timings for evidence recording
     print(f"\n[OI-1 Benchmark Results] 50-node: {d50:.3f}s (budget <3.0s), 100-node: {d100:.3f}s (cap <30.0s)")
+
+
+# ==============================================================================
+# Adversarial Review Regression Tests (Finding 1, 2, 3, 4)
+# ==============================================================================
+
+
+@pytest.mark.parametrize(
+    "icon_decl,expected_err_part",
+    [
+        ("icon: //example.com/a.svg", "protocol-relative"),
+        ("icon: /etc/passwd", "travers"),
+        ("icon: ../../../secret.svg", "travers"),
+    ],
+)
+def test_scan_d2_tree_local_icon_confinement_and_protocol_relative(
+    tmp_path: Path, icon_decl: str, expected_err_part: str
+) -> None:
+    """Finding 1: Local icon path traversal and protocol-relative icon URLs raise SafetyError."""
+    main = tmp_path / "main.d2"
+    main.write_text(f"node: {{\n  {icon_decl}\n}}\n")
+
+    with pytest.raises(SafetyError) as exc_info:
+        scan_d2_tree(main, tmp_path, allow_remote_icons=False)
+    assert expected_err_part in str(exc_info.value).lower()
+
+    # Protocol-relative and path traversal must NOT be overridable by allow_remote_icons=True
+    with pytest.raises(SafetyError):
+        scan_d2_tree(main, tmp_path, allow_remote_icons=True)
+
+
+def test_scan_d2_tree_symlink_icon_escape_rejected(tmp_path: Path) -> None:
+    """Finding 1: Symlink icon resolving outside workspace_root raises SafetyError."""
+    outside = tmp_path.parent / "outside_icon.svg"
+    outside.write_text("<svg>outside</svg>")
+    sym_icon = tmp_path / "sym_icon.svg"
+    sym_icon.symlink_to(outside)
+
+    main = tmp_path / "main.d2"
+    main.write_text("node: {\n  icon: ./sym_icon.svg\n}\n")
+
+    with pytest.raises(SafetyError) as exc_info:
+        scan_d2_tree(main, tmp_path, allow_remote_icons=False)
+    assert "symlink" in str(exc_info.value).lower() or "outside workspace root" in str(exc_info.value).lower()
+
+    with pytest.raises(SafetyError):
+        scan_d2_tree(main, tmp_path, allow_remote_icons=True)
+
+
+@pytest.mark.parametrize(
+    "block_str_icon",
+    [
+        "icon: |\n  https://evil.example/a.svg\n|",
+        "icon: |md\n  https://evil.example/a.svg\n|",
+        "icon: ||\n  https://evil.example/a.svg\n||",
+        'icon: """\n  https://evil.example/a.svg\n"""',
+        "icon: '''\n  https://evil.example/a.svg\n'''",
+        "icon:\n  https://evil.example/a.svg",
+    ],
+)
+def test_scan_d2_tree_block_string_remote_icon_rejected(tmp_path: Path, block_str_icon: str) -> None:
+    """Finding 2: D2 block strings and multiline icon values reject remote icons when allow_remote_icons=False."""
+    main = tmp_path / "main.d2"
+    main.write_text(f"node: {{\n  {block_str_icon}\n}}\n")
+
+    with pytest.raises(SafetyError) as exc_info:
+        scan_d2_tree(main, tmp_path, allow_remote_icons=False)
+    assert "evil.example" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "block_str_traversal",
+    [
+        "icon: |\n  ../../../secret.svg\n|",
+        "icon: |\n  /etc/passwd\n|",
+        "icon: |\n  //evil.example/a.svg\n|",
+    ],
+)
+def test_scan_d2_tree_block_string_traversal_rejected(tmp_path: Path, block_str_traversal: str) -> None:
+    """Finding 2: D2 block strings containing local traversal or protocol-relative icon paths are rejected."""
+    main = tmp_path / "main.d2"
+    main.write_text(f"node: {{\n  {block_str_traversal}\n}}\n")
+
+    with pytest.raises(SafetyError):
+        scan_d2_tree(main, tmp_path, allow_remote_icons=False)
+    with pytest.raises(SafetyError):
+        scan_d2_tree(main, tmp_path, allow_remote_icons=True)
+
+
+@requires_d2
+def test_diamond_import_succeeds_and_compiles(tmp_path: Path) -> None:
+    """Finding 3: Diamond import (A -> B and C; C -> B) passes scan_d2_tree and compiles cleanly."""
+    b = tmp_path / "b.d2"
+    b.write_text('b_node: "Shared B"\n')
+
+    c = tmp_path / "c.d2"
+    c.write_text('...@b.d2\nc_node: "C"\nc_node -> b_node\n')
+
+    a = tmp_path / "a.d2"
+    a.write_text('...@b.d2\n...@c.d2\na_node: "A"\na_node -> c_node\n')
+
+    visited = scan_d2_tree(a, tmp_path)
+    assert visited == {a.resolve(), b.resolve(), c.resolve()}
+
+    bundle = compile_boards(a, tmp_path)
+    assert len(bundle.boards) >= 1
+    assert "<svg" in bundle.boards[0].svg
+
+
+def test_true_cycle_raises_safety_error(tmp_path: Path) -> None:
+    """Finding 3: True cyclic import (X -> Y -> X) raises SafetyError naming the cycle."""
+    x = tmp_path / "x.d2"
+    y = tmp_path / "y.d2"
+    x.write_text("...@y.d2\n")
+    y.write_text("...@x.d2\n")
+
+    with pytest.raises(SafetyError) as exc_info:
+        scan_d2_tree(x, tmp_path)
+    err = str(exc_info.value)
+    assert "cyclic" in err.lower() or "cycle" in err.lower()
+    assert "x.d2" in err
+    assert "y.d2" in err
+
+
+@requires_d2
+def test_implicit_d2_extension_import_succeeds_and_compiles(tmp_path: Path) -> None:
+    """Finding 4: Implicit .d2 extension (@sub/part where only sub/part.d2 exists) passes scan and compiles."""
+    sub_dir = tmp_path / "sub"
+    sub_dir.mkdir()
+    part = sub_dir / "part.d2"
+    part.write_text('sub_node: "SubPart"\n')
+
+    main = tmp_path / "main.d2"
+    main.write_text('...@sub/part\nroot_node: "Root"\nroot_node -> sub_node\n')
+
+    visited = scan_d2_tree(main, tmp_path)
+    assert visited == {main.resolve(), part.resolve()}
+
+    bundle = compile_boards(main, tmp_path)
+    assert len(bundle.boards) >= 1
+    assert "<svg" in bundle.boards[0].svg

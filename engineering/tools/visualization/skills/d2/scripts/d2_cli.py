@@ -115,8 +115,34 @@ class FormatResult:
 
 
 _SEMVER_RE = re.compile(r"v?\d+\.\d+\.\d+")
-_REMOTE_ICON_RE = re.compile(r"""(?i)\bicon\s*:\s*["']?(https?://[^\s"';{}]+|ftp://[^\s"';{}]+)""")
+_ICON_RE = re.compile(
+    r"""(?is)(?:^|[\s;.])icon\s*:\s*("""
+    r"""\|{1,}[a-zA-Z0-9_-]*[ \t]*\n?[\s\S]*?\n?[ \t]*\|{1,}"""
+    r"""|"{3}[\s\S]*?"{3}"""
+    r"""|'{3}[\s\S]*?'{3}"""
+    r'''|"(?:[^"\\]|\\.)*"'''
+    r"""|'(?:[^'\\]|\\.)*'"""
+    r"""|[^\s;{}]+"""
+    r""")"""
+)
+_REMOTE_ICON_RE = _ICON_RE
 _IMPORT_RE = re.compile(r"""(?:^|[\s:])(?:\.\.\.)?@["']?([^\s"';{}]+)["']?""")
+
+
+def _unwrap_icon_value(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith("|"):
+        m = re.match(r"^(\|{1,})([a-zA-Z0-9_-]*)\s*\n?([\s\S]*?)\n?\s*\1$", s)
+        if m:
+            return m.group(3).strip()
+        s = re.sub(r"^\|+[a-zA-Z0-9_-]*", "", s)
+        s = re.sub(r"\|+$", "", s)
+        return s.strip()
+    if (s.startswith('"""') and s.endswith('"""')) or (s.startswith("'''") and s.endswith("'''")):
+        return s[3:-3].strip()
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        return s[1:-1].strip()
+    return s
 
 
 def _check_crun(cmd_prefix: list[str]) -> bool:
@@ -214,53 +240,101 @@ def scan_d2_tree(
             return
 
         call_stack.append(current)
-        text = current.read_text("utf-8", errors="replace")
+        try:
+            text = current.read_text("utf-8", errors="replace")
 
-        # Strip single-line comments before regex analysis
-        lines_clean: list[str] = []
-        for line in text.splitlines():
-            if "#" in line:
-                lines_clean.append(line.split("#", 1)[0])
-            else:
-                lines_clean.append(line)
-        stripped = "\n".join(lines_clean)
+            # Strip single-line comments before regex analysis
+            lines_clean: list[str] = []
+            for line in text.splitlines():
+                if "#" in line:
+                    lines_clean.append(line.split("#", 1)[0])
+                else:
+                    lines_clean.append(line)
+            stripped = "\n".join(lines_clean)
 
-        if not allow_remote_icons:
-            for match in _REMOTE_ICON_RE.finditer(stripped):
-                url = match.group(1).rstrip("\"'")
-                raise SafetyError(
-                    f"Remote icon URL '{url}' in '{current.name}' rejected (offline safety). "
-                    f"Use allow_remote_icons=True to permit."
-                )
+            for match in _ICON_RE.finditer(stripped):
+                raw_val = match.group(1)
+                unwrapped = _unwrap_icon_value(raw_val)
+                tokens = re.findall(r'[^\s"\'`;{}]+', unwrapped)
+                if not tokens and unwrapped:
+                    tokens = [unwrapped]
 
-        for match in _IMPORT_RE.finditer(stripped):
-            raw_path = match.group(1).rstrip("\"'")
-            import_p = Path(raw_path)
-            if import_p.is_absolute():
-                raise SafetyError(f"Absolute import path '{raw_path}' in '{current.name}' is not allowed")
+                for tok in tokens:
+                    lower_tok = tok.lower()
+                    if lower_tok.startswith(("http://", "https://", "ftp://")):
+                        if not allow_remote_icons:
+                            raise SafetyError(
+                                f"Remote icon URL '{tok}' in '{current.name}' rejected (offline safety). "
+                                f"Use allow_remote_icons=True to permit."
+                            )
+                        continue
 
-            target_p = current.parent / import_p
-            if target_p.is_symlink():
-                resolved_sym = target_p.resolve()
-                if not resolved_sym.is_relative_to(root):
-                    raise SafetyError(f"Symlink escape: '{target_p}' points outside workspace root '{root}'")
-                if not resolved_sym.is_file():
-                    raise SafetyError(f"Symlink target is not a regular file: '{target_p}' -> '{resolved_sym}'")
+                    if tok.startswith(("//", "\\\\")):
+                        raise SafetyError(
+                            f"Protocol-relative icon path '{tok}' in '{current.name}' rejected (offline safety)."
+                        )
 
-            resolved_p = target_p.resolve()
-            if not resolved_p.is_relative_to(root):
-                raise SafetyError(
-                    f"Import path '{raw_path}' in '{current.name}' traverses outside workspace root '{root}'"
-                )
-            if not resolved_p.is_file():
-                raise SafetyError(
-                    f"Imported file '{raw_path}' in '{current.name}' does not exist or is not a regular file"
-                )
+                    icon_p = Path(tok)
+                    if icon_p.is_absolute():
+                        target_p = icon_p
+                    else:
+                        target_p = current.parent / icon_p
 
-            _scan(resolved_p)
+                    if target_p.is_symlink():
+                        resolved_sym = target_p.resolve()
+                        if not resolved_sym.is_relative_to(root):
+                            raise SafetyError(
+                                f"Symlink escape: icon '{tok}' in '{current.name}' points outside workspace root '{root}'"
+                            )
+                        if not resolved_sym.is_file():
+                            raise SafetyError(
+                                f"Symlink target is not a regular file: '{target_p}' -> '{resolved_sym}'"
+                            )
 
-        call_stack.pop()
-        visited.add(current)
+                    resolved_p = target_p.resolve()
+                    if not resolved_p.is_relative_to(root):
+                        raise SafetyError(
+                            f"Path traversal: icon '{tok}' in '{current.name}' traverses outside workspace root '{root}'"
+                        )
+                    if target_p.exists() and target_p.is_dir():
+                        raise SafetyError(
+                            f"Icon path '{tok}' in '{current.name}' is a directory, not a regular file"
+                        )
+
+            for match in _IMPORT_RE.finditer(stripped):
+                raw_path = match.group(1).rstrip("\"'")
+                import_p = Path(raw_path)
+                if import_p.is_absolute() or raw_path.startswith(("/", "\\")):
+                    raise SafetyError(f"Absolute import path '{raw_path}' in '{current.name}' is not allowed")
+
+                target_p = current.parent / import_p
+                if not (target_p.exists() or target_p.is_symlink()) and not str(import_p).endswith(".d2"):
+                    candidate_d2 = current.parent / f"{import_p}.d2"
+                    if candidate_d2.exists() or candidate_d2.is_symlink():
+                        target_p = candidate_d2
+
+                if target_p.is_symlink():
+                    resolved_sym = target_p.resolve()
+                    if not resolved_sym.is_relative_to(root):
+                        raise SafetyError(f"Symlink escape: '{target_p}' points outside workspace root '{root}'")
+                    if not resolved_sym.is_file():
+                        raise SafetyError(f"Symlink target is not a regular file: '{target_p}' -> '{resolved_sym}'")
+
+                resolved_p = target_p.resolve()
+                if not resolved_p.is_relative_to(root):
+                    raise SafetyError(
+                        f"Import path '{raw_path}' in '{current.name}' traverses outside workspace root '{root}'"
+                    )
+                if not resolved_p.is_file():
+                    raise SafetyError(
+                        f"Imported file '{raw_path}' in '{current.name}' does not exist or is not a regular file"
+                    )
+
+                _scan(resolved_p)
+
+            visited.add(current)
+        finally:
+            call_stack.pop()
 
     _scan(resolved_entry)
     return visited
