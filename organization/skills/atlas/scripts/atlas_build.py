@@ -24,6 +24,7 @@ import atlas_ir  # noqa: E402
 import pr_summary  # noqa: E402
 import render_view  # noqa: E402
 from adapters.design_adapter import DesignAdapter  # noqa: E402
+from adapters.groom_adapter import GroomAdapter  # noqa: E402
 from adapters.infra_adapter import InfraAdapter  # noqa: E402
 from adapters.ows_adapter import OWSAdapter  # noqa: E402
 from adapters.swe_adapter import SWEAdapter  # noqa: E402
@@ -35,6 +36,7 @@ def default_registry() -> ap.AdapterRegistry:
     reg.register(InfraAdapter())
     reg.register(SWEAdapter())
     reg.register(DesignAdapter())
+    reg.register(GroomAdapter())
     return reg
 
 

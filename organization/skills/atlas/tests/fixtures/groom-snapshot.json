@@ -1,0 +1,186 @@
+{
+  "edges": [
+    {
+      "from": "doc:repo/docs/design.md",
+      "relation": "serves",
+      "to": "tracker:example/epic-1"
+    },
+    {
+      "from": "doc:repo/docs/design.md",
+      "relation": "serves",
+      "to": "tracker:example/item-2"
+    }
+  ],
+  "nodes": [
+    {
+      "activity": null,
+      "description": "Design of the sync retry.",
+      "editable": false,
+      "flags": [],
+      "id": "doc:repo/docs/design.md",
+      "kind": "doc",
+      "mirror_of": null,
+      "parent": "tracker:example/proj-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "local-doc",
+      "title": "Design notes"
+    },
+    {
+      "activity": null,
+      "description": "Make the sync job retry on transient failures.",
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/epic-1",
+      "kind": "epic",
+      "mirror_of": null,
+      "parent": "tracker:example/proj-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Sync reliability"
+    },
+    {
+      "activity": "2026-12-01T10:00:00Z",
+      "description": "Add bounded retries with backoff.",
+      "editable": true,
+      "flags": [],
+      "id": "tracker:example/item-1",
+      "kind": "item",
+      "mirror_of": null,
+      "parent": "tracker:example/epic-1",
+      "refs": {
+        "unverified": ["repo/docs/old.md"],
+        "verified": ["repo/src/sync.rs"]
+      },
+      "source": "tracker",
+      "title": "Retry on timeout"
+    },
+    {
+      "activity": null,
+      "description": "Write down the retry limits.",
+      "editable": true,
+      "flags": [
+        {
+          "evidence": "description has no acceptance section",
+          "name": "no-acceptance"
+        },
+        {
+          "evidence": "no assignee set",
+          "name": "no-owner"
+        }
+      ],
+      "id": "tracker:example/item-2",
+      "kind": "item",
+      "mirror_of": null,
+      "parent": "tracker:example/epic-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Document retry policy"
+    },
+    {
+      "activity": null,
+      "description": null,
+      "editable": true,
+      "flags": [],
+      "id": "tracker:example/item-3",
+      "kind": "item",
+      "mirror_of": null,
+      "parent": "tracker:example/epic-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": null
+    },
+    {
+      "activity": null,
+      "description": "Synced copy of the primary item.",
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/item-4",
+      "kind": "item",
+      "mirror_of": "tracker:example/item-1",
+      "parent": "tracker:example/proj-2",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Retry on timeout (copy)"
+    },
+    {
+      "activity": null,
+      "description": "Top of the tracker tree.",
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/org-1",
+      "kind": "org",
+      "mirror_of": null,
+      "parent": null,
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Example org"
+    },
+    {
+      "activity": null,
+      "description": "The main grouping of work.",
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/proj-1",
+      "kind": "project",
+      "mirror_of": null,
+      "parent": "tracker:example/seg-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Core project"
+    },
+    {
+      "activity": null,
+      "description": null,
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/proj-2",
+      "kind": "project",
+      "mirror_of": null,
+      "parent": "tracker:example/seg-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Synced copy project"
+    },
+    {
+      "activity": null,
+      "description": null,
+      "editable": false,
+      "flags": [],
+      "id": "tracker:example/seg-1",
+      "kind": "segment",
+      "mirror_of": null,
+      "parent": "tracker:example/org-1",
+      "refs": {
+        "unverified": [],
+        "verified": []
+      },
+      "source": "tracker",
+      "title": "Platform segment"
+    }
+  ],
+  "schema": "groom-snapshot/v1"
+}
