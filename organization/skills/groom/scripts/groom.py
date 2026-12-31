@@ -5,6 +5,7 @@
     groom.py cluster ID|N
     groom.py decide ID|N accept|skip|ask-later     groom.py decide ID|N edit --json -   (proposals on stdin)
     groom.py summary [--full]                      groom.py apply --approve HASH
+    groom.py decide ID|N dismiss [--item ID ...]   groom.py verdicts [list | withdraw ID]
     groom.py status                                groom.py revert RUN_ID [--groom-author LOGIN]
     groom.py finish [--force-other-session]
 
@@ -44,6 +45,7 @@ import runlock  # noqa: E402
 import secretscan  # noqa: E402
 import session  # noqa: E402
 import tracker_profile  # noqa: E402
+import verdicts  # noqa: E402
 
 SCHEMA = "groom-cli/v1"
 CLI_DIR = "cli"
@@ -184,12 +186,13 @@ def _decision_in(raw: Mapping[str, Any]) -> dict[str, Any]:
         if not prop.intact():
             raise Refused(CORRUPT)
         props.append(prop)
-    return {"decision_id": raw["decision_id"], "cluster": raw["cluster"], "answer": raw["answer"], "proposals": props}
+    return {"decision_id": raw["decision_id"], "cluster": raw["cluster"], "answer": raw["answer"], "proposals": props,
+            "verdicts": list(raw.get("verdicts") or [])}
 
 
 def _decision_out(d: Mapping[str, Any]) -> dict[str, Any]:
     return {"decision_id": d["decision_id"], "cluster": d["cluster"], "answer": d["answer"],
-            "proposals": [p.to_dict() for p in d["proposals"]]}
+            "proposals": [p.to_dict() for p in d["proposals"]], "verdicts": list(d.get("verdicts") or [])}
 
 
 def _run_from(state: Mapping[str, Any]) -> session.Run:
@@ -325,7 +328,9 @@ def _counts(run: session.Run) -> dict[str, Any]:
     collect = run.state.get("collect") or {}
     return {"items": len(run.state["items"]), "pages": collect.get("pages"), "truncated": collect.get("truncated"),
             "flagged": sum(1 for v in analysis["flags"].values() if v), "closed": len(analysis["closed"]),
-            "deferred": len(analysis["deferred_ids"]), "clusters": len(_clusters(run))}
+            "deferred": len(analysis["deferred_ids"]), "clusters": len(_clusters(run)),
+            "dismissed": len(set(analysis["verdicts"]["dismissed"]) | set(analysis["verdicts"]["stale_reset"])),
+            "verdicts": session.verdict_count(run)}
 
 
 def _tally(outcomes: list[Mapping[str, Any]]) -> dict[str, int]:
@@ -439,19 +444,47 @@ def _edit_payload(args: argparse.Namespace) -> tuple[str, list[dict[str, Any]]]:
     return session.edit(doc)
 
 
+def _resolve_items(cluster: Mapping[str, Any], refs: list[str]) -> list[str]:
+    """`--item` values as ids of the cluster: a full node id, or a bare key (`24` or `#24`)."""
+    ids = [i["id"] for i in cluster.get("items", [])]
+    out: list[str] = []
+    for ref in refs:
+        hits = [i for i in ids if i == ref] or [i for i in ids if i.rsplit("/", 1)[-1] == ref.lstrip("#")]
+        if len(hits) != 1:
+            raise Refused(f"item {nodes.label(ref)} is not in cluster {cluster['id']}" if not hits
+                          else f"item {nodes.label(ref)} names more than one item of cluster {cluster['id']}; "
+                               "use the full id")
+        out.append(hits[0])
+    return list(dict.fromkeys(out))
+
+
 def cmd_decide(args: argparse.Namespace) -> None:
     state, run = _open()
     _keep_lock(run)
     cluster = _find_cluster(run, args.id)
     if args.answer != "edit" and args.payload is not None:
         raise Refused("--json - goes with edit only")
-    answer = _edit_payload(args) if args.answer == "edit" else args.answer
+    if args.item and args.answer != "dismiss":
+        raise Refused("--item goes with dismiss only")
+    if args.answer == "edit":
+        answer = _edit_payload(args)
+    elif args.answer == "dismiss":
+        answer = session.dismiss(_resolve_items(cluster, args.item) if args.item else None)
+    else:
+        answer = args.answer
     try:
         decision = session.decide(run, cluster, answer)
     except (session.SessionError, ValueError, KeyError, TypeError, AttributeError) as err:
         raise Refused(_one_line(err) or "the edit is malformed") from None
     _persist(run, state)
     props = decision["proposals"]
+    if decision["answer"] == "dismiss":
+        n = len(decision["verdicts"])
+        text = (f"decision {decision['decision_id']}: dismiss on cluster {cluster['id']}, {n} verdict(s) kept locally, "
+                "nothing written to the tracker")
+        _emit(args, text, {"decision_id": decision["decision_id"], "cluster": cluster["id"], "answer": "dismiss",
+                           "proposals": [], "verdicts": list(decision["verdicts"])})
+        return
     tiers = {t: sum(1 for p in props if p.tier == t) for t in changes.TIERS}
     text = (f"decision {decision['decision_id']}: {decision['answer']} on cluster {cluster['id']}, "
             f"{len(props)} proposal(s) ({', '.join(f'{n} {t}' for t, n in tiers.items())})")
@@ -616,6 +649,41 @@ def cmd_revert(args: argparse.Namespace) -> None:
         "notes": [session._safe(n) for n in plan.notes], "trusted_author": label})
 
 
+def _verdict_dir(args: argparse.Namespace) -> Path:
+    if args.workspace:
+        return Path(args.workspace) / session.SNAPSHOT_DIR
+    try:
+        return Path(_load()["run"]["workspace"]) / session.SNAPSHOT_DIR
+    except (Refused, KeyError, TypeError):
+        return Path(".") / session.SNAPSHOT_DIR
+
+
+def cmd_verdicts(args: argparse.Namespace) -> None:
+    """List the verdicts kept for the workspace, or withdraw one. Local only: no tracker call, no run needed.
+    A withdrawal takes effect at the next `start`."""
+    base = _verdict_dir(args)
+    if args.action == "withdraw":
+        if not args.id:
+            raise Refused("withdraw needs a verdict id: `verdicts withdraw ID`")
+        try:
+            done = verdicts.withdraw(base, [args.id], run=f"cli-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}",
+                                     at=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()))
+        except verdicts.VerdictError as err:
+            raise Refused(_one_line(err)) from None
+        _emit(args, f"withdrew {len(done)} verdict(s); takes effect at the next `start`", {"withdrawn": done})
+        return
+    if args.id:
+        raise Refused("list takes no id")
+    store = verdicts.load(base)
+    rows = [{k: r.get(k) for k in ("id", "item", "kind", "cluster", "at", "run", "flags")} for r in store.active()]
+    lines = [f"verdicts ({len(rows)}), kept in the workspace, never written to the tracker:"]
+    lines += [f"  {r['id']}  {r['kind']}  {r['cluster']}  {r['item']}  {r['at']}  run {r['run']}" for r in rows]
+    if not rows:
+        lines.append("  none")
+    lines += [f"warning: {w}" for w in store.warnings]
+    _emit(args, "\n".join(lines), {"verdicts": rows, "warnings": list(store.warnings)})
+
+
 def cmd_finish(args: argparse.Namespace) -> None:
     """Release the lock and finish the guard run. With missing or unreadable state, a live guard run is
     finished too: ending a run only takes write access away. Another session's run is refused unless
@@ -677,7 +745,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("id", help="cluster number (from start or status) or id")
     d = sub.add_parser("decide", help="record the human's answer on one cluster")
     d.add_argument("id")
-    d.add_argument("answer", choices=("accept", "skip", "ask-later", "edit"))
+    d.add_argument("answer", choices=("accept", "skip", "ask-later", "edit", "dismiss"))
+    d.add_argument("--item", nargs="+", action="extend", default=None, metavar="ID",
+                   help="dismiss: only these items of the cluster (a node id or a key such as 24 or #24)")
     d.add_argument("--json", dest="payload", default=None, metavar="-", help="edit: the proposals as JSON on stdin")
     sm = sub.add_parser("summary", help="the approval summary and its hash")
     sm.add_argument("--full", action="store_true", help="show every change uncut (needed when the summary is cut)")
@@ -687,6 +757,10 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("revert", help="plan the revert of an earlier run as a decision")
     r.add_argument("run_id")
     r.add_argument("--groom-author", default=None, metavar="LOGIN")
+    v = sub.add_parser("verdicts", help="list the local verdicts, or withdraw one")
+    v.add_argument("action", nargs="?", choices=("list", "withdraw"), default="list")
+    v.add_argument("id", nargs="?", default=None)
+    v.add_argument("--workspace", default=None, help="default: the active run's workspace, else the current directory")
     f = sub.add_parser("finish", help="release the lock and end the run")
     f.add_argument("--force-other-session", action="store_true",
                    help="finish a run another (gone) agent session started; warns")
@@ -694,7 +768,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"start": cmd_start, "cluster": cmd_cluster, "decide": cmd_decide, "summary": cmd_summary,
-            "apply": cmd_apply, "status": cmd_status, "revert": cmd_revert, "finish": cmd_finish}
+            "apply": cmd_apply, "status": cmd_status, "revert": cmd_revert, "verdicts": cmd_verdicts,
+            "finish": cmd_finish}
 
 
 def main(argv: list[str] | None = None) -> int:

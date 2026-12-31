@@ -630,3 +630,95 @@ def test_unknown_freshness_is_a_flag_but_never_a_stale_cluster():
     assert nid(1) not in [i for c in result["clusters"] if c["type"] == "stale-batch" for i in item_ids(c)]
     carried = build([unknown, measured], stale_carried=[nid(1)])  # groom already called it stale
     assert item_ids(by_type(carried, "stale-batch")[0]) == [nid(1), nid(2)]
+
+
+# ---- dismissed items (a human verdict, see verdicts.py) ---------------------------------------------------
+
+
+def fingerprint_of(result, ctype, item_id):
+    (cluster,) = [c for c in by_type(result, ctype) if item_id in item_ids(c)]
+    return cluster["fingerprints"][item_id]
+
+
+def test_every_cluster_item_has_a_fingerprint_that_is_stable_across_builds_and_input_order():
+    items = all_flag_fixture()
+    a = build(items, pairs=FIXTURE_PAIRS)
+    b = build(list(reversed(items)), pairs=FIXTURE_PAIRS)
+    for cluster in a["clusters"]:
+        assert set(cluster["fingerprints"]) == set(item_ids(cluster))
+        assert all(isinstance(f, str) and len(f) == 16 for f in cluster["fingerprints"].values())
+    assert {c["id"]: c["fingerprints"] for c in a["clusters"]} == {c["id"]: c["fingerprints"] for c in b["clusters"]}
+
+
+def test_a_fingerprint_follows_the_proposal_not_the_run():
+    one = build([node(i, ["duplicate-candidate"]) for i in (1, 2)], pairs=[{"a": nid(1), "b": nid(2), "score": 0.9}])
+    three = build([node(i, ["duplicate-candidate"]) for i in (1, 2, 3)],
+                  pairs=[{"a": nid(1), "b": nid(2), "score": 0.9}, {"a": nid(2), "b": nid(3), "score": 0.9}])
+    # item 1 is told about different partners, so a "no" to the first proposal is not a "no" to the second
+    assert fingerprint_of(one, "duplicate-set", nid(1)) != fingerprint_of(three, "duplicate-set", nid(1))
+    assert fingerprint_of(one, "duplicate-set", nid(1)) == fingerprint_of(one, "duplicate-set", nid(1))
+
+
+def test_a_dismissed_item_leaves_its_cluster_and_is_listed_under_dismissed():
+    items = [node(i, ["stale"]) for i in (1, 2, 3)]
+    full = build(items)
+    fp = fingerprint_of(full, "stale-batch", nid(2))
+    result = build(items, dismissed={nid(2): {fp}})
+    (batch,) = by_type(result, "stale-batch")
+    assert item_ids(batch) == [nid(1), nid(3)] and {p["item"] for p in batch["proposals"]} == {nid(1), nid(3)}
+    assert set(batch["fingerprints"]) == {nid(1), nid(3)}
+    assert [d["id"] for d in result["dismissed"]] == [nid(2)]
+    assert result["dismissed"][0]["fingerprint"] == fp and result["dismissed"][0]["cluster"] == "stale-batch"
+    assert nid(2) not in homes(result)
+
+
+def test_a_verdict_for_another_proposal_does_not_hide_the_item():
+    items = [node(i, ["stale"]) for i in (1, 2)]
+    result = build(items, dismissed={nid(1): {"0" * 16}})
+    assert item_ids(by_type(result, "stale-batch")[0]) == [nid(1), nid(2)] and result["dismissed"] == []
+
+
+def test_a_cluster_whose_items_are_all_dismissed_disappears_and_the_run_has_nothing_to_groom():
+    items = [node(i, ["no-acceptance"], parent=PROJECT) for i in (1, 2)]
+    full = build(items)
+    dismissed = {i: {fingerprint_of(full, "unclear", i)} for i in (nid(1), nid(2))}
+    result = build(items, dismissed=dismissed)
+    assert result["clusters"] == [] and result["pages"] == []
+    assert result["status"] == "nothing_to_groom" and "2 dismissed" in result["message"]
+    assert len(result["dismissed"]) == 2
+
+
+def test_dismissing_an_item_does_not_break_up_its_duplicate_set():
+    items = [node(i, ["duplicate-candidate"]) for i in (1, 2, 3)]
+    pairs = [{"a": nid(1), "b": nid(2), "score": 0.9}, {"a": nid(2), "b": nid(3), "score": 0.9}]
+    fp = fingerprint_of(build(items, pairs=pairs), "duplicate-set", nid(3))
+    result = build(items, pairs=pairs, dismissed={nid(3): {fp}})
+    (dup,) = by_type(result, "duplicate-set")
+    assert item_ids(dup) == [nid(1), nid(2)]
+    assert all(nid(3) in p["after"] for p in dup["proposals"] if p["item"] == nid(2))  # the set is still the set
+
+
+def test_dismissed_items_are_removed_before_a_cluster_is_split_into_pages():
+    items = [node(n, ["stale"]) for n in range(1, 7)]
+    full = build(items, page_size=2)
+    dismissed = {nid(n): {fingerprint_of(full, "stale-batch", nid(n))} for n in (1, 2)}
+    result = build(items, page_size=2, dismissed=dismissed)
+    parts = by_type(result, "stale-batch")
+    assert [item_ids(p) for p in parts] == [[nid(3), nid(4)], [nid(5), nid(6)]]
+    assert [p["part"] for p in parts] == [{"index": 1, "of": 2}, {"index": 2, "of": 2}]
+    assert all(set(p["fingerprints"]) == set(item_ids(p)) for p in parts)
+
+
+def test_dismissed_output_is_deterministic_and_the_input_is_not_mutated():
+    items = [node(i, ["stale"]) for i in (3, 1, 2)]
+    fp = fingerprint_of(build(items), "stale-batch", nid(2))
+    dismissed = {nid(2): {fp}}
+    snapshot = copy.deepcopy(items)
+    a = dump(build(items, dismissed=dismissed))
+    assert a == dump(build(list(reversed(items)), dismissed=dismissed))
+    assert items == snapshot and dismissed == {nid(2): {fp}}
+
+
+def test_an_item_that_is_deferred_or_mirrored_is_never_listed_as_dismissed():
+    result = build([node(1, ["stale"]), node(2, ["stale"])], deferred_ids=[nid(1)], dismissed={nid(1): {"f" * 16}})
+    assert result["dismissed"] == [] and [d["id"] for d in result["deferred"]] == [nid(1)]

@@ -15,6 +15,8 @@ Stdlib only.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter
 from typing import Any, Iterable, Mapping, Sequence
@@ -157,6 +159,13 @@ def _same_scope(parent_id: str, child_id: str) -> bool:
     return _scope(parent_id) == scope or _body(parent_id) == scope
 
 
+def _fingerprint(ctype: str, flags: Iterable[str], proposals: Iterable[Mapping[str, Any]]) -> str:
+    """What a human said no to: the cluster type, the flags that placed the item and the proposals made for it.
+    Node ids and proposal values only, so it is the same on every run until the finding itself changes."""
+    body = [ctype, sorted(flags), sorted([p["op"], p["field"], p["after"]] for p in proposals)]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=True).encode("ascii")).hexdigest()[:16]
+
+
 def _proposal(op: str, item: str, field: str, after: Any, tier: str, reason: str, evidence: str) -> dict[str, Any]:
     return {"op": op, "item": item, "field": field, "after": after, "tier": tier, "reason": reason, "evidence": evidence}
 
@@ -181,6 +190,7 @@ def build_clusters(
     pairs: Sequence[Mapping[str, Any]] | None = None,
     parent_hints: Mapping[str, str] | None = None,
     stale_carried: Iterable[str] = (),
+    dismissed: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, Any]:
     """Cluster the flagged nodes.
 
@@ -190,6 +200,8 @@ def build_clusters(
     `pairs`: the `{a, b}` duplicate pairs from `checks.duplicate_candidates`; without them the flags' evidence is parsed.
     `stale_carried`: ids groom already commented as stale; their unknown-freshness stale flag still places them.
     `parent_hints`: `{orphan id: parent id}`; a hint inside the item's candidates becomes a move proposal.
+    `dismissed`: `{node id: fingerprints}` of proposals a human dismissed (`verdicts.py`); an item whose
+    fingerprint is listed leaves its cluster and shows under `dismissed`, so nothing is hidden silently.
     """
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
         raise ValueError("page_size must be an integer of at least 1")
@@ -201,6 +213,7 @@ def build_clusters(
     deferred_set = set(deferred_ids)
     hints = dict(parent_hints or {})
     carried = frozenset(stale_carried)
+    said_no = {k: frozenset(v) for k, v in (dismissed or {}).items()}
 
     deferred: list[dict[str, Any]] = []
     queue: list[dict[str, Any]] = []
@@ -242,15 +255,17 @@ def build_clusters(
         groups.setdefault(home, []).append(node_id)
 
     built: list[dict[str, Any]] = []
+    hidden: list[dict[str, Any]] = []
     for (ctype, key), members in sorted(groups.items()):
-        built += _split(_cluster(ctype, key, sorted(members), recs, dup_of, hints), page_size)
+        whole = _cluster(ctype, key, sorted(members), recs, dup_of, hints)
+        built += _split(_without_dismissed(whole, said_no, hidden), page_size)
     built.sort(key=lambda c: (-len(c["items"]), c["id"]))
     pages = _paginate(built, page_size)
 
     queue.sort(key=lambda q: q["id"])
     nothing = not built and not queue
     if nothing:
-        note = f" ({len(deferred)} deferred with ask-later)" if deferred else ""
+        note = "".join(f" ({n} {what})" for n, what in ((len(deferred), "deferred with ask-later"), (len(hidden), "dismissed")) if n)
         message = f"Nothing to groom: no flagged item needs a decision{note}."
     else:
         message = f"{len(built)} cluster(s) on {len(pages)} page(s), {len(queue)} item(s) in the queue."
@@ -262,6 +277,7 @@ def build_clusters(
         "pages": pages,
         "queue": queue,
         "deferred": deferred,
+        "dismissed": sorted(hidden, key=lambda e: e["id"]),
         "informational": [_mirror_cluster(mirrors)] if mirrors else [],
     }
 
@@ -299,23 +315,28 @@ def _cluster(
 ) -> dict[str, Any]:
     cluster: dict[str, Any] = {"id": f"{ctype}:{key}" if key else ctype, "type": ctype, "actionable": True}
     items, proposals = [], []
+    fingerprints: dict[str, str] = {}
     candidates: dict[str, list[str]] = {}
     for node_id in members:
         rec = recs[node_id]
         names = _names(rec)
         if ctype == "duplicate-set":
-            evidence = _evidence(rec, {DUPLICATE})
+            placed = {DUPLICATE}
+            evidence = _evidence(rec, placed)
             others = ", ".join(m for m in dup_of[node_id] if m != node_id)
             made = [_comment(node_id, f"Groom: possible duplicate of {others}. Decide whether to merge or keep.", "possible duplicate", evidence)]
         elif ctype == "stale-batch":
-            evidence = _evidence(rec, {STALE, UNVERIFIED})
+            placed = {STALE, UNVERIFIED}
+            evidence = _evidence(rec, placed)
             made = [_comment(node_id, STALE_COMMENT, "likely abandoned", evidence)]
         elif ctype in ("epic-children", "unclear"):
             wanted = REWRITE_FLAGS if ctype == "epic-children" else UNCLEAR_FLAGS
+            placed = set(wanted)
             evidence = _evidence(rec, wanted)
             made = [_comment(node_id, _missing_comment(names & set(wanted)), "missing fields", evidence)]
         else:  # orphans
-            evidence = _evidence(rec, {NO_PARENT})
+            placed = {NO_PARENT}
+            evidence = _evidence(rec, placed)
             made = []
             if rec["editable"]:
                 candidates[node_id] = sorted(
@@ -326,14 +347,32 @@ def _cluster(
                 if hint is not None and hint in candidates[node_id]:
                     made = [_proposal("set_parent", node_id, "parent", hint, "move", "no parent: attach to a parent in the same scope", evidence)]
         items.append(_entry(rec, evidence))
-        if rec["editable"]:
-            proposals += made
+        mine = made if rec["editable"] else []
+        proposals += mine
+        fingerprints[node_id] = _fingerprint(ctype, names & placed, mine)
     if ctype == "epic-children":
         cluster["epic"] = key
     if ctype == "orphans":
         cluster["candidates"] = candidates
-    cluster.update(items=items, proposals=proposals)
+    cluster.update(items=items, proposals=proposals, fingerprints=fingerprints)
     return cluster
+
+
+def _without_dismissed(cluster: dict[str, Any], said_no: Mapping[str, frozenset[str]],
+                       hidden: list[dict[str, Any]]) -> dict[str, Any]:
+    """The cluster minus the items a human dismissed for exactly this proposal; they go to `hidden`. Runs before
+    the split, so the parts and the pages are cut from what is left."""
+    gone = {i["id"] for i in cluster["items"] if cluster["fingerprints"][i["id"]] in said_no.get(i["id"], ())}
+    if not gone:
+        return cluster
+    hidden += [dict(i, cluster=cluster["type"], fingerprint=cluster["fingerprints"][i["id"]])
+               for i in cluster["items"] if i["id"] in gone]
+    out = dict(cluster, items=[i for i in cluster["items"] if i["id"] not in gone],
+               proposals=[p for p in cluster["proposals"] if p["item"] not in gone],
+               fingerprints={k: v for k, v in cluster["fingerprints"].items() if k not in gone})
+    if "candidates" in cluster:
+        out["candidates"] = {k: v for k, v in cluster["candidates"].items() if k not in gone}
+    return out
 
 
 def _title(cluster: Mapping[str, Any], total: int) -> str:
@@ -351,6 +390,8 @@ def _title(cluster: Mapping[str, Any], total: int) -> str:
 
 def _split(cluster: dict[str, Any], page_size: int) -> list[dict[str, Any]]:
     total = len(cluster["items"])
+    if not total:
+        return []
     title = _title(cluster, total)
     if cluster["type"] not in SPLITTABLE or total <= page_size:
         return [dict(cluster, title=title)]
@@ -364,6 +405,7 @@ def _split(cluster: dict[str, Any], page_size: int) -> list[dict[str, Any]]:
             title=f"{title} (part {index} of {len(chunks)})",
             items=chunk,
             proposals=[p for p in cluster["proposals"] if p["item"] in ids],
+            fingerprints={k: v for k, v in cluster["fingerprints"].items() if k in ids},
             part={"index": index, "of": len(chunks)},
         )
         if "candidates" in cluster:

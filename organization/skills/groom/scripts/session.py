@@ -60,13 +60,14 @@ import runlock
 import secretscan
 import snapshot as snapshot_mod
 import tracker_profile
+import verdicts
 
 ADAPTERS_DIR = Path(__file__).resolve().parents[1] / "adapters"
 MODES = ("read-only", "write")
 SNAPSHOT_DIR = Path(".agents") / "groom"
 ASK_LATER_HEADER = "groom ask-later marker"
 _ASK_LATER = re.compile(r"\A" + re.escape(ASK_LATER_HEADER) + r"\nrun: [A-Za-z0-9._-]{1,80}\s*\Z")
-ANSWERS = ("accept", "edit", "skip", "ask-later")
+ANSWERS = ("accept", "edit", "skip", "ask-later", "dismiss")
 GH_FIELDS = "number,title,body,state,labels,updatedAt,comments,parent,assignees"
 PARENT_UNREAD = ("kaneo",)  # parents are relations the profile cannot read yet (open item)
 _NODE_REF = re.compile(r"tracker:[^\s`'\"<>()\[\]{},;]+")
@@ -660,7 +661,8 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if unknown:
         run.warnings.append(f"{unknown} item(s) without a readable state: treated as open")
     check_nodes = mirrors.pair_mirrors(_check_nodes(items), manifest).items
-    flags = checks.check_items(check_nodes, manifest, now)
+    memory = _verdict_effects(run, items, closed, now)
+    flags = checks.check_items(_with_stale_floor(check_nodes, memory.stale_floor), manifest, now)
     if run.profile["name"] in PARENT_UNREAD:
         flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
         run.warnings.append(f"profile {run.profile['name']}: parents are not readable yet; no-parent not checked")
@@ -676,7 +678,8 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     carried = [i["node_id"] for i in items if any(isinstance(c, Mapping) and c.get("body") == clusters_mod.STALE_COMMENT
                                                     for c in i.get("comments") or [])]
     built = clusters_mod.build_clusters([n for n in check_nodes if n["id"] not in closed], deferred_ids=deferred,
-                                        pairs=pairs, stale_carried=carried)
+                                        pairs=pairs, stale_carried=carried,
+                                        dismissed={k: set(v) for k, v in memory.dismissed.items()})
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
     blind = 0
@@ -692,14 +695,68 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if blind:
         run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
                             "idempotency and revert from the comment degrade to the local log only")
-    snap = _snapshot(run, check_nodes, docs, closed)
+    snap = _snapshot(run, check_nodes, docs, closed, _verdict_notes(memory))
     analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred,
-                "closed": sorted(closed)}
+                "closed": sorted(closed),
+                "verdicts": {"active": memory.active, "lifted": memory.lifted, "expired": memory.expired,
+                             "dismissed": [d["id"] for d in built["dismissed"]],
+                             "stale_reset": sorted(memory.stale_floor)}}
     run.state["analysis"] = analysis
     return analysis
 
 
-def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str] = frozenset()) -> dict[str, Any]:
+def _verdict_dir(run: Run) -> Path:
+    return run.workspace / SNAPSHOT_DIR
+
+
+def _verdict_effects(run: Run, items: Sequence[Mapping[str, Any]], closed: set[str], now: str) -> verdicts.Effects:
+    """What the human's earlier verdicts do to this run (`verdicts.effects`); a garbled line warns, it is never trusted."""
+    store = verdicts.load(_verdict_dir(run))
+    run.warnings.extend(store.warnings)
+    info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")}
+            for i in items if i["node_id"] not in closed}
+    days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
+    return verdicts.effects(store.active(), info, now=now, stale_days=days)
+
+
+def _later(a: str | None, b: str) -> str:
+    try:
+        return b if a is None or nodes.parse_timestamp(b) > nodes.parse_timestamp(a) else a
+    except ValueError:
+        return b
+
+
+def _with_stale_floor(check_nodes: Sequence[dict[str, Any]], floor: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The nodes the stale check reads: an item a human called still active counts as active at that time.
+    A copy, so the snapshot keeps the real tracker activity."""
+    return [dict(n, activity=_later(n.get("activity"), floor[n["id"]])) if n["id"] in floor else n for n in check_nodes]
+
+
+def _verdict_notes(memory: verdicts.Effects) -> dict[str, str]:
+    """One line per item with a verdict in force, shown in the snapshot as the flag `verdict`."""
+    notes: dict[str, list[str]] = {}
+    for node_id, at in memory.stale_floor.items():
+        notes.setdefault(node_id, []).append(f"marked still active by a human on {at[:10]}; the stale clock restarted then")
+    for node_id, by_fp in memory.dismissed.items():
+        for rec in by_fp.values():
+            notes.setdefault(node_id, []).append(
+                f"{rec['cluster']} proposal dismissed by a human on {rec['at'][:10]} (run {rec['run']}); "
+                "shown again when the item changes")
+    return {k: "; ".join(sorted(v)) for k, v in notes.items()}
+
+
+def verdict_count(run: Run) -> int:
+    """Verdicts in force for the items of this run: the number `summary` and `status` show."""
+    items = [i for i in run.state.get("items", {}).values() if i.get("state") != "closed"]
+    now = run.now or datetime.now(timezone.utc).isoformat()
+    store = verdicts.load(_verdict_dir(run))
+    info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")} for i in items}
+    days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
+    return verdicts.effects(store.active(), info, now=now, stale_days=days).active
+
+
+def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str] = frozenset(),
+              verdict_notes: Mapping[str, str] = {}) -> dict[str, Any]:
     data = run.manifest.data
     org_id = f"org:{_slug(data['org'])}"
     ids = {n["id"] for n in check_nodes}
@@ -722,7 +779,9 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
         out.append({
             "id": n["id"], "kind": n["kind"], "source": "tracker",
             "parent": parent or f"segment:{assignment[n['id']]}", "mirror_of": n.get("mirror_of"),
-            "flags": n["flags"], "activity": n.get("activity"), "title": n["title"],
+            "flags": n["flags"] + ([{"name": "verdict", "evidence": verdict_notes[n["id"]]}]
+                                   if n["id"] in verdict_notes else []),
+            "activity": n.get("activity"), "title": n["title"],
             "description": n["description"], "refs": {"verified": verified, "unverified": unverified},
             **({"closed": True} if n["id"] in closed else {}),
         })
@@ -806,7 +865,8 @@ def present(run: Run, cluster: Mapping[str, Any]) -> str:
                 lines.append(f"  {tier}: {_describe(p)}")
     else:
         lines.append("Recommended: nothing to write; decide whether to act by hand.")
-    lines.append("Answer: accept, edit, skip or ask-later.")
+    lines.append("Answer: accept, edit, skip, ask-later or dismiss (a human verdict kept locally: not this, or for "
+                 "stale items still active; `--item ID` limits it to some items).")
     return "\n".join(lines)
 
 
@@ -853,16 +913,63 @@ def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, 
                     raise SessionError(str(err), "read-only-node") from None
 
 
+def dismiss(items: Iterable[str] | None = None) -> tuple[str, list[str] | None]:
+    """A `dismiss` answer: the whole cluster, or only these item ids of it."""
+    return ("dismiss", None if items is None else list(items))
+
+
+def _dismissals(run: Run, cluster: Mapping[str, Any], wanted: list[str] | None, decision_id: str) -> list[dict[str, Any]]:
+    """One verdict record per chosen item of the cluster. A stale batch gets `stale` verdicts (still active),
+    every other cluster `proposal` verdicts, keyed by the fingerprint the cluster computed for the item."""
+    entries = {i["id"]: i for i in cluster.get("items", [])}
+    if wanted is not None and not wanted:
+        raise SessionError("dismiss names no item; leave --item out to dismiss the whole cluster", "no-item")
+    unknown = [i for i in wanted or [] if i not in entries]
+    if unknown:
+        raise SessionError(f"{nodes.label(unknown[0])} is not in cluster {cluster['id']}", "outside-cluster")
+    fingerprints = cluster.get("fingerprints") or {}
+    kind = "stale" if cluster["type"] == "stale-batch" else "proposal"
+    at = run.now or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    out = []
+    for node_id in wanted if wanted is not None else sorted(entries):
+        item = run.state["items"].get(node_id)
+        if item is None or node_id not in fingerprints:
+            raise SessionError(f"{nodes.label(node_id)} cannot be dismissed: the run holds no verdict key for it",
+                               "no-fingerprint")
+        out.append(verdicts.make_record(
+            item=node_id, kind=kind, cluster=cluster["type"], fingerprint=fingerprints[node_id],
+            flags=[f["name"] for f in entries[node_id].get("flags", [])], content=verdicts.content_hash(item),
+            activity=item.get("activity"), run=run.run_id, decision=decision_id, at=at))
+    return out
+
+
+def _withdraw_decision(run: Run, decision: Mapping[str, Any]) -> None:
+    """Answering a cluster again replaces the first answer, so verdicts that answer recorded end with it."""
+    ids = list(decision.get("verdicts") or [])
+    if not ids:
+        return
+    live = {r["id"] for r in verdicts.load(_verdict_dir(run)).active()}
+    ids = [i for i in ids if i in live]
+    if ids:
+        verdicts.withdraw(_verdict_dir(run), ids, run=run.run_id,
+                          at=run.now or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
 def decide(run: Run, cluster: Mapping[str, Any], answer: str | tuple) -> dict[str, Any]:
     """Record the human's answer on one cluster. `accept` takes the recommendation, `edit(...)` replaces
-    it, `skip` records nothing to write, `ask-later` proposes a marker comment on each editable item
-    (additive, carrying the run id); the next `analyze` lists those items as deferred."""
+    it, `skip` records nothing to write and nothing to remember, `ask-later` proposes a marker comment on each
+    editable item (additive, carrying the run id); the next `analyze` lists those items as deferred.
+    `dismiss` (or `dismiss([ids])`) writes nothing to the tracker; it records a local verdict per item
+    (`verdicts.py`) so the next run does not propose it again while the item is unchanged."""
     run.steps.append("decide")
-    kind, edits = (answer[0], answer[1]) if isinstance(answer, tuple) else (answer, None)
-    if kind not in ANSWERS or (kind == "edit") != (edits is not None):
-        raise ValueError(f"answer is one of {', '.join(ANSWERS)}; edit takes session.edit([...])")
+    kind, arg = (answer[0], answer[1]) if isinstance(answer, tuple) else (answer, None)
+    if kind not in ANSWERS or (kind == "edit" and arg is None) or (arg is not None and kind not in ("edit", "dismiss")):
+        raise ValueError(f"answer is one of {', '.join(ANSWERS)}; edit takes session.edit([...]), dismiss takes "
+                         "session.dismiss([ids]) or nothing")
+    edits = arg if kind == "edit" else None
     run.state["decision_seq"] = run.state.get("decision_seq", 0) + 1
     decision_id = f"{run.run_id}-d{run.state['decision_seq']}"
+    records: list[dict[str, Any]] = []
     if kind == "accept":
         chosen = list(cluster.get("proposals", []))
     elif kind == "edit":
@@ -873,12 +980,20 @@ def decide(run: Run, cluster: Mapping[str, Any], answer: str | tuple) -> dict[st
         chosen = [{"op": "comment", "item": i["id"], "field": "comments",
                    "after": f"{ASK_LATER_HEADER}\nrun: {run.run_id}", "reason": "ask later"}
                   for i in cluster.get("items", []) if snap.get(i["id"], {}).get("editable")]
+    elif kind == "dismiss":
+        records = _dismissals(run, cluster, arg, decision_id)
+        chosen = []
     else:
         chosen = []
     items = run.state["items"]
     proposals = [q for q, p in ((_proposal(run, cluster["id"], p, decision_id), p) for p in chosen)
                  if not changes.satisfied(q, items[p["item"]])]  # already in place: nothing to write (INV-14)
-    decision = {"decision_id": decision_id, "cluster": cluster["id"], "answer": kind, "proposals": proposals}
+    for earlier in (d for d in run.decisions if d["cluster"] == cluster["id"]):
+        _withdraw_decision(run, earlier)
+    if records:
+        verdicts.append(_verdict_dir(run), records)
+    decision = {"decision_id": decision_id, "cluster": cluster["id"], "answer": kind, "proposals": proposals,
+                "verdicts": [r["id"] for r in records]}
     # a second answer on the same cluster replaces the first, so an override never applies both
     run.decisions[:] = [d for d in run.decisions if d["cluster"] != cluster["id"]] + [decision]
     return decision
@@ -974,6 +1089,9 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
         lines.append(f"{hidden} more change(s) not shown, use summary --full")
     if refused:
         lines.append(f"{len(refused)} change(s) will be refused (secret-shaped text) and are not counted above.")
+    verdict_total = verdict_count(run)
+    if verdict_total:
+        lines.append(f"Active verdicts: {verdict_total} (local, never written to the tracker; `verdicts` lists them).")
     if run.mode != "write":
         lines.append("Read-only run: nothing will be written. Start a write run to apply these.")
     facts = {"approvable": len(props) - len(refused), "refused": len(refused), "hidden": hidden,
