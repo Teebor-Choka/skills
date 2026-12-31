@@ -96,8 +96,11 @@ names one repo.
 1. `python3 <skill>/scripts/groom.py --json start --manifest groom.yaml --workspace <ws> --write`.
    Expected: exit 0, `"mode": "write"`, a run id without the `ro-` prefix.
 2. Accept only clusters whose proposals are comments: `duplicate-set`, `stale-batch`, `epic-children`,
-   `unclear` (`decide N accept`); `skip` the rest, `orphans` included: its moves go through `gh issue edit --parent`,
-   which has not run against a live repo, so try the first move on a scratch issue, and its revert (`--remove-parent`).
+   `unclear` (`decide N accept`); `skip` the rest, `orphans` included: its moves go through `gh issue edit --parent`.
+   That form and its revert (`--remove-parent`) ran on a scratch repo with gh 2.106.1 (`adapters-github-linear.md`);
+   `--parent` replaces an existing parent silently, so a move onto an item that has a parent shows as `REPLACES
+parent X` in the summary and needs its own approval. Cross-repo URLs and the first gh version with the flag are
+   untested.
 3. `python3 <skill>/scripts/groom.py summary`. When it ends with `use summary --full` instead of an
    approval hash, run `python3 <skill>/scripts/groom.py summary --full`. Show the whole text to the human
    verbatim. Expected: only the `Additive batch` has entries; `Rewrite` and `Moves` say `none`. Wait for an

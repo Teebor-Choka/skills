@@ -1150,8 +1150,11 @@ def test_a_bare_parent_number_classifies_as_set_parent():
 def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_they_never_ran_live():
     gh_ops = guard.transport_of(pf.load_profile(PROFILE_PATH), "gh")["ops"]
     assert "unverified" not in gh_ops["set_parent"] and "unverified" not in gh_ops["clear_parent"]
-    text = PROFILE_PATH.read_text(encoding="utf-8")
-    assert "NOT run against a live repo" in text  # INV-13: what is not verified is said so
+    text = " ".join(PROFILE_PATH.read_text(encoding="utf-8").split())
+    assert "REPLACES it silently" in text and "scratch repo with gh 2.106.1" in text  # what was seen
+    assert "NOT tested: a cross-repo URL, and the first gh version with the flag" in text  # INV-13: what was not
+    assert "NOT run against a live repo" not in text and "is unconfirmed" not in text  # no stale claim
+    assert guard.transport_of(pf.load_profile(PROFILE_PATH), "mcp")["ops"]["set_parent"]["unverified"] is True
 
 
 # ---- review findings: clear_parent is a revert's op, on every channel -------------------------------------------

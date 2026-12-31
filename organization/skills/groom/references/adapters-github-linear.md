@@ -36,17 +36,24 @@ to the read issue (for example by recording the response's `id` next to the numb
 
 `gh`: `gh issue edit {item} --repo {owner}/{repo} --parent {parent}` is in the help text of gh 2.106.1
 ("Set the parent issue by number or URL") and names the child by number, so the guard can bind it. The op is
-enabled, but that is confirmed from the CLI help only: it has not run against a live repo, so whether it
-replaces an existing parent and the first gh version with the flag are unconfirmed. Groom proposes it for an
-orphan (an item with no parent); an `edit` answer or a revert can also send it for an item that has one, and
-what gh does there (replace or refuse) is unconfirmed. Run the first live move on a scratch
-issue. The `{parent}` value is bound to `item_pattern`, a bare issue number, so a URL or an `owner/repo#n`
-reference for another repo is refused by the guard. This replaces the `gh api` form the spec text expected: that
+enabled. It ran against a scratch repo with gh 2.106.1, and this is what was seen:
+
+- On an item with no parent, `--parent M` sets it.
+- On an item that already has a parent, `--parent M` replaces it silently: no error, no prompt.
+- A same-repo issue URL is accepted as the value.
+- `--remove-parent` removes the parent. Repeating it when none is set is a harmless no-op.
+
+Not tested: what a cross-repo URL does, and the first gh version that has the flag. Groom proposes `--parent` for
+an orphan (an item with no parent); an `edit` answer or a revert can also send it for an item that has one,
+which replaces the parent, so such a move is shown as `REPLACES parent X` in the summary and approved per item,
+never by a cluster approval (the revert that restores the old parent is one). The `{parent}` value is bound to
+`item_pattern`, a bare issue number, so a URL or an `owner/repo#n` reference is refused by the guard whatever gh
+would accept. This replaces the `gh api` form the spec text expected: that
 path needs the child's internal id and an integer body field, and the guard refuses typed (`-F`) fields.
 
-`clear_parent` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-parent`, the same help text. It
-is the inverse of a move that gave an orphan its first parent, made by `revert` alone, and the one `--remove-*`
-form the profile allows (`adapter-contract.md`). MCP has no such form: there the revert is a suggestion.
+`clear_parent` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-parent`, and it ran on the same
+scratch repo. It is the inverse of a move that gave an orphan its first parent, made by `revert` alone, and the one
+`--remove-*` form the profile allows (`adapter-contract.md`). MCP has no such form: there the revert is a suggestion.
 
 ## GitHub, `gh`
 
@@ -114,8 +121,9 @@ connector's instructions and memory of the GitHub server's documented tools.
 - Comment author ids: revert from the comments alone trusts only blocks whose comment author is the
   id the caller passes as `groom_author`; the session reads it from `author.login`, `author.name`,
   `user.login` or `user.name` (assumed field names, from the stubs).
-- `gh`: `--parent` and `--remove-parent` are confirmed from the CLI help of gh 2.106.1 only and still unverified on
-  a live repo. Run one move and its revert on a scratch issue, and check replace-versus-error on an existing parent.
+- Closed: `gh` `--parent` and `--remove-parent` ran on a scratch repo with gh 2.106.1 (above): an existing parent is
+  replaced silently, so a move onto an item that has a parent is shown as `REPLACES parent X` and approved per item.
+  Still open: a cross-repo URL value, and the first gh version with the flag. MCP `set_parent` stays unverified.
 - Guard, for blocks 3 and 8: bind a child id to the issue number (above).
 - Neither tracker returns a top-level `version`, so no template has `{version}`: MCP writes get no
   stale-version check from the guard (the `gh` read-age limit still applies). The change engine's

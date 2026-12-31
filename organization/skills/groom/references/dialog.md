@@ -199,9 +199,9 @@ site stays loopback only and groom adds no route.
   to `gh` (`adapter-contract.md`, Limits).
 - Response normalization is a table in `session.py` per profile and transport until the profile format
   carries a response mapping.
-- Open items: the GitHub parent form (`gh issue edit --parent`, and `--remove-parent` for a revert, are enabled but
-  confirmed from the CLI help only, never run against a live repo; MCP `set_parent` is unverified, so through MCP a move is a
-  suggestion), Linear tool names on the target server, Kaneo (no project id in the manifest for
+- Open items: MCP `set_parent` is unverified, so through MCP a move is a suggestion (the `gh` forms `--parent` and
+  `--remove-parent` were run on a scratch repo, see `adapters-github-linear.md`; cross-repo URLs and the first gh
+  version with the flag are untested), Linear tool names on the target server, Kaneo (no project id in the manifest for
   `list_tasks`, parents are relations no profile op reads, no comments in the task reply, so every
   write on it refuses `no-comments`), whether the GitHub MCP `issue_read get` reply carries comments
   (if not, the same refusal until the profile gets a comments read).
