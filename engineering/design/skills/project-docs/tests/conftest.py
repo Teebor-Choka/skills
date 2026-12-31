@@ -7,7 +7,6 @@ collect_ignore = ["fixtures"]
 import os
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,12 +18,7 @@ SCRIPTS = TESTS_DIR.parent / "scripts"
 # Import the validator as a module (standard-library-only, no install step).
 sys.path.insert(0, str(SCRIPTS))
 
-# Ensure a working d2 binary is on PATH before any test module is imported and captures os.environ
-if shutil.which("d2") is None:
-    _bin_dir = Path(tempfile.mkdtemp(prefix="fake_d2_bin_"))
-    _d2_script = _bin_dir / "d2"
-    _d2_code = """#!/usr/bin/env python3
-import os
+_D2_FAKE_SCRIPT = """import os
 import sys
 
 args = sys.argv[1:]
@@ -67,9 +61,24 @@ if len(args) >= 2:
 
 sys.exit(0)
 """
-    _d2_script.write_text(_d2_code, encoding="utf-8")
-    _d2_script.chmod(0o755)
-    os.environ["PATH"] = f"{_bin_dir}:{os.environ.get('PATH', '')}"
+
+
+@pytest.fixture(scope="session")
+def _fake_d2_dir(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    if shutil.which("d2") is not None:
+        return None
+    bin_dir = tmp_path_factory.mktemp("fake_d2_bin")
+    d2_script = bin_dir / "d2"
+    d2_script.write_text(f"#!{sys.executable}\n" + _D2_FAKE_SCRIPT, encoding="utf-8")
+    d2_script.chmod(0o755)
+    return bin_dir
+
+
+@pytest.fixture(autouse=True)
+def _ensure_d2_on_path(_fake_d2_dir: Path | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    if _fake_d2_dir is not None:
+        current_path = os.environ.get("PATH", "")
+        monkeypatch.setenv("PATH", f"{_fake_d2_dir}:{current_path}" if current_path else str(_fake_d2_dir))
 
 
 

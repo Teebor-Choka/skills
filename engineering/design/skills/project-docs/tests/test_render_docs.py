@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,40 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 ARCH = "docs/generated/architecture.md"
 HTML = "docs/generated/index.html"
 
-GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+class _GitEnv(Mapping):
+    def __init__(self, d):
+        self._d = dict(d)
+
+    def __getitem__(self, key):
+        if key == "PATH":
+            return os.environ.get("PATH", "")
+        return self._d[key]
+
+    def get(self, key, default=None):
+        if key == "PATH":
+            return os.environ.get("PATH", default)
+        return self._d.get(key, default)
+
+    def copy(self):
+        d = dict(self._d)
+        d["PATH"] = os.environ.get("PATH", "")
+        return d
+
+    def items(self):
+        for k in self:
+            yield (k, self[k])
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+GIT_ENV = _GitEnv({**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def git(repo: Path, *args: str) -> str:

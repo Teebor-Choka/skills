@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,38 @@ FIXTURE = TESTS_DIR / "fixtures" / "conformant"
 SCRIPTS = TESTS_DIR.parent / "scripts"
 MARKER = "# >>> project-docs validate_docs hook >>>"
 
-ENV = {
+
+class _Env(Mapping):
+    def __init__(self, d):
+        self._d = dict(d)
+
+    def __getitem__(self, key):
+        if key == "PATH":
+            return os.environ.get("PATH", "")
+        return self._d[key]
+
+    def get(self, key, default=None):
+        if key == "PATH":
+            return os.environ.get("PATH", default)
+        return self._d.get(key, default)
+
+    def copy(self):
+        d = dict(self._d)
+        d["PATH"] = os.environ.get("PATH", "")
+        return d
+
+    def items(self):
+        for k in self:
+            yield (k, self[k])
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+ENV = _Env({
     **os.environ,
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_SYSTEM": os.devnull,
@@ -28,7 +60,7 @@ ENV = {
     "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
-}
+})
 
 
 def run(*cmd, cwd=None, check=False):
