@@ -149,7 +149,8 @@ the guard rule, or `unsupported` when the transport cannot do the op: a suggesti
 plans the inverse batch of a past run. Pass `groom_author` (the comment author id groom writes as) to
 `prepare_run`: when the local log is gone, only blocks by that author count, and without it a revert from
 the comments alone refuses. With the log present, the log alone decides what is reverted; a block the
-log does not back is listed for the human, never reverted. Revert moves are approved per item. With the
+log does not back is listed for the human, never reverted. Revert moves are approved per item: each has its own approval record in the engine, and the human approves the
+whole batch with the one summary hash. A label removal and a move that replaces a parent are per-item records too. With the
 CLI, `revert --groom-author LOGIN` (and `start --groom-author`) in a write run is refused unless it is
 the token's own login (`gh api user`, compared casefolded); a read-only run allows another login and
 labels the plan "blocks trusted from author X (token login Y)".

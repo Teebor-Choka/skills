@@ -57,3 +57,16 @@ def test_a_label_a_person_already_removed_is_noted_and_not_sent(capsys, gh, monk
     assert plan["proposals"] == [] and any("already gone" in n for n in plan["notes"])
     assert not [a for a in gh.calls() if "--remove-label" in a]
     cli(capsys, "finish")
+
+
+def test_the_cli_refuses_a_revert_of_a_run_made_in_another_scope(capsys, gh, monkeypatch, sd):
+    """Item numbers repeat across repos: a log of one repo must not remove a label on another repo's item."""
+    run_a, key = add_a_label_in_run_a(capsys, gh, monkeypatch)
+    path = sd / "runs" / f"{run_a}.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(dict(doc, scope=["other-owner/other-repo"])), encoding="utf-8")
+    start(capsys, "--write")
+    code, _, err = cli(capsys, "revert", run_a)
+    assert code == 1 and "other-owner/other-repo" in err and "scope" in err and len(err.strip().splitlines()) == 1
+    assert "groom-reviewed" in labels(gh, key) and not [a for a in gh.calls() if "--remove-label" in a]
+    cli(capsys, "finish")

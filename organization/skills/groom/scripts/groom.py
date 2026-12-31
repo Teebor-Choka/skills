@@ -618,7 +618,7 @@ def cmd_revert(args: argparse.Namespace) -> None:
     items = {i["id"]: i for i in run.state["items"].values() if i["scope"] == scope}
     try:
         plan = revert.plan_revert(args.run_id, items, revert_run_id=run.run_id,
-                                  author_ids={author} if author else None)
+                                  author_ids={author} if author else None, scope=scope)
     except revert.RevertError as err:
         raise Refused(_one_line(err)) from None
     unread = [k for k in revert.changed_items(args.run_id) if k not in items]

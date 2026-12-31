@@ -1123,7 +1123,7 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
         if p.op == "remove_label":
             source = str(p.before).split(":", 1)[0]
             return [f"  remove_label on {_safe(p.item)}: {_safe(p.after)} (revert: undoes the label groom added in run "
-                    f"{_safe(source)}; approved per item)"]
+                    f"{_safe(source)}; per-item approval record)"]
         if p.tier == "rewrite":
             if p.id in reverts:
                 return ([f"  {_safe(p.item)} {_safe(p.field)} (revert: the current text, then the restored text):"]
@@ -1133,7 +1133,7 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
             where = f"[{_safe(p.cluster)}] " if p.cluster else ""
             if changes.replaces_parent(p):
                 return [f"  {where}{_safe(p.item)}: REPLACES parent {_safe(p.before)} with {_safe(p.after)} "
-                        "(approved per item)"]
+                        "(per-item approval record)"]
             return [f"  {where}{_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
         if p.op == "comment":
             return ([f"  comment on {_safe(p.item)}:"]
@@ -1144,7 +1144,7 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
         ("additive", "Additive batch ({n} change(s), one approval):"),
         ("rewrite", "Rewrite ({n} item(s), approve each diff):"),
         ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster; a move that "
-                 "replaces a parent is approved per item):"),
+                 "replaces a parent gets its own approval record):"),
     ]
     lines, used, hidden = [], 0, 0
     for tier, header in groups:
@@ -1216,7 +1216,12 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
         _reconcile(run, scope, {k: i for (s, k), i in by_key.items() if s == scope}, execute, conflict_errors)
         mine = [(d, p) for d in decisions for p in d["proposals"] if (scope, p.item) in by_key]
         ready: list[changes.Proposal] = []
-        for _, p in mine:
+        for d, p in mine:
+            if p.op == "remove_label" and not _reverts_the_run_of(d, p):
+                result.outcomes.append({"id": p.id, "item": p.item, "op": p.op, "tier": p.tier, "status": "denied",
+                                        "rule": "wrong-source", "detail": "a label is removed only by the revert of the "
+                                        "run that added it"})
+                continue
             node = snap.get(by_key[(scope, p.item)]["node_id"])
             try:
                 nodes.assert_editable(node or {})
@@ -1237,6 +1242,12 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
     run.steps.append("change-log")
     run.state["change_log"] = str(changelog.log_path(run.run_id, state_dir=run.state_dir))
     return result
+
+
+def _reverts_the_run_of(decision: Mapping[str, Any], p: changes.Proposal) -> bool:
+    """A `remove_label` belongs to the revert decision of the run its `before` names, and to none other."""
+    source = str(p.before).split(":", 1)[0]
+    return decision.get("answer") == "revert" and decision.get("cluster") == f"revert:{source}"
 
 
 def _prior_runs(run: Run, scope: str) -> list[str]:

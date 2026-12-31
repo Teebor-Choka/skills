@@ -1037,7 +1037,7 @@ def test_a_clear_parent_cannot_carry_a_cluster_so_no_cluster_approval_covers_it(
     p = changes.Proposal.new(run_id="r", item="10", op="clear_parent", field="parent", before="3", after=None)
     forged = changes.Proposal(**dict(p.to_dict(), cluster="c1", evidence=(), id=changes.Proposal.content_id(
         "r", "10", "clear_parent", "parent", "3", None, "move", "c1")))
-    assert forged.intact()
+    assert not forged.intact()  # a saved proposal is checked with the rules `Proposal.new` holds
     cluster_approval = {"decision_id": "d", "tier": "move", "granularity": "cluster", "cluster": "c1",
                         "approved": [forged.id], "rejected": []}
     assert changes.approval_for(forged, [cluster_approval]) is None

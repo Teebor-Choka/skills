@@ -99,10 +99,13 @@ exactly `gh issue edit {item} --repo {owner}/{repo} --remove-label {label}`, wit
 undoes a label this run's own local log shows groom added, while the item still carries it. No cluster proposes
 either, a proposal of either takes no cluster, an `edit` answer is refused, the validator accepts each only as its
 gh argv form, and the guard denies each (`revert-only`) on the hook channel, the agent's own call: only the
-session's executor runs them. `remove_label` adds three rules: it is a per-item approval (tier `rewrite`), its
-label must be a plain name (`guard.LABEL_PATTERN`; `bad-label` otherwise, so no flag-like or shell text), and the
-change engine refuses it (`not-added-by-groom`) unless the run named in its `before` (`<run id>:<proposal id>`)
-logged that `add_label` on that item as applied. Neither op exists through MCP: there the revert is a suggestion.
+session's executor runs them. `remove_label` adds more rules: it is a per-item approval record (tier `rewrite`; the
+human still approves the one summary hash), its label must be a plain name (`guard.LABEL_PATTERN`; `bad-label`
+otherwise, so no flag-like or shell text), it belongs to the revert decision of the run its `before` names
+(`wrong-source` otherwise), and the change engine refuses it unless the run named in its `before`
+(`<run id>:<proposal id>`) logged that `add_label` on that item as applied, in a scope the active run holds
+(`not-added-by-groom`), the read shows a label list (`no-labels`) and no earlier revert already removed it
+(`already-reverted`). Neither op exists through MCP: there the revert is a suggestion.
 
 How an op's values bind to the placeholders is the change engine's `changes.write_values`, keyed by
 (profile name, transport) in `changes.VALUE_BINDING` next to the session's response normalization:

@@ -84,6 +84,24 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
 
 
+def _revert_only_problem(op: str, before: Any, after: Any, cluster: str | None) -> str | None:
+    """Why a proposal of a revert-only op is malformed, or None. Held by `Proposal.new` and `Proposal.intact`, so a
+    proposal rebuilt from a saved session carries the same rules as one built fresh."""
+    if op not in REVERT_ONLY:
+        return None
+    if cluster is not None:
+        return f"{op} is made by a revert: it belongs to no cluster"
+    if op == "clear_parent" and after is not None:
+        return f"{op} is made by a revert: its after value is None"
+    if op == "remove_label":
+        if not (isinstance(after, str) and guard.LABEL_PATTERN.fullmatch(after)):
+            return ("remove_label names one plain label (letters, digits, space and . : / + @ - _; 50 characters at "
+                    "most, not starting with a dash)")
+        if not (isinstance(before, str) and _SOURCE.fullmatch(before)):
+            return "remove_label names the change it undoes in before, as `<run id>:<proposal id>`"
+    return None
+
+
 @dataclass(frozen=True)
 class Proposal:
     id: str
@@ -114,22 +132,16 @@ class Proposal:
         if tier is not None and tier != OP_TIER[op]:
             raise ProposalError(f"op {op} is tier {OP_TIER[op]}, not {tier}")
         tier = OP_TIER[op]
-        if op in REVERT_ONLY and cluster is not None:
-            raise ProposalError(f"{op} is made by a revert: it belongs to no cluster")
-        if op == "clear_parent" and after is not None:
-            raise ProposalError(f"{op} is made by a revert: its after value is None")
-        if op == "remove_label":
-            if not (isinstance(after, str) and guard.LABEL_PATTERN.fullmatch(after)):
-                raise ProposalError("remove_label names one plain label (letters, digits, space and . : / + @ - _; "
-                                    "50 characters at most, not starting with a dash)")
-            if not (isinstance(before, str) and _SOURCE.fullmatch(before)):
-                raise ProposalError("remove_label names the change it undoes in before, as `<run id>:<proposal id>`")
+        problem = _revert_only_problem(op, before, after, cluster)
+        if problem:
+            raise ProposalError(problem)
         item = str(item)
         pid = cls.content_id(run_id, item, op, field, before, after, tier, cluster)
         return cls(pid, run_id, item, op, field, before, after, tier, reason, tuple(evidence), cluster)
 
     def intact(self) -> bool:
         return (self.tier == OP_TIER.get(self.op) and self.field in FIELDS.get(self.op, ())
+                and _revert_only_problem(self.op, self.before, self.after, self.cluster) is None
                 and self.id == self.content_id(self.run_id, self.item, self.op, self.field, self.before,
                                                self.after, self.tier, self.cluster))
 
@@ -486,19 +498,58 @@ def _log_quietly(eng: _Engine, run_id: str, event: str, record: Mapping[str, Any
         pass  # a line that cannot be written safely is dropped; the outcome still reports the refusal
 
 
+def _log_events(run_id: str, state_dir: Any) -> list[dict[str, Any]] | None:
+    """The run's log events, or None when the log cannot be read (a damaged file proves nothing, and must not crash
+    an apply)."""
+    try:
+        return changelog.read_log(run_id, state_dir=state_dir)
+    except (changelog.ChangeLogError, OSError, ValueError):
+        return None
+
+
+def _scopes_meet(source_run: str, eng: _Engine) -> bool:
+    """The run that added the label was made in a scope the active run also holds. Item numbers repeat across
+    repos, so a log of one repo says nothing of another's item with the same number."""
+    live = eng.run()
+    theirs = guard.run_scope(source_run, state_dir=eng.state_dir)
+    mine = [s for s in (live or {}).get("scope") or [] if isinstance(s, str)]
+    return bool(theirs) and bool({s.casefold() for s in theirs} & {s.casefold() for s in mine})
+
+
 def _added_by_groom(p: Proposal, eng: _Engine) -> bool:
     """True when the local log of the run named in `p.before` shows its `add_label` of exactly this label on
-    this item as applied. A log that is gone or unreadable proves nothing, so the removal is refused."""
+    this item as applied, in a scope the active run holds. A log that is gone or unreadable proves nothing."""
     source = _SOURCE.fullmatch(p.before) if isinstance(p.before, str) else None
-    if source is None:
+    if source is None or not _scopes_meet(source.group(1), eng):
         return False
-    try:
-        events = changelog.read_log(source.group(1), state_dir=eng.state_dir)
-    except changelog.ChangeLogError:
-        return False
+    events = _log_events(source.group(1), eng.state_dir)
     return any(e.get("event") == "applied" and e["record"].get("proposal") == source.group(2)
                and e["record"].get("op") == "add_label" and str(e["record"].get("item")) == p.item
-               and e["record"].get("after") == p.after for e in events)
+               and e["record"].get("after") == p.after for e in events or [])
+
+
+def reverted_already(before: Any, item: Any, state_dir: Any) -> bool:
+    """An earlier revert already applied the removal of this exact `add_label` (`before` names it) on this item:
+    whoever put the label back since is not groom, so it is not undone a second time."""
+    for run_id in changelog.run_ids(state_dir=state_dir):
+        for e in _log_events(run_id, state_dir) or []:
+            rec = e.get("record") or {}
+            if e.get("event") == "applied" and rec.get("op") == "remove_label" and rec.get("before") == before \
+                    and str(rec.get("item")) == str(item):
+                return True
+    return False
+
+
+def _removal_refusal(p: Proposal, item: Mapping[str, Any], eng: _Engine) -> tuple[str, str] | None:
+    """(rule, detail) when a `remove_label` must not run now, else None."""
+    if not isinstance(item.get("labels"), list):
+        return "no-labels", "the read holds no label list, so the label cannot be seen to be there"
+    if not _added_by_groom(p, eng):
+        return ("not-added-by-groom", "the local log of the run does not show that groom added this label in this "
+                "scope; a revert removes only a label groom added (INV-15)")
+    if reverted_already(p.before, p.item, eng.state_dir):
+        return "already-reverted", "an earlier revert already removed the label groom added; it is not removed twice"
+    return None
 
 
 def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], eng: _Engine,
@@ -534,10 +585,12 @@ def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], e
             eng.log(p.run_id, "applied", earlier[0]["record"])
         to_record.append((p, earlier[0]["record"]))
         return _outcome(p, "applied", None, f"{p.op} on item {p.item} (resumed: record pending)")
-    if p.op == "remove_label" and not _added_by_groom(p, eng):
-        _log_quietly(eng, p.run_id, "refused", _scrub(record, rule="not-added-by-groom"))
-        return _outcome(p, "refused", "not-added-by-groom", f"item {p.item}: the run's local log does not show that groom "
-                        "added this label; a revert removes only a label groom added (INV-15)")
+    if p.op == "remove_label":
+        refusal = _removal_refusal(p, item, eng)
+        if refusal:
+            rule, detail = refusal
+            _log_quietly(eng, p.run_id, "refused", _scrub(record, rule=rule))
+            return _outcome(p, "refused", rule, f"item {p.item}: {detail}")
     if not _before_holds(p, item):
         eng.log(p.run_id, "stale", _scrub(record))
         return _outcome(p, "stale", "stale-version", f"item {p.item} no longer holds the before-value; re-read it")
@@ -693,8 +746,10 @@ def reconcile(prev_run_ids: Iterable[str], items: Mapping[str, Mapping[str, Any]
                     eng.log(prev, "applied", rec)
                 due.setdefault(str(rec["item"]), []).append(rec)
                 continue
-            before = None if probe.tier == "additive" else item.get(probe.field)
-            again = _probe(rec, run_id, before=before, cluster=f"reconcile:{prev}" if probe.tier == "move" else None,
+            kept = rec.get("op") in REVERT_ONLY  # a revert's op keeps its before and takes no cluster
+            before = rec.get("before") if kept else None if probe.tier == "additive" else item.get(probe.field)
+            cluster = None if kept else f"reconcile:{prev}" if probe.tier == "move" else None
+            again = _probe(rec, run_id, before=before, cluster=cluster,
                            reason=f"reconcile: run {prev} logged {rec.get('op')} on item {rec.get('item')} as "
                                   "pending, and it is not in place")
             if again is not None:
@@ -727,11 +782,12 @@ def repairs(prev_run_id: str, items: Mapping[str, Mapping[str, Any]], *, run_id:
             continue
         seen.add(rec.get("proposal"))
         item = items.get(str(rec.get("item")))
-        probe = _probe(rec, run_id, before=None)
+        kept = rec.get("op") in REVERT_ONLY  # a revert's op keeps its before and takes no cluster
+        probe = _probe(rec, run_id, **({} if kept else {"before": None}))
         if item is None or probe is None or satisfied(probe, item):
             continue
-        before = None if probe.tier == "additive" else item.get(rec["field"])
+        before = rec.get("before") if kept else None if probe.tier == "additive" else item.get(rec["field"])
         out.append(Proposal.new(run_id=run_id, item=rec["item"], op=rec["op"], field=rec["field"], before=before,
-                                after=rec["after"], cluster=f"repair:{prev_run_id}",
+                                after=rec["after"], cluster=None if kept else f"repair:{prev_run_id}",
                                 reason=f"repair: run {prev_run_id} left {rec['op']} on item {rec['item']} failed-partial"))
     return out

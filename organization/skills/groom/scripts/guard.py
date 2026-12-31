@@ -93,9 +93,10 @@ TRUSTED_READ_SOURCES = (HOOK_SOURCE, SESSION_SOURCE)
 # Ops only the session's own executor may run (a revert's inverse). The agent's own tool call arrives on the
 # hook channel, which is refused them: a revert is approved per item, a raw call is approved by no one.
 REVERT_ONLY_OPS = ("clear_parent", "remove_label")
-# The label `remove_label` may name: 1 to 50 characters of letters, digits, `_`, space and `. : / + @ -`, starting
-# and ending with a non-space and never with `-`. It excludes flag-like text (`--title`) and every shell or
-# quoting character, whatever shlex would have done with them.
+# The label `remove_label` may name: 1 to 50 characters, word characters (letters and digits of any script, and `_`),
+# space and `. : / + @ -`, starting with a word character and ending with a non-space. It excludes flag-like text
+# (`--title`, a leading dash), a comma (gh splits `--remove-label` on it) and every shell or quoting character,
+# whatever shlex would have done with them.
 LABEL_PATTERN = re.compile(r"\w(?:[\w .:/+@-]{0,48}[\w.:/+@-])?")
 # Placeholders that name an item of the tracker: in a `gh` form each binds only an `item_pattern` match
 # (a bare issue number for GitHub, never a URL or an `owner/repo#n` reference).
@@ -659,6 +660,19 @@ def _load_state(sd: Path, now: datetime | None = None) -> tuple[str, dict[str, A
     if expires <= (now or _now()):
         return "broken", None, owner, "the run expired unfinished; finish it"
     return "live", run, owner, ""
+
+
+def run_scope(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> list[str] | None:
+    """The scope entries the guard run file of `run_id` names, or None when it is missing or unreadable. The file
+    outlives the run, so a later revert can tell which repo a log belongs to: item numbers repeat across repos."""
+    if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+        return None
+    try:
+        doc = _read_json(_dir(state_dir) / RUNS_DIR / f"{run_id}.json")
+    except GuardError:
+        return None
+    names = doc.get("scope") if isinstance(doc, Mapping) else None
+    return [s for s in names if isinstance(s, str)] if isinstance(names, list) else None
 
 
 def load_active_run(state_dir: str | os.PathLike[str] | None = None, *, now: datetime | None = None) -> dict[str, Any] | None:

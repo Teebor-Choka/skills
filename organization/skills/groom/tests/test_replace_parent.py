@@ -75,7 +75,7 @@ def test_the_summary_says_replaces_for_a_replacement_and_not_for_an_adoption(tmp
         replace, adopt = move(item="10", before="3", run_id=run.run_id), move(item="11", before=None, run_id=run.run_id)
         decision = {"decision_id": "d-1", "cluster": "c-move", "answer": "accept", "proposals": [replace, adopt]}
         text = session.render_summary(run, [decision])[0]
-        assert "10: REPLACES parent 3 with 4" in text and "per item" in text
+        assert "10: REPLACES parent 3 with 4" in text and "per-item approval record" in text
         assert "11: parent (none) -> 4" in text and "REPLACES parent" not in text.split("11:")[1]
     finally:
         session.finish(run)
@@ -134,3 +134,22 @@ def test_the_revert_that_restores_the_old_parent_replaces_too_and_is_approved_pe
     assert code == 0 and [o["status"] for o in res["outcomes"]] == ["applied"], (err, res)
     assert gh.issue(key)["parent"] == {"number": int(old)}
     cli(capsys, "finish")
+
+
+def test_a_repair_that_replaces_a_parent_is_not_covered_by_a_cluster_approval(tmp_path):
+    from test_changes import Env
+    env = Env(tmp_path)
+    p = changes.Proposal.new(run_id="run-a", item="10", op="set_parent", field="parent", before="3", after="4",
+                             cluster="c")
+    import changelog
+    changelog.append("run-a", "failed-partial", changelog.make_record(p, "d", at="2026-12-01T12:00:00+00:00"),
+                     state_dir=env.sd)
+    env.next_run("run-b")
+    (fix,) = changes.repairs("run-a", env.items(), run_id="run-b", state_dir=env.sd)
+    assert fix.before == "3" and fix.cluster == "repair:run-a"
+    with pytest.raises(changes.BatchError):
+        changes.approve_cluster(fix.cluster, [fix], "d2")
+    forged = {"decision_id": "d2", "tier": "move", "granularity": "cluster", "cluster": fix.cluster,
+              "approved": [fix.id], "rejected": []}
+    assert changes.approval_for(fix, [forged]) is None
+    assert changes.approval_for(fix, [changes.approve_item(fix, "d2")]) is not None

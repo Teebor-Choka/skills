@@ -168,9 +168,9 @@ def run_ids(*, state_dir: str | os.PathLike[str] | None = None) -> list[str]:
 
 
 def read_log(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:
-    """Every event of the run, in order; [] when the log is missing. A torn last line is skipped."""
+    """Every event of the run, in order; [] when the log is missing. A torn or undecodable line is skipped."""
     try:
-        text = log_path(run_id, state_dir=state_dir).read_text(encoding="ascii")
+        text = log_path(run_id, state_dir=state_dir).read_text(encoding="ascii", errors="replace")
     except FileNotFoundError:
         return []
     out = []

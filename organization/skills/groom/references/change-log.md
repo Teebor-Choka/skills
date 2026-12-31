@@ -179,11 +179,16 @@ revert as anywhere: gh replaces a parent without an error, so the summary says `
 comments have no inverse op in the contract; they are listed in `manual` for a human to undo, never reported as
 reverted. A label has one when the run's local log exists: for each `add_label` the log shows applied, and only
 while the item still carries the label, the plan holds `remove_label` (tier `rewrite`, `before` is
-`<run id>:<proposal id>` of the `add_label`, `after` the label), per-item approval, through GitHub
-`gh issue edit --remove-label`. A label the item no longer carries is noted as already gone and sent nothing; a label
-that is not a plain name, and every label when the log is gone (a comment is not proof of what groom added), is
-listed in `manual`. The engine repeats the check at apply and refuses `not-added-by-groom` when that run's log does
-not show the `add_label` on that item. A move whose inverse removes the
+`<run id>:<proposal id>` of the `add_label`, `after` the label), a per-item approval record (the human approves the
+one summary hash, as for any revert move), through GitHub `gh issue edit --remove-label`. A label the item no longer
+carries is noted as already gone and sent nothing. A label an earlier revert already removed is noted as already
+reverted and left alone, so whoever put it back is not undone twice. A label that is not a plain name, every label
+when the log is gone (a comment is not proof of what groom added), and every label when the source run's guard
+file no longer names its scope, is listed in `manual`. `plan_revert(scope=...)` refuses a source run made in another
+scope: item numbers repeat across repos. The engine repeats the checks at apply and refuses `not-added-by-groom`
+(the run's log does not show the `add_label` on that item as applied, in a scope the active run holds),
+`no-labels` (the read holds no label list) or `already-reverted`; the session denies a `remove_label` that is not in the
+revert decision of the run it cites (`wrong-source`). A move whose inverse removes the
 parent (an adopted orphan) is planned as `clear_parent` (`before` the parent, `after` None),
 per-item approval like any revert move; through GitHub it is `gh issue edit --remove-parent`. A transport with no such
 form (the fake profile, MCP) reports it `denied` (`unsupported`): a suggestion. Reverting a `clear_parent` plans a
