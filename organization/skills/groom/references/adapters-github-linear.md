@@ -14,10 +14,10 @@ itself and with the guard, not that a real server accepts the calls.
 | `list_items` | `list_issues`                                           | cursor paging (`after`, `pageInfo.endCursor`), 100 per page; no `state` param (forbidden); assumed, not verified: the server returns open and closed by default, so MCP and `gh` runs see different sets |
 | `get_item`   | `issue_read` `method: get`                              | other methods (sub-issues, parent) are not ops, so the guard refuses them                                                                                                                                |
 | `comment`    | `add_issue_comment`                                     |                                                                                                                                                                                                          |
-| `add_label`  | `issue_write` `method: update`, `labels`                | labels replace: `read_before_write`, the plan carries old and new labels (`structured: [labels]`)                                                                                                        |
+| `add_label`  | `issue_write` `method: update`, `labels`                | labels replace: `read_before_write`; the change engine sends every label the read saw plus the new one (`structured: [labels]`), and refuses when the read has no label list                             |
 | `edit_text`  | `issue_write` `method: update`, `title`, `body`         | both are always sent; the one not edited is the value the read saw                                                                                                                                       |
 | `set_parent` | `sub_issue_write` `method: add`, `replace_parent: true` | **unverified, tool in `deny`** (below)                                                                                                                                                                   |
-| `add_link`   | none                                                    | no link tool: no op, the change engine posts a comment                                                                                                                                                   |
+| `add_link`   | none                                                    | no link tool: no op; the change engine reports an `add_link` proposal `denied` (`unsupported`), a suggestion, and the human may approve a comment instead                                                |
 
 `method: update` is a literal, so `issue_write` with `create` is denied. `forbidden_fields`: `state`,
 `state_reason`, `status`, `closed`, `cancelled`, `duplicate_of`, `locked`, `lock_reason`.
@@ -87,12 +87,12 @@ connector's instructions and memory of the GitHub server's documented tools.
 
 ## Open items
 
-- One write call can do the work of several ops. The guard accepts the combined params of every op that
-  shares a tool and classifies the call as the first op that matches. One `issue_write` with
-  `labels: []` plus `title` and `body` passes as `add_label` and wipes every label, lifecycle labels
-  from other automation included (INV-15); one Linear `UpdateIssue` can mix a parent move, labels and a
-  text rewrite. The guard cannot keep a rewrite out of an additive batch (INV-5) or check that a new
-  label set contains the old one. Block 8's procedure must enforce both.
+- Closed: one write call doing the work of several ops (one `issue_write` with `labels: []` plus
+  `title`, one `UpdateIssue` mixing a move, labels and text) is denied `multi-op-call`, and every op of
+  a shared tool gets the scalar-type check. The guard still cannot check that a replace-style label set
+  contains the old one; the change engine builds it from the read (`changes.write_values`).
+- Comment size: neither profile sets `max_comment_chars`, so the engine's default 60000 applies.
+  UNVERIFIED: the real limits were not read from either tracker.
 - Running the Linear profile against the real server fails closed: `self_check` names every tool the
   profile does not classify at run start, until a live list is captured and classified.
 - Linear: unknown whether `UpdateIssue` takes the identifier or only the UUID. If only the UUID, the
@@ -102,11 +102,14 @@ connector's instructions and memory of the GitHub server's documented tools.
   (decision-log open item). A snake_case server fails `self_check` with every allowed tool missing.
 - GitHub MCP: capture the live tool list, the `issue_read` method names, the `issue_write` label
   semantics (replace is assumed), and whether `get` returns the parent and comment bodies (assumed).
+  If `get` carries no comments, every write refuses `no-comments` (the change record marker cannot be
+  checked, so idempotency and revert from the comment would degrade to the local log only) until the
+  profile gains a comments read (`issue_read` `get_comments` has no op slot yet).
+- Comment author ids: revert from the comments alone trusts only blocks whose comment author is the
+  id the caller passes as `groom_author`; the session reads it from `author.login`, `author.name`,
+  `user.login` or `user.name` (assumed field names, from the stubs).
 - `gh`: run `--parent` on a scratch issue, then drop `unverified`.
-- Guard, for blocks 3 and 8: bind a child id to the issue number (above). Also `_classify_mcp` applies
-  the scalar-type check only to the first matching op's placeholders, so an object in `title` or `body`
-  of `issue_write` (second op) or `title`/`description` of `UpdateIssue` is not refused; a forbidden key
-  inside it still is (`test_guard_gap_...`).
+- Guard, for blocks 3 and 8: bind a child id to the issue number (above).
 - Neither tracker returns a top-level `version`, so no template has `{version}`: MCP writes get no
   stale-version check from the guard (the `gh` read-age limit still applies). The change engine's
   re-read before each write carries INV-8 for both.

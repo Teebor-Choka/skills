@@ -1,26 +1,35 @@
 """Block 8: revert a run's changes as a new batch of inverse proposals (INV-6, D11).
 
-`plan_revert` never writes. For each item it reads the run's change blocks from the item's comments
-(hash verified), falls back to the run's local log when a block is edited or gone, and accepts a
-source only when its records match the item's current state (each changed field still holds the
-run's last `after`). When the comment and the log both match but disagree, the log wins: the hash
-proves integrity, not authorship, and the log is out of reach of third parties. An item no source
-matches refuses the whole revert, so nothing is half planned. The inverse proposals carry the
-revert run's id and the original tiers, so they go through the same approvals and guard as any
-batch. Additive changes have no inverse op in the contract; they are listed for a manual undo.
-See `references/change-log.md`.
+`plan_revert` never writes. Trust order: the hash of a change block proves integrity, not authorship,
+and anyone who can comment can post a correctly hashed block. So when the run's local log exists, it
+is authoritative: only items it records are reverted, from its records; an item's valid comment block
+that agrees with the log is noted as the source, an edited or disagreeing one is ignored with a note,
+and a valid-looking block on an item the log does not record is listed under `manual` ("block without
+a log record"), never turned into a proposal. Only when the log is gone do the comments count, and then
+only blocks whose comment author is one of `author_ids` (groom's own identity, supplied by the caller;
+without it a comment-only revert refuses). An item with no record in the source is skipped; an item
+whose records do not match its current state (each changed field still holds the run's last `after`),
+or whose block is edited or foreign, refuses the whole revert, so nothing is half planned. So does an item
+with a write the log shows `pending` and nothing after (the run died mid-write): `changes.reconcile`
+settles it first.
+
+The inverse proposals carry the revert run's id and the original tiers, so they go through the same
+approvals and guard as any batch. A revert move has no cluster, so a cluster approval never covers it:
+each needs its own per-item approval. Additive changes have no inverse op in the contract; they are
+listed for a manual undo. See `references/change-log.md`.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import changelog
-from changes import OP_TIER, Proposal
+from changes import Proposal
 
 INVERTIBLE = ("edit_text", "set_parent")
+NO_LOG_RECORD = "block without a log record"
 
 
 class RevertError(RuntimeError):
@@ -29,8 +38,9 @@ class RevertError(RuntimeError):
 
 @dataclass
 class RevertPlan:
-    """`proposals`: inverse proposals for approval. `manual`: additive records with no inverse op
-    (`{item, op, field, proposal}`). `sources`: per item, `comment` or `log`. `notes`: warnings."""
+    """`proposals`: inverse proposals for approval. `manual`: records with no inverse op, and blocks the
+    log does not back (`{item, op, field, proposal, reason}`). `sources`: per item, `comment` (the log and
+    a valid block agree, or the log is gone) or `log`. `notes`: warnings."""
 
     proposals: list[Proposal] = field(default_factory=list)
     manual: list[dict[str, Any]] = field(default_factory=list)
@@ -49,6 +59,18 @@ def _applied_from_log(run_id: str, state_dir) -> list[dict[str, Any]] | None:
             seen.add(rec.get("proposal"))
             out.append(rec)
     return out
+
+
+def _unsettled(run_id: str, state_dir) -> set[str]:
+    """Items with a write logged `pending` and no outcome: the run died between the write and its log
+    line, so the item may hold a change the log does not show as applied."""
+    events: dict[str, tuple[str, set[str]]] = {}
+    for event in changelog.read_log(run_id, state_dir=state_dir):
+        rec = event["record"]
+        item, seen = events.setdefault(str(rec.get("proposal")), (str(rec.get("item")), set()))
+        seen.add(event["event"])
+    return {item for item, seen in events.values()
+            if "pending" in seen and not seen & {"applied", "recorded", "conflict", "failed-partial"}}
 
 
 def changed_items(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> list[str]:
@@ -79,64 +101,104 @@ def _key(records: list[Mapping[str, Any]]) -> list[tuple]:
     return [(r.get("proposal"), r.get("op"), r.get("field"), repr(r.get("before")), repr(r.get("after"))) for r in records]
 
 
-def _from_comment(run_id: str, key: str, item: Mapping[str, Any]) -> tuple[list | None, str]:
-    blocks = [b for b in changelog.parse_blocks(item.get("comments") or [])
-              if b["run_id"] == run_id or b["run_id"] is None]
-    if not blocks:
-        return None, "comment block missing"
-    if not all(b["valid"] and b["item"] == key for b in blocks):
-        return None, "comment block hash mismatch (edited)"
-    records = [r for b in blocks for r in b["records"]]
+def _blocks(run_id: str, item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The run's blocks on the item (an unparseable block counts: it may be an edited one), each with
+    the author of the comment that holds it."""
+    out = []
+    for comment in item.get("comments") or []:
+        for block in changelog.parse_blocks([comment]):
+            if block["run_id"] == run_id or block["run_id"] is None:
+                out.append(dict(block, author=comment.get("author") if isinstance(comment, Mapping) else None))
+    return out
+
+
+def _valid(block: Mapping[str, Any], key: str) -> bool:
+    return bool(block["valid"]) and block["item"] == key
+
+
+def _from_log(key: str, item: Mapping[str, Any], log: list, blocks: list, plan: RevertPlan) -> tuple[list | None, str]:
+    records = [r for r in log if str(r.get("item")) == key]
+    if not records:
+        if any(_valid(b, key) for b in blocks):
+            plan.manual.append({"item": key, "op": None, "field": None, "proposal": None, "reason": NO_LOG_RECORD})
+            plan.notes.append(f"item {key}: a change block of this run that the local log does not back; not reverted")
+        return None, ""
     if not _matches(records, item):
-        return None, "comment records do not match the current state"
+        return None, "log records do not match the current state"
+    comment = [r for b in blocks if _valid(b, key) for r in b["records"]]
+    if comment and _key(comment) == _key(records):
+        plan.sources[key] = "comment"
+    else:
+        plan.sources[key] = "log"
+        if blocks:
+            plan.notes.append(f"item {key}: the comment block is edited or disagrees with the local log; using the log")
     return records, ""
 
 
-def _from_log(run_id: str, key: str, item: Mapping[str, Any], log: list | None) -> tuple[list | None, str]:
-    if log is None:
-        return None, "local log missing"
-    records = [r for r in log if str(r.get("item")) == key]
-    if not records:
-        return None, "no record in the local log"
+def _from_comment(key: str, item: Mapping[str, Any], blocks: list, authors: set[str],
+                  plan: RevertPlan) -> tuple[list | None, str]:
+    if not blocks:
+        return None, ""  # nothing recorded on this item for the run: skipped, not a refusal
+    if not all(_valid(b, key) for b in blocks):
+        return None, "comment block hash mismatch (edited)"
+    if not all(isinstance(b["author"], str) and b["author"] in authors for b in blocks):
+        return None, "comment block not written by the groom author"
+    records = [r for b in blocks for r in b["records"]]
     if not _matches(records, item):
-        return None, "log records do not match the current state"
+        return None, "comment records do not match the current state"
+    plan.sources[key] = "comment"
     return records, ""
 
 
 def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_run_id: str,
-                state_dir: str | os.PathLike[str] | None = None) -> RevertPlan:
-    """Inverse proposals for `run_id` on `items` (key to item as read now). Raises RevertError naming
-    each item no source matches; the plan is all or nothing."""
+                state_dir: str | os.PathLike[str] | None = None,
+                author_ids: Iterable[str] | None = None) -> RevertPlan:
+    """Inverse proposals for `run_id` on `items` (key to item as read now, `comments[].author` set).
+
+    `author_ids`: groom's own comment author ids (session `Run.groom_author`); needed only when the
+    local log is gone. Raises RevertError naming each item no source matches; the plan is all or nothing.
+    """
     log = _applied_from_log(run_id, state_dir)
+    authors = {a for a in (author_ids or ()) if isinstance(a, str) and a}
+    if log is None and not authors:
+        raise RevertError(f"revert of run {run_id} refused, nothing changed: the local log is missing, and a revert "
+                          "from the comments alone needs groom's own comment author (author_ids), so a block a third "
+                          "party posted is never trusted")
     plan, refused = RevertPlan(), []
+    unsettled = _unsettled(run_id, state_dir) if log is not None else set()
     for key in sorted(items, key=lambda k: (not str(k).isdigit(), int(k) if str(k).isdigit() else 0, str(k))):
         item, key = items[key], str(key)
-        from_comment, why_comment = _from_comment(run_id, key, item)
-        from_log, why_log = _from_log(run_id, key, item, log)
-        if from_comment is not None and from_log is not None and _key(from_comment) != _key(from_log):
-            plan.notes.append(f"item {key}: the comment block disagrees with the local log; using the log")
-            from_comment = None
-        if from_comment is not None:
-            records, plan.sources[key] = from_comment, "comment"
-        elif from_log is not None:
-            records, plan.sources[key] = from_log, "log"
+        blocks = _blocks(run_id, item)
+        if log is not None and key in unsettled:
+            refused.append(f"item {key}: a write of the run is logged pending with no outcome; run reconcile "
+                           "(a write run's apply_decisions) first")
+            continue
+        if log is not None:
+            records, why = _from_log(key, item, log, blocks, plan)
         else:
-            refused.append(f"item {key}: {why_comment}; {why_log}")
+            records, why = _from_comment(key, item, blocks, authors, plan)
+        if why:
+            refused.append(f"item {key}: {why}")
+        if not records:
             continue
         for f, (first, last, op) in _fold(records).items():
             if first == last:
                 continue
             if first is None:  # no contract op clears a value (an adopted orphan's parent)
-                plan.manual += [{"item": key, "op": r.get("op"), "field": f, "proposal": r.get("proposal")}
+                plan.manual += [{"item": key, "op": r.get("op"), "field": f, "proposal": r.get("proposal"),
+                                 "reason": "no op clears a value"}
                                 for r in records if r.get("op") == op and r.get("field") == f]
                 continue
             plan.proposals.append(Proposal.new(
-                run_id=revert_run_id, item=key, op=op, field=f, before=last, after=first,
-                cluster=f"revert:{run_id}" if OP_TIER[op] == "move" else None,
+                run_id=revert_run_id, item=key, op=op, field=f, before=last, after=first, cluster=None,
                 reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
-        plan.manual += [{"item": key, "op": r.get("op"), "field": r.get("field"), "proposal": r.get("proposal")}
+        plan.manual += [{"item": key, "op": r.get("op"), "field": r.get("field"), "proposal": r.get("proposal"),
+                         "reason": "no inverse op"}
                         for r in records if r.get("op") not in INVERTIBLE]
     if refused:
         raise RevertError(f"revert of run {run_id} refused, nothing changed: no change record matches the "
                           f"current state of " + " | ".join(refused))
+    if log is None and not plan.sources:
+        raise RevertError(f"revert of run {run_id} refused, nothing changed: the local log is missing and no item "
+                          "carries a change block of the run")
     return plan

@@ -476,7 +476,7 @@ def test_duplicate_set_proposes_additive_comments_naming_the_other_members():
     assert {p["item"] for p in dup["proposals"]} == {nid(1), nid(2)}
     for p in dup["proposals"]:
         other = nid(2) if p["item"] == nid(1) else nid(1)
-        assert (p["op"], p["field"], p["tier"]) == ("comment", "comment", "additive")
+        assert (p["op"], p["field"], p["tier"]) == ("comment", "comments", "additive")  # changes.FIELDS
         assert other in p["after"]
 
 
@@ -585,3 +585,34 @@ def test_unflagged_items_are_not_placed_anywhere():
 def test_status_is_ok_when_there_is_something_to_groom():
     assert build([node(1, ["stale"])])["status"] == "ok"
     assert build([node(1, ["unverified-ref"])])["status"] == "ok"  # a queue entry alone is work
+
+
+# ---- review fixes -------------------------------------------------------------------------------------
+
+
+def test_duplicate_node_ids_are_refused():
+    """r5: with two nodes on one id, the input order decided which one counted."""
+    a = node(1, ["stale"])
+    b = dict(node(1, ["no-parent"], parent=None), title="other")
+    for order in ([a, b], [b, a]):
+        with pytest.raises(ValueError, match="more than once"):
+            build(order)
+
+
+def test_a_split_part_carries_only_its_own_items_proposals():
+    """Kills `_split keeps every proposal in every part`."""
+    result = build([node(n, ["stale"]) for n in range(1, 6)], page_size=2)
+    parts = by_type(result, "stale-batch")
+    assert len(parts) == 3
+    for part in parts:
+        assert part["proposals"] and {p["item"] for p in part["proposals"]} <= set(item_ids(part))
+    assert sum(len(p["proposals"]) for p in parts) == 5
+
+
+def test_a_mirror_epic_in_the_same_scope_is_never_an_orphan_candidate():
+    """Kills `orphan candidates include mirrors`: a synced copy is read-only, never a parent to attach to."""
+    mirror_epic = dict(epic(f"{SCOPE}/ENG-3"), mirror_of=EPIC)
+    result = build([node(1, ["no-parent"], parent=None), mirror_epic], parent_hints={nid(1): f"{SCOPE}/ENG-3"})
+    (orphans,) = by_type(result, "orphans")
+    assert f"{SCOPE}/ENG-3" not in orphans["candidates"][nid(1)]
+    assert orphans["candidates"][nid(1)] == [EPIC, EPIC_B, PROJECT] and orphans["proposals"] == []

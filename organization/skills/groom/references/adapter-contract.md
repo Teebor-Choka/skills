@@ -28,14 +28,15 @@ middle layer, not the wall.
 
 ## Profile (`groom-profile/v1`)
 
-| Field               | Meaning                                                                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`, `name`    | `groom-profile/v1`; lowercase name                                                                                                                       |
-| `item_pattern`      | anchored regex an item key must match (the fake: `^[0-9]+$`)                                                                                             |
-| `capabilities`      | `hierarchy_levels`, `links`, `parent`                                                                                                                    |
-| `forbidden_fields`  | field names never written; must include `state` and `status`; matched spelling-insensitively (`stateId`, `state_id`, `State-ID` are one name)            |
-| `read_before_write` | ops whose write payload is built from the read (replace-style labels); block 8 reads it. The guard requires a read before every write regardless (INV-8) |
-| `transports`        | ordered list; the first available wins unless the manifest gives an order                                                                                |
+| Field               | Meaning                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`, `name`    | `groom-profile/v1`; lowercase name                                                                                                                                                                                                                                                                                                                            |
+| `item_pattern`      | anchored regex an item key must match (the fake: `^[0-9]+$`)                                                                                                                                                                                                                                                                                                  |
+| `capabilities`      | `hierarchy_levels`, `links`, `parent`                                                                                                                                                                                                                                                                                                                         |
+| `forbidden_fields`  | field names never written; must include `state` and `status`, and a known tracker's own spellings (`TRACKER_FORBIDDEN`: GitHub `state`, `state_reason`, `status`, `closed`; Linear `state`, `stateId`, `completedAt`, `canceledAt`, `archivedAt`, `trashed`; Kaneo `status`); matched spelling-insensitively (`stateId`, `state_id`, `State-ID` are one name) |
+| `read_before_write` | ops whose write payload is built from the read (replace-style labels); block 8 reads it. The guard requires a read before every write regardless (INV-8)                                                                                                                                                                                                      |
+| `max_comment_chars` | optional, at least 1000: the largest comment body the tracker takes; the change engine refuses an oversize record before the write and defaults to 60000 (UNVERIFIED for the real trackers)                                                                                                                                                                   |
+| `transports`        | ordered list; the first available wins unless the manifest gives an order                                                                                                                                                                                                                                                                                     |
 
 Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
 
@@ -45,9 +46,11 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
   server's tools the run must never call. Allow plus deny is the classified list the self-check uses.
 - `gh`: `allow` lists argv forms (arrays starting with `gh`) and `{"api": {method, path, fields}}`
   forms. Each must be the form of an op. Words 1 and 2 of an argv form (`issue comment`) are literal,
-  not placeholders or flags, and carry no destructive word (`item-delete` counts). Every argv form
-  names its repo as `--repo {owner}/{repo}` (or `-R`), every api path holds `{owner}/{repo}`: without
-  it `gh` takes the repo from the working directory. `deny` lists command prefixes such as
+  not placeholders or flags, and carry no destructive word (`item-delete` counts); `issue develop`
+  and `pr review` are refused too. No argv form carries `--delete-last`, `--edit-last`, any
+  `--remove-*` or any `--state*` flag. Every argv form names its repo exactly once, as
+  `--repo {owner}/{repo}` (or `-R`), every api path holds `{owner}/{repo}`: without it `gh` takes the
+  repo from the working directory, and a second repo flag would override it. `deny` lists command prefixes such as
   `issue close` for the deny rules. `api` methods are `GET`, `POST`, `PATCH`, `PUT`; `DELETE` cannot
   be declared. `api` fields are sent raw (`-f`); a literal field value must match exactly.
 
@@ -58,7 +61,15 @@ An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `pagin
 A placeholder binds a string or an integer only; an op lists in `structured` the params placeholders
 that may bind an object or a list. Every write op needs an `{item}` placeholder; a `{version}`
 placeholder is compared with the version the read saw. `{owner}` and `{repo}` are bound to the run's
-scope. A template may not name a forbidden field.
+scope. A template may not name a forbidden field, nor a key named like a removal (`remove*`,
+`removed*`, any spelling): no op removes anything.
+
+How an op's values bind to the placeholders is the change engine's `changes.write_values`, keyed by
+(profile name, transport) in `changes.VALUE_BINDING` next to the session's response normalization:
+`{body}`, `{label}`, `{target}`/`{kind}`, `{parent}`, `{title}`/`{description}` by default; a
+replace-style `{labels}` (GitHub MCP) gets every label the read saw plus the new one; a delta
+`{labels}`/`{links}` (Linear) gets only the addition. A value for a placeholder not listed in
+`structured` must be a string or an integer.
 
 An op is available when its tool or form is in `allow` and it is not `unverified`. An unavailable op
 degrades to a suggestion (`op_available()` is false, `render_call()` raises).
@@ -109,7 +120,7 @@ layer, which is the safe direction.
 ## `guard.py`
 
 ```python
-RULES = ("unlisted-tool", "forbidden-field", "forbidden-command", "chained-command", "api-not-allowlisted",
+RULES = ("unlisted-tool", "forbidden-field", "multi-op-call", "forbidden-command", "chained-command", "api-not-allowlisted",
          "scope-mismatch", "mirror-readonly", "doc-readonly", "read-before-write", "stale-version",
          "no-guard-marker")
 decide(call, profile, run_state, *, now=None) -> {"decision": "allow" | "deny", "rule": str | None, "detail": str}
@@ -127,21 +138,22 @@ class GuardError(RuntimeError)
 
 Evaluation order, first match wins:
 
-| Step | Rule                  | Fires when                                                                                                                                                                                                                                                                    |
-| ---- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| both | `unlisted-tool`       | the call's transport is not the run's                                                                                                                                                                                                                                         |
-| gh   | `chained-command`     | outside quotes, any character but letters, digits, space, tab and `_./:,=@%+-`; inside double quotes `$`, backtick, backslash or `!`; an open quote. Single-quoted text is literal, so a multi-line comment body passes                                                       |
-| gh   | `forbidden-command`   | the raw command does not start with lowercase `gh` and a space (`GH`, `env gh`, `FOO=1 gh`, `/path/gh`, `g''h`, `sh -c`), or a subcommand word (after `-R`/`--repo`) is destructive (`i close`, `project item-delete`)                                                        |
-| gh   | `forbidden-field`     | a flag or `gh api` field names a forbidden field                                                                                                                                                                                                                              |
-| gh   | `api-not-allowlisted` | `gh api` whose method, path and field set are not exactly a form; a literal field value differs; a typed `-F` field; a field given twice; any other flag (`--input`, `-H`). No `-X` with fields is POST, without is GET                                                       |
-| both | `unlisted-tool`       | tool not in `allow`, or no allow-listed argv form matches exactly (a write without `--repo`)                                                                                                                                                                                  |
-| mcp  | `forbidden-field`     | a forbidden field anywhere in the arguments (nested keys, or a `field`/`path`/`key` entry naming one, such as a patch op on `/state`), a parameter outside the op template, a literal that differs, or an object, list or boolean for a placeholder not declared `structured` |
-| both | `scope-mismatch`      | live run only: `{owner}/{repo}` outside the run's scope, or no owner/repo while the scope has several entries (reads too)                                                                                                                                                     |
-| both | `no-guard-marker`     | a write with no active run (reads pass: read-only mode works)                                                                                                                                                                                                                 |
-| both | `doc-readonly`        | target is a doc node, the key starts with `doc:`, or `readonly` marks the key `doc`                                                                                                                                                                                           |
-| both | `mirror-readonly`     | target has `mirror_of`, or `readonly` marks the key `mirror`                                                                                                                                                                                                                  |
-| both | `read-before-write`   | key fails `item_pattern`, or the read-set has no hook-recorded read of `<scope>#<item>`                                                                                                                                                                                       |
-| both | `stale-version`       | the call's `{version}` differs from the version the read saw; for `gh` (no version in its forms), the read is older than `read_ttl_seconds`                                                                                                                                   |
+| Step | Rule                  | Fires when                                                                                                                                                                                                                                                                                                                                                           |
+| ---- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| both | `unlisted-tool`       | the call's transport is not the run's                                                                                                                                                                                                                                                                                                                                |
+| gh   | `chained-command`     | outside quotes, any character but letters, digits, space, tab and `_./:,=@%+-`; inside double quotes `$`, backtick, backslash or `!`; an open quote. Single-quoted text is literal, so a multi-line comment body passes                                                                                                                                              |
+| gh   | `forbidden-command`   | the raw command does not start with lowercase `gh` and a space (`GH`, `env gh`, `FOO=1 gh`, `/path/gh`, `g''h`, `sh -c`), or a subcommand word (after `-R`/`--repo`) is destructive (`i close`, `project item-delete`)                                                                                                                                               |
+| gh   | `forbidden-field`     | a flag or `gh api` field names a forbidden field                                                                                                                                                                                                                                                                                                                     |
+| gh   | `api-not-allowlisted` | `gh api` whose method, path and field set are not exactly a form; a literal field value differs; a typed `-F` field; a field given twice; any other flag (`--input`, `-H`). No `-X` with fields is POST, without is GET                                                                                                                                              |
+| both | `unlisted-tool`       | tool not in `allow`, or no allow-listed argv form matches exactly (a write without `--repo`)                                                                                                                                                                                                                                                                         |
+| mcp  | `forbidden-field`     | a forbidden field anywhere in the arguments (nested keys, or a `field`/`path`/`key` entry naming one, such as a patch op on `/state`), a parameter outside the op template, a literal that differs, or an object, list or boolean for a placeholder not declared `structured` in any op the call could be (every op of a shared tool is checked, not only the first) |
+| mcp  | `multi-op-call`       | the parameters fit no single op of the tool, only several together: one `issue_write` with `labels` plus `title`, one `UpdateIssue` with `parent` plus `addLabels`. One call does one op, so an additive approval never carries a rewrite (INV-5)                                                                                                                    |
+| both | `scope-mismatch`      | live run only: `{owner}/{repo}` outside the run's scope, or no owner/repo while the scope has several entries (reads too)                                                                                                                                                                                                                                            |
+| both | `no-guard-marker`     | a write with no active run (reads pass: read-only mode works)                                                                                                                                                                                                                                                                                                        |
+| both | `doc-readonly`        | target is a doc node, the key starts with `doc:`, or `readonly` marks the key `doc`                                                                                                                                                                                                                                                                                  |
+| both | `mirror-readonly`     | target has `mirror_of`, or `readonly` marks the key `mirror`                                                                                                                                                                                                                                                                                                         |
+| both | `read-before-write`   | key fails `item_pattern`, or the read-set has no hook-recorded read of `<scope>#<item>`                                                                                                                                                                                                                                                                              |
+| both | `stale-version`       | the call's `{version}` differs from the version the read saw; for `gh` (no version in its forms), the read is older than `read_ttl_seconds`                                                                                                                                                                                                                          |
 
 INV-8 for `gh`: the forms carry no version, so the change engine (block 8) re-reads before each
 write; the guard adds the freshness limit (default 600 seconds) on top.

@@ -84,7 +84,7 @@ class LinearWire:
         return {
             "identifier": ident(r["number"]), "id": f"uuid-{r['number']}", "title": r["title"],
             "description": r["body"], "labels": list(r["labels"]), "updatedAt": stamp(r["rev"]),
-            "state": {"name": "Done" if r["state"] == "closed" else "Todo"},
+            "state": {"name": "Done", "type": "completed"} if r["state"] == "closed" else {"name": "Todo", "type": "unstarted"},
             "parent": {"identifier": ident(r["parent"])} if r["parent"] else None,
             "comments": [dict(c) for c in r["comments"]],
             "links": [{"type": link["kind"], "issue": ident(link["target"])} for link in r["links"]],

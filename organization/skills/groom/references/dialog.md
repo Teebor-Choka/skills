@@ -52,7 +52,12 @@ changes it.
 | `ask-later` | an additive marker comment on each editable item of the cluster, `groom ask-later marker` then `run: <run id>`. Once written, the next `analyze` lists the item under `deferred`, outside every cluster. Only a comment that is exactly that marker counts; the text quoted elsewhere does not |
 
 A proposal already in place (the comment exists, the field already holds the value) is dropped, so a
-rerun on unchanged state proposes nothing (INV-14).
+rerun on unchanged state proposes nothing (INV-14). groom's own comments (change blocks, ask-later
+markers, the comment bodies its blocks record) are not activity: a stale item that got groom's comment
+stays stale next run, and the comment already there is not proposed again. Closed items stay in the
+snapshot but get no check, flag, cluster or proposal (`analysis["closed"]` lists them); an item whose
+state the reply does not give counts as open, with a warning. When the profile reads no comments at all,
+comment proposals are dropped with a warning: whether one is already there cannot be told.
 
 ## Approval by tier
 
@@ -63,8 +68,21 @@ rerun on unchanged state proposes nothing (INV-14).
 - move: per cluster, with a per-item override (drop the item with an `edit` of the cluster).
 
 A rewrite never rides in the additive batch. `apply_decisions` refuses unless the summary was shown for
-exactly the decisions it gets. Outcomes come back per proposal: `applied`, `noop`, `denied` (with the
-guard rule), `stale` or `conflict` (back to the queue), `unapproved`.
+exactly the decisions it gets. Before the first write it reconciles: change records an earlier run on the
+same scope applied but never posted (killed mid-batch, run expired) are posted now, and writes it left
+pending that are not in place come back for a fresh decision (`run.state["reconcile"]`, a warning when
+there were any). Outcomes come back per proposal: `applied`, `noop`, `already-recorded`, `denied` (with
+the guard rule, or `unsupported` when the transport cannot do the op: a suggestion for the human),
+`refused` (`secret-shaped`, `too-large`, `no-comments`), `stale` or `conflict` (back to the queue),
+`unrecorded` (applied, its record waits for reconcile), `unapproved`.
+
+## Revert
+
+`revert.plan_revert(run_id, items, revert_run_id=run.run_id, state_dir=..., author_ids={run.groom_author})`
+plans the inverse batch of a past run. Pass `groom_author` (the comment author id groom writes as) to
+`prepare_run`: when the local log is gone, only blocks by that author count, and without it a revert from
+the comments alone refuses. With the log present, the log alone decides what is reverted; a block the
+log does not back is listed for the human, never reverted. Revert moves are approved per item.
 
 ## Handing an item to triage
 
@@ -105,6 +123,8 @@ site stays loopback only and groom adds no route.
   carries a response mapping.
 - Open items: the GitHub parent form (`set_parent` is unverified on both transports, so moves are
   suggestions), Linear tool names on the target server, Kaneo (no project id in the manifest for
-  `list_tasks`, parents are relations no profile op reads, no comments in the task reply), the
-  replace-style label write of GitHub MCP and Linear (the change engine renders a single label only).
-- Closed items are not told apart from open ones by the normalized shape.
+  `list_tasks`, parents are relations no profile op reads, no comments in the task reply, so every
+  write on it refuses `no-comments`), whether the GitHub MCP `issue_read get` reply carries comments
+  (if not, the same refusal until the profile gets a comments read).
+- groom's own activity is told apart by comment time: a reply whose comments carry no time
+  (`createdAt`, `created_at`, `at`) leaves the tracker's update time as the activity.

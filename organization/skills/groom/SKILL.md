@@ -43,16 +43,18 @@ The run follows [references/dialog.md](references/dialog.md), driven through `sc
 7. **Approve by tier.** Show `approval_summary(run, decisions)`: one additive batch, a diff per
    rewrite, moves per cluster with a per-item override. Apply only what the human approved.
 8. **Apply.** `apply_decisions(run, decisions, execute)` re-checks the preflight and sends every write
-   through the change engine and the guard. Report the outcomes; stale and conflicting proposals go
-   back to the queue. The change log goes into the item comment and the local run log.
+   through the change engine and the guard, after posting records earlier runs left unposted. Report
+   the outcomes; `unsupported` ones are suggestions for the human, stale and conflicting ones go back
+   to the queue. The change log goes into the item comment and the local run log.
 9. **Rebuild and publish.** Collect and analyze again, publish the new snapshot.
 10. **Finish.** `finish(run)` releases the lock and ends the guard run, also after an error.
 11. **Show the status site.** Build the atlas IR for the workspace and start the status site with
     `--atlas-ir` set to that file; the `backlog` lens shows the snapshot at `#/atlas`.
 
-Revert: `revert.plan_revert` builds the inverse batch of a past run from the comment blocks or the local
-log. It goes through the same tier approvals. Text and parent changes are reverted; labels, links,
-comments and adopted orphans are listed for the human to undo.
+Revert: `revert.plan_revert(..., author_ids={run.groom_author})` builds the inverse batch of a past run
+from its local log, or from the comment blocks groom itself wrote when the log is gone (pass
+`groom_author` to `prepare_run`). It goes through the same tier approvals, moves per item. Text and
+parent changes are reverted; labels, links, comments and adopted orphans are listed for the human.
 
 ## Triage
 

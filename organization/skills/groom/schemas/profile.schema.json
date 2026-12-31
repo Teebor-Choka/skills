@@ -44,6 +44,11 @@
       "uniqueItems": true,
       "items": { "$ref": "#/definitions/op_name" }
     },
+    "max_comment_chars": {
+      "type": "integer",
+      "minimum": 1000,
+      "x-hint": "largest comment body the tracker accepts; the change engine defaults to 60000 (UNVERIFIED for the real trackers)"
+    },
     "transports": {
       "type": "array",
       "minItems": 1,

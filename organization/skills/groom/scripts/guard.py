@@ -11,7 +11,7 @@ A planned call is `{"transport": "mcp", "tool": <bare tool name>, "args": {...}}
 order, first match wins:
 
   gh only: chained-command, forbidden-command, forbidden-field (flags), api-not-allowlisted
-  unlisted-tool, forbidden-field, scope-mismatch, no-guard-marker (writes), doc-readonly,
+  unlisted-tool, forbidden-field, multi-op-call, scope-mismatch, no-guard-marker (writes), doc-readonly,
   mirror-readonly, read-before-write, stale-version
 
 Run state lives under the state directory (`GROOM_STATE_DIR`, else `$XDG_STATE_HOME/groom`, else
@@ -63,6 +63,7 @@ from typing import Any, Iterator, Mapping  # noqa: E402
 RULES = (
     "unlisted-tool",
     "forbidden-field",
+    "multi-op-call",
     "forbidden-command",
     "chained-command",
     "api-not-allowlisted",
@@ -237,21 +238,22 @@ def _classify_mcp(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden
     extra = sorted(set(args) - known)
     if extra:
         return None, {}, _deny("forbidden-field", f"tool {tool}: parameter {_safe(extra[0])} is not in the op template")
-    for op, spec in ops:
-        params = spec.get("params", {})
-        if not all(placeholder(v) is not None or k not in args or args[k] == v for k, v in params.items()):
-            continue
+    fitting = [(op, spec) for op, spec in ops
+               if all(placeholder(v) is not None or k not in args or args[k] == v for k, v in spec.get("params", {}).items())]
+    if not fitting:
+        return None, {}, _deny("forbidden-field", f"tool {tool}: a fixed parameter differs from the profile")
+    for _, spec in fitting:  # every op the call could be, not only the first: a shared tool's params are all typed
         structured = set(spec.get("structured", []))
-        bound = {}
-        for k, v in params.items():
+        for k, v in spec.get("params", {}).items():
             name = placeholder(v)
-            if name is None or k not in args:
-                continue
-            if name not in structured and not _is_scalar(args[k]):
+            if name is not None and k in args and name not in structured and not _is_scalar(args[k]):
                 return None, {}, _deny("forbidden-field", f"tool {tool}: parameter {_safe(k)} must be a string or an integer")
-            bound[name] = args[k]
-        return op, bound, None
-    return None, {}, _deny("forbidden-field", f"tool {tool}: a fixed parameter differs from the profile")
+    whole = [(op, spec) for op, spec in fitting if set(args) <= set(spec.get("params", {}))]
+    if not whole:  # e.g. labels plus title in one issue_write: an additive approval would carry a rewrite
+        return None, {}, _deny("multi-op-call", f"tool {tool}: the parameters span more than one op; one call does one op")
+    op, spec = whole[0]
+    bound = {placeholder(v): args[k] for k, v in spec.get("params", {}).items() if placeholder(v) is not None and k in args}
+    return op, bound, None
 
 
 def _match_token(form: str, actual: str, item_rx: re.Pattern[str], bound: dict[str, str]) -> bool:

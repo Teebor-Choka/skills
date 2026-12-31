@@ -311,9 +311,7 @@ def test_whole_write_loop_rerun_and_revert(tmp_path):
                               state_dir=h.sd)
     assert {(p.item, p.op) for p in plan.proposals} == {("55", "edit_text"), ("54", "set_parent")}
     assert {m["item"] for m in plan.manual} == {p.item for p in additive}
-    approvals = [changes.approve_item(p, "d-revert") for p in plan.proposals if p.tier == "rewrite"]
-    moves = [p for p in plan.proposals if p.tier == "move"]
-    approvals.append(changes.approve_cluster(moves[0].cluster, moves, "d-revert-moves"))
+    approvals = [changes.approve_item(p, "d-revert") for p in plan.proposals]  # revert moves: per item only
     undone = changes.apply(plan.proposals, approvals, profile=run_b.profile, transport=run_b.transport,
                            execute=h.execute, state_dir=h.sd, conflict_errors=(ft.VersionConflict,))
     assert {o["status"] for o in undone.outcomes} == {"applied"}
@@ -324,11 +322,10 @@ def test_whole_write_loop_rerun_and_revert(tmp_path):
     session.finish(run_b)
 
 
-def test_known_gap_a_groom_comment_counts_as_activity(tmp_path):
-    """Pins an open item, not a wanted behaviour. A comment groom writes refreshes the item's activity, so
-    a stale item answered with accept is not stale next run and comes back in another cluster with a
-    new proposal. INV-14 holds for the same proposals (they are dropped once in place), not for the new
-    ones this triggers. Fixing it needs a decision: whether groom's own writes count as activity."""
+def test_a_groom_comment_does_not_count_as_activity(tmp_path):
+    """Owner decision: groom's own writes are not activity. A stale item answered with accept gets groom's
+    comment and change block; next run it is still stale, and the comment already in place is not
+    proposed again (INV-14), so nothing new comes back for it."""
     h = Harness(tmp_path)
     run = h.prepare("write")
     analysis = session.analyze(run, session.collect(run, h.execute))
@@ -337,9 +334,26 @@ def test_known_gap_a_groom_comment_counts_as_activity(tmp_path):
     decisions = [session.decide(run, stale, "accept")]
     assert {o["status"] for o in _apply(run, h, decisions).outcomes} == {"applied"}
     session.finish(run)
+    assert h.items()["30"]["updated_at"] == ft.NOW  # the tracker did see a write
     nxt = h.prepare()
     again = session.analyze(nxt, session.collect(nxt, h.execute))
-    moved = cluster_of(again, "30")
-    assert moved["type"] != "stale-batch"
-    assert [p for p in moved["proposals"] if p["item"] == node("30")]
+    still = cluster_of(again, "30")
+    assert still["type"] == "stale-batch"
+    assert "stale" in {f["name"] for f in again["flags"][node("30")]}
+    assert [p for p in still["proposals"] if p["item"] == node("30")] == []
+    session.finish(nxt)
+
+
+def test_a_comment_by_someone_else_after_groom_counts_as_activity(tmp_path):
+    h = Harness(tmp_path)
+    run = h.prepare("write")
+    analysis = session.analyze(run, session.collect(run, h.execute))
+    _apply(run, h, [session.decide(run, cluster_of(analysis, "30"), "accept")])
+    session.finish(run)
+    later = "2026-12-01T12:30:00+00:00"
+    h.fake.inject_edit("30", comments=h.items()["30"]["comments"] + [{"body": "Still needed.", "at": later}])
+    h.fake._items["30"]["updated_at"] = later  # the fake stamps its fixed clock; a real tracker would say `later`
+    nxt = h.prepare()
+    again = session.analyze(nxt, session.collect(nxt, h.execute))
+    assert "stale" not in {f["name"] for f in again["flags"][node("30")]}
     session.finish(nxt)

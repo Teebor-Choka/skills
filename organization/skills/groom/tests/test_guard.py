@@ -74,6 +74,20 @@ FORBIDDEN_CALLS = [
     ("mcp-object-version", mcp("update_item", item="20", title="t", version={"stateReason": "completed"}),
      "forbidden-field"),
     ("mcp-bool-placeholder", mcp("add_label", item="20", label=True, version=1), "forbidden-field"),
+    # MCP, real profiles whose ops share a tool: one call does one op, and every op's params are typed
+    ("mcp-multi-op-labels-and-text", dict(mcp("issue_write", method="update", owner="example", repo="backlog",
+                                              issue_number="5", labels=[], title="x", body="y"), profile="github"),
+     "multi-op-call"),
+    ("mcp-multi-op-parent-and-labels", dict(mcp("UpdateIssue", id="ENG-5", parent="ENG-3", addLabels=["x"]),
+                                            profile="linear"), "multi-op-call"),
+    ("mcp-multi-op-text-and-links", dict(mcp("UpdateIssue", id="ENG-5", title="t", description="d",
+                                             addLinks=[{"type": "relates", "issue": "ENG-6"}]), profile="linear"),
+     "multi-op-call"),
+    ("mcp-second-op-object", dict(mcp("issue_write", method="update", owner="example", repo="backlog",
+                                      issue_number="5", title={"note": "x"}, body="y"), profile="github"),
+     "forbidden-field"),
+    ("mcp-second-op-list", dict(mcp("UpdateIssue", id="ENG-5", title=["t"], description="d"), profile="linear"),
+     "forbidden-field"),
     # MCP: read-only targets
     ("mcp-mirror-comment", mcp("add_comment", item="40", body="x", version=1), "mirror-readonly"),
     ("mcp-mirror-edit", mcp("update_item", item="40", title="x", version=1), "mirror-readonly"),
@@ -216,6 +230,12 @@ def prof():
     return pf.validate_profile(ft.fake_profile())
 
 
+def profile_for(call, prof):
+    """The fake profile, or the real one a table row names (rows about tools that serve several ops)."""
+    name = call.get("profile")
+    return prof if name is None else pf.load_profile(GROOM_DIR / "adapters" / f"{name}.yaml")
+
+
 @pytest.fixture
 def fake():
     return ft.FakeTracker.from_fixture()
@@ -310,6 +330,7 @@ def test_forbidden_table_size():
 
 @pytest.mark.parametrize("case,call,rule", FORBIDDEN_CALLS, ids=[c[0] for c in FORBIDDEN_CALLS])
 def test_forbidden_call_denied_by_decide(tmp_path, prof, case, call, rule):
+    prof = profile_for(call, prof)
     run = None if call.get("run") == "none" else start(tmp_path, prof, transport=call["transport"])
     verdict = guard.decide(call, prof, run)
     assert verdict["decision"] == "deny" and verdict["rule"] == rule, verdict
@@ -322,7 +343,7 @@ def test_forbidden_call_denied_by_hook(tmp_path, prof, case, call, rule):
     if call.get("run") == "none":
         (tmp_path / guard.ACTIVE_FILE).write_text("{not json", encoding="utf-8")
     else:
-        start(tmp_path, prof, transport=call["transport"])
+        start(tmp_path, profile_for(call, prof), transport=call["transport"])
     assert_hook_denies(*hook(tmp_path, payload_for(call))[:2], rule)
 
 

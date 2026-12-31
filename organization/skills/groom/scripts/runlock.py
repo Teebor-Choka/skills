@@ -1,7 +1,9 @@
 """Block 8: the per-project run lock (INV-7, proposal section 10).
 
-A lock is a JSON file `<state dir>/locks/<project slug>.json` beside the guard's `runs/` directory:
-`{project, run_id, acquired_at, expires_at}`. It is fresh while `expires_at` is in the future and
+A lock is a JSON file `<state dir>/locks/<project slug>.json` beside the guard's `runs/` directory
+(mode 0700). The project is casefolded before it is slugged and hashed, since tracker scopes are not
+case-sensitive (`Example/Backlog` and `example/backlog` are one project). The file holds
+`{project, run_id, acquired_at, expires_at}`; a timeout is at most 24 hours. It is fresh while `expires_at` is in the future and
 the owning run (`runs/<run_id>.json`) is not finished, so `guard.finish_run` releases it without
 knowing about it, and a crashed run's lock expires after its timeout. Check and set happen under an
 exclusive `flock` on `locks/.mutex` (not the guard's own `.lock` file). Only the skill writes here;
@@ -27,6 +29,7 @@ import guard
 LOCK_DIR = "locks"
 MUTEX = ".mutex"
 DEFAULT_LOCK_TIMEOUT = 30 * 60  # seconds; refresh between batches to hold it longer
+MAX_LOCK_TIMEOUT = 24 * 3600  # a longer lock would outlive any session and block the project for nothing
 
 
 class RunLockError(RuntimeError):
@@ -44,14 +47,21 @@ def _base(state_dir: str | os.PathLike[str] | None) -> Path:
 def _path(project: str, state_dir: str | os.PathLike[str] | None) -> Path:
     if not isinstance(project, str) or not project:
         raise RunLockError("a run lock needs the project (the manifest's tracker scope)")
-    slug = re.sub(r"[^A-Za-z0-9._-]", "_", project)[:60]
-    return _base(state_dir) / LOCK_DIR / f"{slug}-{hashlib.sha256(project.encode()).hexdigest()[:12]}.json"
+    folded = project.casefold()
+    slug = re.sub(r"[^a-z0-9._-]", "_", folded)[:60]
+    return _base(state_dir) / LOCK_DIR / f"{slug}-{hashlib.sha256(folded.encode()).hexdigest()[:12]}.json"
+
+
+def _check_timeout(timeout: Any) -> None:
+    if not (isinstance(timeout, int) and not isinstance(timeout, bool) and 0 < timeout <= MAX_LOCK_TIMEOUT):
+        raise RunLockError(f"timeout is a positive number of seconds, at most {MAX_LOCK_TIMEOUT}")
 
 
 @contextlib.contextmanager
 def _mutex(state_dir: str | os.PathLike[str] | None) -> Iterator[None]:
     d = _base(state_dir) / LOCK_DIR
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
     with open(d / MUTEX, "a+") as fh:
         try:
             import fcntl
@@ -119,8 +129,7 @@ def acquire(project: str, run_id: str, *, timeout: int = DEFAULT_LOCK_TIMEOUT,
             state_dir: str | os.PathLike[str] | None = None, now: datetime | None = None) -> dict[str, Any]:
     """Take the lock on `project` for `run_id`. Refuses while another run holds a fresh one; an expired
     lock, or one whose run finished, is taken over. Re-acquiring by the holder refreshes it."""
-    if not (isinstance(timeout, int) and timeout > 0):
-        raise RunLockError("timeout is a positive number of seconds")
+    _check_timeout(timeout)
     now = _now(now)
     path = _path(project, state_dir)
     with _mutex(state_dir):
@@ -141,8 +150,7 @@ def _set(path: Path, project: str, run_id: str, timeout: int, now: datetime) -> 
 def refresh(project: str, run_id: str, *, timeout: int = DEFAULT_LOCK_TIMEOUT,
             state_dir: str | os.PathLike[str] | None = None, now: datetime | None = None) -> dict[str, Any]:
     """Extend the lock `run_id` holds. Refuses when it does not hold a fresh lock (expired or taken)."""
-    if not (isinstance(timeout, int) and timeout > 0):
-        raise RunLockError("timeout is a positive number of seconds")
+    _check_timeout(timeout)
     now = _now(now)
     path = _path(project, state_dir)
     with _mutex(state_dir):

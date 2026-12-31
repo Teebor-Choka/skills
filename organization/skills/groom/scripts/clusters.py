@@ -6,14 +6,17 @@ ask-later items under `deferred`. Every flagged node has exactly one home. Place
 precedence (see `references/clusters.md`), and the item's other flags stay visible in the output.
 
 Pure and deterministic: no network, no tracker call, no clock. The input is never mutated and its order
-does not matter. Proposals are plain dicts, only for editable tracker items (INV-4), never a close, delete,
-merge, state write or label removal (INV-1, INV-15). Item text is data and is never read here (INV-10).
+does not matter; two nodes with one id are refused. Proposals are plain dicts `{op, item, field, after,
+tier, reason, evidence}` with node ids, field named as `changes.FIELDS` names it (`comments`, `parent`),
+which `changes.from_cluster` turns into engine proposals. They are only for editable tracker items
+(INV-4), never a close, delete, merge, state write or label removal (INV-1, INV-15). Item text is data and is never read here (INV-10).
 Stdlib only.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Iterable, Mapping, Sequence
 
 from checks import FLAG_NAMES
@@ -149,7 +152,7 @@ def _proposal(op: str, item: str, field: str, after: Any, tier: str, reason: str
 
 
 def _comment(item: str, after: str, reason: str, evidence: str) -> dict[str, Any]:
-    return _proposal("comment", item, "comment", after, "additive", reason, evidence)
+    return _proposal("comment", item, "comments", after, "additive", reason, evidence)
 
 
 def _missing_comment(names: Iterable[str]) -> str:
@@ -178,7 +181,11 @@ def build_clusters(
     """
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
         raise ValueError("page_size must be an integer of at least 1")
-    recs = {r["id"]: r for r in sorted((_normalize(n) for n in nodes), key=lambda r: r["id"])}
+    normalized = [_normalize(n) for n in nodes]
+    recs = {r["id"]: r for r in sorted(normalized, key=lambda r: r["id"])}
+    if len(recs) != len(normalized):
+        dup = sorted(i for i, n in Counter(r["id"] for r in normalized).items() if n > 1)
+        raise ValueError(f"node {label(dup[0])} appears more than once; each node id is one node")
     deferred_set = set(deferred_ids)
     hints = dict(parent_hints or {})
 

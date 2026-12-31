@@ -20,7 +20,11 @@ normalized, checked and shown as quoted titles and flag evidence, never read as 
 field name (INV-10).
 
 Response normalization lives here, keyed by (profile name, transport), until the profile format gains
-a response mapping (open item). An unknown reply shape fails naming the profile; nothing is guessed.
+a response mapping (open item). An unknown reply shape fails naming the profile; nothing is guessed. A
+field the reply does not carry stays None (`comments`, `labels`, `state`), never an empty list: the change
+engine refuses to write when it cannot see the comments (the change record marker) or, for a
+replace-style label write, the labels. groom's own comments are not activity, and closed items are kept in
+the snapshot but never checked, clustered or proposed (`analyze`).
 Stdlib plus PyYAML only.
 """
 
@@ -57,34 +61,43 @@ SNAPSHOT_DIR = Path(".agents") / "groom"
 ASK_LATER_HEADER = "groom ask-later marker"
 _ASK_LATER = re.compile(r"\A" + re.escape(ASK_LATER_HEADER) + r"\nrun: [A-Za-z0-9._-]{1,80}\s*\Z")
 ANSWERS = ("accept", "edit", "skip", "ask-later")
-GH_FIELDS = "number,title,body,labels,updatedAt,comments,parent,assignees"
+GH_FIELDS = "number,title,body,state,labels,updatedAt,comments,parent,assignees"
 PARENT_UNREAD = ("kaneo",)  # parents are relations the profile cannot read yet (open item)
 _NODE_REF = re.compile(r"tracker:[^\s`'\"<>()\[\]{},;]+")
 MAX_DOC_BYTES = 1024 * 1024
 
 # Raw reply to normalized item, per (profile, transport). Values are dotted paths into one reply item;
 # "list" is the list container (None: the reply is the list), "more" a has-next gate, "links" a
-# (path, target key, kind key) triple. `None` means the reply has no such field.
+# (path, target key, kind key) triple, "state" a (path, values that mean closed) pair, compared
+# casefolded. `None` means the reply has no such field. Comment author and time come from the first of
+# COMMENT_AUTHOR and COMMENT_AT a comment carries. UNVERIFIED: the GitHub MCP `issue_read get` reply may
+# not hold comments at all; then every write on it refuses (`no-comments`) until a comments read exists.
 NORMALIZATION: dict[tuple[str, str], dict[str, Any]] = {
     ("github", "mcp"): {
         "list": "issues", "more": "pageInfo.hasNextPage", "key": "number", "title": "title", "description": "body",
         "labels": "labels", "parent": "parent.number", "activity": "updated_at", "comments": "comments",
-        "owner": "assignees",
+        "owner": "assignees", "state": ("state", ("closed",)),
     },
     ("github", "gh"): {
         "list": None, "key": "number", "title": "title", "description": "body", "labels": "labels",
         "parent": "parent.number", "activity": "updatedAt", "comments": "comments", "owner": "assignees",
+        "state": ("state", ("closed",)),
     },
     ("linear", "mcp"): {
         "list": "issues", "key": "identifier", "title": "title", "description": "description", "labels": "labels",
         "parent": "parent.identifier", "activity": "updatedAt", "comments": "comments",
         "links": ("links", "issue", "type"), "owner": "assignee.name",
+        "state": ("state.type", ("completed", "canceled", "cancelled")),
     },
     ("kaneo", "mcp"): {
         "list": "tasks", "key": "id", "title": "title", "description": "description", "labels": "labels",
         "parent": None, "activity": "updatedAt", "comments": None,
+        "state": ("status", ("done", "closed", "completed", "canceled", "cancelled")),
     },
 }
+COMMENT_AUTHOR = ("author.login", "author.name", "user.login", "user.name", "author")
+COMMENT_AT = ("createdAt", "created_at", "at")
+OWN_ACTIVITY_SLACK = 120  # seconds an item's update time may trail groom's own last comment
 
 
 class SessionError(RuntimeError):
@@ -132,6 +145,7 @@ class Run:
     server: str | None
     self_check_ok: bool
     now: str | None
+    groom_author: str | None = None
     steps: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -148,10 +162,12 @@ class Run:
 def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", workspace: str | os.PathLike,
                 state_dir: str | os.PathLike | None = None, connected_servers: Iterable[str] = (),
                 gh_ready_fn: Callable[[], bool] | None = None, live_tools: Iterable[str] | None = None,
-                session_id: str | None = None, now: str | None = None) -> Run:
+                session_id: str | None = None, now: str | None = None, groom_author: str | None = None) -> Run:
     """Load the manifest and profile, pick the transport, run the self-check; in write mode start the
     guard run, take the run lock and pass the INV-7 preflight. `live_tools=None` means the self-check
-    was skipped, which write mode refuses. `now` is the clock for the quality checks only."""
+    was skipped, which write mode refuses. `now` is the clock for the quality checks only.
+    `groom_author` is the comment author id groom writes as (the token's login or user name); a revert
+    from the comments alone trusts only blocks by it (`revert.plan_revert(author_ids={run.groom_author})`)."""
     if mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
     steps: list[str] = ["load-manifest"]
@@ -189,7 +205,7 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
         run_id = _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings)
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
-               now=now, steps=steps, warnings=warnings)
+               now=now, groom_author=groom_author, steps=steps, warnings=warnings)
 
 
 def _new_run_id(mode: str) -> str:
@@ -300,10 +316,50 @@ def _activity(value: Any) -> str | None:
     return value
 
 
+def _first(obj: Any, paths: Sequence[str]) -> Any:
+    for path in paths:
+        value = _dig(obj, path)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _state(raw: Mapping[str, Any], spec: tuple[str, tuple[str, ...]] | None) -> str | None:
+    value = _dig(raw, spec[0]) if spec else None
+    if not isinstance(value, str):
+        return None
+    return "closed" if value.casefold() in spec[1] else "open"
+
+
+def _own(comment: Mapping[str, Any], posted: set) -> bool:
+    body = comment.get("body")
+    return isinstance(body, str) and bool(changelog.parse_blocks([comment]) or _ASK_LATER.match(body) or body in posted)
+
+
+def own_activity(comments: list[dict[str, Any]] | None, activity: str | None) -> str | None:
+    """`activity` with groom's own writes taken out. groom's comments are its change blocks, its
+    ask-later markers and the comment bodies a valid block of it records. When the item's update time is
+    no later than groom's last comment (plus OWN_ACTIVITY_SLACK), groom made it: the activity is then the
+    latest other comment's time, or None (unknown, so the stale check flags it unverifiable). Without
+    comment times nothing can be told apart and `activity` stands."""
+    if not comments or activity is None:
+        return activity
+    posted = {r.get("after") for b in changelog.parse_blocks(comments) if b["valid"] for r in b["records"]
+              if r.get("op") == "comment"}
+    stamped = [(c, _activity(c.get("at"))) for c in comments]
+    ours = [nodes.parse_timestamp(at) for c, at in stamped if at and _own(c, posted)]
+    if not ours or (nodes.parse_timestamp(activity) - max(ours)).total_seconds() > OWN_ACTIVITY_SLACK:
+        return activity
+    others = [at for c, at in stamped if at and not _own(c, posted)]
+    return max(others, key=nodes.parse_timestamp) if others else None
+
+
 def normalize_item(profile: str, transport: str, raw: Any, *, epic_labels: Iterable[str] = ()) -> dict[str, Any]:
     """One raw reply item as the normalized item: `id` (the tracker key), `kind`, `title`, `description`,
-    `labels`, `parent` and `mirror_of` (tracker keys), `owner`, `system`, `activity` (ISO 8601 with an
-    offset, else None), `comments` ([{body}]), `version`, `links` ([{target, kind}])."""
+    `labels` (None when the reply has none), `parent` and `mirror_of` (tracker keys), `owner`, `system`,
+    `activity` (ISO 8601 with an offset, groom's own comments not counted, else None), `comments`
+    ([{body, author, at}], None when the reply has none), `version`, `links` ([{target, kind}]), `state`
+    (`open`, `closed`, or None when the reply does not say)."""
     m = _mapping(profile, transport)
     raw = _decode(raw, profile)
     if not isinstance(raw, Mapping):
@@ -311,10 +367,16 @@ def normalize_item(profile: str, transport: str, raw: Any, *, epic_labels: Itera
     key = _str_key(_dig(raw, m["key"]))
     if key is None or not isinstance(raw.get(m["title"]), str):
         raise NormalizationError(f"profile {profile}: reply item has no {m['key']} or {m['title']}")
-    labels = _names(_dig(raw, m.get("labels")), profile, "label")
-    comments = _dig(raw, m.get("comments")) or []
-    if not isinstance(comments, list) or not all(isinstance(c, Mapping) for c in comments):
+    raw_labels = _dig(raw, m.get("labels"))
+    labels = None if raw_labels is None else _names(raw_labels, profile, "label")
+    comments = _dig(raw, m.get("comments"))
+    if isinstance(comments, Mapping) and isinstance(comments.get("nodes"), list):
+        comments = comments["nodes"]
+    if comments is not None and (not isinstance(comments, list) or not all(isinstance(c, Mapping) for c in comments)):
         raise NormalizationError(f"profile {profile}: comments is not a list of objects")
+    if comments is not None:
+        comments = [{"body": c.get("body"), "author": _first(c, COMMENT_AUTHOR), "at": _first(c, COMMENT_AT)}
+                    for c in comments]
     links: list[dict[str, Any]] = []
     if m.get("links"):
         path, target, kind = m["links"]
@@ -328,15 +390,15 @@ def normalize_item(profile: str, transport: str, raw: Any, *, epic_labels: Itera
     activity_raw = _dig(raw, m.get("activity"))
     kind = _dig(raw, m.get("kind")) if m.get("kind") else None
     if kind not in nodes.KINDS or kind == "doc":
-        kind = "epic" if set(labels) & set(epic_labels) else "item"
+        kind = "epic" if set(labels or ()) & set(epic_labels) else "item"
     version = raw.get("version", activity_raw)
     return {
         "id": key, "kind": kind, "title": raw[m["title"]],
         "description": _dig(raw, m.get("description")) or "",
         "labels": labels, "parent": _str_key(_dig(raw, m.get("parent"))),
         "mirror_of": _str_key(_dig(raw, m.get("mirror_of"))), "owner": owner,
-        "system": _dig(raw, m.get("system")), "activity": _activity(activity_raw),
-        "comments": [{"body": c.get("body")} for c in comments], "version": version, "links": links,
+        "system": _dig(raw, m.get("system")), "activity": own_activity(comments, _activity(activity_raw)),
+        "comments": comments, "version": version, "links": links, "state": _state(raw, m.get("state")),
     }
 
 
@@ -552,29 +614,53 @@ def _read_docs(run: Run, known: Mapping[str, str]) -> list[dict[str, Any]]:
 def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """Segments, mirror pairs, quality checks, the snapshot (with doc nodes from the manifest's sources
     when `docs` is None) and the clusters. Proposals already in place are dropped (INV-14); items with
-    an ask-later marker come back under `clusters["deferred"]`."""
+    an ask-later marker come back under `clusters["deferred"]`. A closed item stays in the snapshot
+    (its node carries no flags) and is listed under `closed`, but gets no check, flag, cluster or
+    proposal; an item whose state the reply does not give is treated as open, with a warning. When the
+    profile's mapping reads no comments at all, comment proposals are dropped with a warning: nothing
+    could tell whether one is already there (INV-14). A single reply without comments keeps them; the
+    change engine refuses those writes (`no-comments`) after its own read."""
     run.steps.append("analyze")
     manifest = run.manifest
     now = run.now or datetime.now(timezone.utc).isoformat()
+    closed = {i["node_id"] for i in items if i.get("state") == "closed"}
+    unknown = sum(1 for i in items if i.get("state") not in ("open", "closed"))
+    if unknown:
+        run.warnings.append(f"{unknown} item(s) without a readable state: treated as open")
     check_nodes = mirrors.pair_mirrors(_check_nodes(items), manifest).items
     flags = checks.check_items(check_nodes, manifest, now)
     if run.profile["name"] in PARENT_UNREAD:
         flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
         run.warnings.append(f"profile {run.profile['name']}: parents are not readable yet; no-parent not checked")
+    mirror_ids = {n["id"] for n in check_nodes if n.get("mirror_of")}
+    subjects = [n for n in check_nodes if n["kind"] in checks.CHECKED_KINDS and n["id"] not in mirror_ids | closed]
+    pairs = checks.duplicate_candidates(subjects)
+    paired = {x for pair in pairs for x in (pair["a"], pair["b"])}
+    flags = {k: [] if k in closed else [f for f in v if f["name"] != clusters_mod.DUPLICATE or k in paired]
+             for k, v in flags.items()}  # a duplicate of a closed item only is no open duplicate
     for n in check_nodes:
         n["flags"] = flags.get(n["id"], [])
-    mirror_ids = {n["id"] for n in check_nodes if n.get("mirror_of")}
-    subjects = [n for n in check_nodes if n["kind"] in checks.CHECKED_KINDS and n["id"] not in mirror_ids]
-    pairs = checks.duplicate_candidates(subjects)
-    deferred = sorted(i["node_id"] for i in items if _has_marker(i))
-    built = clusters_mod.build_clusters(check_nodes, deferred_ids=deferred, pairs=pairs)
+    deferred = sorted(i["node_id"] for i in items if _has_marker(i) and i["node_id"] not in closed)
+    built = clusters_mod.build_clusters([n for n in check_nodes if n["id"] not in closed], deferred_ids=deferred,
+                                        pairs=pairs)
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
+    blind = 0
+    unread = _mapping(run.profile["name"], run.transport).get("comments") is None
     for cluster in built["clusters"]:
-        cluster["proposals"] = [p for p in cluster["proposals"]
-                                if not changes.satisfied(_proposal(run, cluster["id"], p), by_node[p["item"]])]
+        kept = []
+        for p in cluster["proposals"]:
+            if p["op"] == "comment" and unread:
+                blind += 1
+            elif not changes.satisfied(_proposal(run, cluster["id"], p), by_node[p["item"]]):
+                kept.append(p)
+        cluster["proposals"] = kept
+    if blind:
+        run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
+                            "idempotency and revert from the comment degrade to the local log only")
     snap = _snapshot(run, check_nodes, docs)
-    analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred}
+    analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred,
+                "closed": sorted(closed)}
     run.state["analysis"] = analysis
     return analysis
 
@@ -661,17 +747,21 @@ def edit(proposals: Iterable[Mapping[str, Any]]) -> tuple[str, list[dict[str, An
 
 
 def _proposal(run: Run, cluster_id: str, p: Mapping[str, Any], decision_id: str = "") -> changes.Proposal:
-    """A cluster proposal (node ids) as an engine proposal (tracker keys, before from the read)."""
+    """A cluster proposal (node ids) as an engine proposal, through `changes.cluster_proposal`."""
     item = run.state["items"].get(p["item"])
     if item is None:
         raise SessionError(f"proposal targets {nodes.label(p['item'])}, which this run did not read")
-    op = p["op"]
-    after = mirrors.item_key(p["after"]) if op == "set_parent" and isinstance(p["after"], str) else p["after"]
-    tier = changes.OP_TIER.get(op)
-    before = None if tier == "additive" else item.get(p["field"])
-    return changes.Proposal.new(run_id=run.run_id, item=item["id"], op=op, field=p["field"], before=before,
-                                after=after, reason=p.get("reason", ""), cluster=cluster_id,
-                                evidence=[e for e in [p.get("evidence"), decision_id] if e])
+    by_key = {i["id"]: i for i in run.state["items"].values() if i["scope"] == item["scope"]}
+
+    def key_of(node_id: str) -> str:
+        known = run.state["items"].get(node_id)
+        return known["id"] if known else mirrors.item_key(node_id)
+
+    try:
+        return changes.cluster_proposal(p, cluster_id=cluster_id, run_id=run.run_id, item_key_of=key_of,
+                                        before_of=lambda key, fld: by_key[key].get(fld), decision_id=decision_id)
+    except changes.ProposalError as err:
+        raise SessionError(str(err), "unknown-field") from None
 
 
 def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, Any]]) -> None:
@@ -711,7 +801,7 @@ def decide(run: Run, cluster: Mapping[str, Any], answer: str | tuple) -> dict[st
         chosen = edits
     elif kind == "ask-later":
         snap = {n["id"]: n for n in run.state["analysis"]["snapshot"]["nodes"]}
-        chosen = [{"op": "comment", "item": i["id"], "field": "comment",
+        chosen = [{"op": "comment", "item": i["id"], "field": "comments",
                    "after": f"{ASK_LATER_HEADER}\nrun: {run.run_id}", "reason": "ask later"}
                   for i in cluster.get("items", []) if snap.get(i["id"], {}).get("editable")]
     else:
@@ -776,6 +866,7 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
     tiers = set(tiers)
     result = changes.Result()
     for scope in run.scope:
+        _reconcile(run, scope, {k: i for (s, k), i in by_key.items() if s == scope}, execute, conflict_errors)
         mine = [(d, p) for d in decisions for p in d["proposals"] if (scope, p.item) in by_key]
         ready: list[changes.Proposal] = []
         for _, p in mine:
@@ -799,6 +890,41 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
     run.steps.append("change-log")
     run.state["change_log"] = str(changelog.log_path(run.run_id, state_dir=run.state_dir))
     return result
+
+
+def _prior_runs(run: Run, scope: str) -> list[str]:
+    """Earlier runs with a local log whose guard run file names `scope` (item keys mean nothing elsewhere)."""
+    base = run.state_dir if run.state_dir is not None else guard.resolve_state_dir()
+    out = []
+    for run_id in changelog.run_ids(state_dir=run.state_dir):
+        if run_id == run.run_id:
+            continue
+        try:
+            doc = json.loads((Path(base) / guard.RUNS_DIR / f"{run_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        names = doc.get("scope") if isinstance(doc, dict) else None
+        if isinstance(names, list) and scope.casefold() in {str(n).casefold() for n in names}:
+            out.append(run_id)
+    return out
+
+
+def _reconcile(run: Run, scope: str, items: Mapping[str, Mapping[str, Any]], execute: Callable[[dict], Any],
+               conflict_errors: tuple[type[BaseException], ...]) -> None:
+    """Post the change records earlier runs on this scope applied but never recorded (`changes.reconcile`).
+    The result lands in `run.state["reconcile"]`; writes it re-proposes wait in its queue for a decision."""
+    prior = _prior_runs(run, scope)
+    if not prior:
+        return
+    got = changes.reconcile(prior, items, run_id=run.run_id, profile=run.profile, transport=run.transport,
+                            execute=_engine_execute(run, execute), state_dir=run.state_dir,
+                            bind=_bind(run, scope), conflict_errors=conflict_errors)
+    run.state.setdefault("reconcile", []).append(got)
+    if got.outcomes:
+        counts: dict[str, int] = {}
+        for o in got.outcomes:
+            counts[o["status"]] = counts.get(o["status"], 0) + 1
+        run.warnings.append("reconcile of earlier runs: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
 
 
 def _approvals(run: Run, pairs: list[tuple[Mapping[str, Any], changes.Proposal]], tiers: set[str]) -> list[dict]:

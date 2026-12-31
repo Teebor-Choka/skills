@@ -8,13 +8,13 @@ byte-identical output. Flag names and evidence come from `references/clean-crite
 
 `build_clusters(nodes, *, page_size=25, deferred_ids=(), pairs=None, parent_hints=None) -> dict`
 
-| Argument       | Meaning                                                                                                                                          |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `nodes`        | node dicts or `Node` objects: `id`, `kind`, `parent`, `flags [{name, evidence}]`, `mirror_of`, optional `title`, `source`                        |
-| `page_size`    | integer of 1 or more: the most items on a page; anything else raises `ValueError`                                                                |
-| `deferred_ids` | ask-later ids for this run (below)                                                                                                               |
-| `pairs`        | the `{a, b, score}` list from `checks.duplicate_candidates`: the authoritative duplicate edges. Without it the edges are read from flag evidence |
-| `parent_hints` | `{orphan id: parent id}`; turns a valid hint into a move proposal                                                                                |
+| Argument       | Meaning                                                                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nodes`        | node dicts or `Node` objects: `id`, `kind`, `parent`, `flags [{name, evidence}]`, `mirror_of`, optional `title`, `source`; an id given twice raises `ValueError` |
+| `page_size`    | integer of 1 or more: the most items on a page; anything else raises `ValueError`                                                                                |
+| `deferred_ids` | ask-later ids for this run (below)                                                                                                                               |
+| `pairs`        | the `{a, b, score}` list from `checks.duplicate_candidates`: the authoritative duplicate edges. Without it the edges are read from flag evidence                 |
+| `parent_hints` | `{orphan id: parent id}`; turns a valid hint into a move proposal                                                                                                |
 
 Result keys, always all present:
 
@@ -72,18 +72,20 @@ most five ids per item, so it can miss edges: pass `pairs` whenever they are at 
 
 ## Proposals
 
-Plain dicts, in the shape `changes.py` (block 8) completes with `id`, `run_id` and `before`:
+Plain dicts with node ids. `changes.from_cluster(cluster, run_id, item_key_of, before_of)` (block 8) turns
+them into engine proposals: item and a move's target as tracker keys, `before` from the read item, the
+cluster id, then `id` and `run_id`. `field` is the name `changes.FIELDS` pins for the op:
 
 ```
 {op, item, field, after, tier, reason, evidence}
 ```
 
-| Cluster                    | Proposal                                        | `op`         | `field`   | `tier`     |
-| -------------------------- | ----------------------------------------------- | ------------ | --------- | ---------- |
-| duplicate-set              | comment on each member naming the other members | `comment`    | `comment` | `additive` |
-| stale-batch                | comment asking whether the item is still needed | `comment`    | `comment` | `additive` |
-| epic-children, unclear     | comment naming the missing fields               | `comment`    | `comment` | `additive` |
-| orphans, with a valid hint | set the parent to the hinted candidate          | `set_parent` | `parent`  | `move`     |
+| Cluster                    | Proposal                                        | `op`         | `field`    | `tier`     |
+| -------------------------- | ----------------------------------------------- | ------------ | ---------- | ---------- |
+| duplicate-set              | comment on each member naming the other members | `comment`    | `comments` | `additive` |
+| stale-batch                | comment asking whether the item is still needed | `comment`    | `comments` | `additive` |
+| epic-children, unclear     | comment naming the missing fields               | `comment`    | `comments` | `additive` |
+| orphans, with a valid hint | set the parent to the hinted candidate          | `set_parent` | `parent`   | `move`     |
 
 `op` uses the profile contract's op names. This block emits no `rewrite` proposal: the text of a rewrite
 is drafted in the dialog (block 9), and a proposal without its `after` value would not be complete. It

@@ -4,13 +4,16 @@ A change record is a flat dict: `proposal`, `run_id`, `item`, `op`, `field`, `be
 `tier`, `decision_id`, `at`. It never holds a proposal's `reason` or `evidence`, so no item text
 beyond the changed fields reaches a comment. `render_block` puts the records of one run and item
 into a comment body: a fixed header line, then a fenced `groom-change` block holding canonical JSON
-with a `sha256:` content hash. JSON escapes every backtick, so item text cannot close the fence.
-`parse_blocks` reads blocks only from comment bodies that start with the header line.
+with a `sha256:` content hash. The JSON keeps non-ASCII text as is (no `\\u` inflation) but escapes
+every backtick and lone surrogate, so item text cannot close the fence. `parse_blocks` reads blocks
+only from comment bodies that start with the header line.
 
 The local log is `<state dir>/logs/<run_id>.jsonl`: one JSON object per line
 (`{"event", "at", "record"}`), opened for append only, flushed and synced per line. It sits beside
-the guard's `runs/` directory and survives `finish_run`, so a later revert can read it. Both the
-comment body and each log line are secret-scanned first; a finding refuses with the item id only.
+the guard's `runs/` directory (mode 0700) and survives `finish_run`, so a later revert can read it.
+Every raw string of a record (keys and values, before any JSON escaping) is secret-scanned before a
+comment body or a log line is built, and the serialized text is scanned again; a finding refuses with
+the item id only (INV-9).
 See `references/change-log.md`.
 """
 
@@ -32,6 +35,7 @@ BLOCK_HEADER = "groom change record"
 LOG_DIR = "logs"
 RECORD_FIELDS = ("proposal", "run_id", "item", "op", "field", "before", "after", "tier", "decision_id", "at")
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 _BLOCK_RE = re.compile(r"\A" + re.escape(BLOCK_HEADER) + r"\n```" + BLOCK_TAG + r"\n(?P<json>[^`]*)\n```\s*\Z")
 _RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
@@ -41,17 +45,37 @@ class ChangeLogError(RuntimeError):
 
 
 def _canonical(value: Any) -> str:
-    # ensure_ascii plus escaped backticks: the JSON text holds no backtick, so it cannot end the fence
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).replace("`", "\\u0060")
+    # Non-ASCII stays literal (CJK would grow 6x as \\u escapes); backticks and lone surrogates are
+    # escaped, so the text holds no backtick (it cannot end the fence) and always encodes as UTF-8.
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).replace("`", "\\u0060")
+    return _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
 def _digest(run_id: str, item: str, records: list[Mapping[str, Any]]) -> str:
     body = _canonical({"schema": BLOCK_SCHEMA, "run_id": run_id, "item": item, "records": records})
-    return "sha256:" + hashlib.sha256(body.encode("ascii")).hexdigest()
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _refuse_secrets(text: str, item: Any, where: str) -> None:
-    if secretscan.scan_text(text):
+def _strings(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for v in value:
+            yield from _strings(v)
+
+
+def has_secret(*values: Any) -> bool:
+    """True when any raw string leaf (a key or a value, at any depth) is secret-shaped. Scanning the
+    raw text matters: JSON escaping hides `api_key="..."` and `password:` followed by a newline."""
+    return any(secretscan.scan_text(text) for v in values for text in _strings(v))
+
+
+def _refuse_secrets(text: str, item: Any, where: str, *raw: Any) -> None:
+    if has_secret(*raw) or secretscan.scan_text(text):
         raise ChangeLogError(f"item {item}: the {where} holds a secret-shaped string; refused")
 
 
@@ -68,7 +92,7 @@ def render_block(run_id: str, item: str, records: list[Mapping[str, Any]]) -> st
     doc = {"schema": BLOCK_SCHEMA, "run_id": run_id, "item": item, "records": records,
            "hash": _digest(run_id, item, records)}
     body = f"{BLOCK_HEADER}\n```{BLOCK_TAG}\n{_canonical(doc)}\n```"
-    _refuse_secrets(body, item, "change record comment")
+    _refuse_secrets(body, item, "change record comment", run_id, item, records)
     return body
 
 
@@ -121,15 +145,26 @@ def append(run_id: str, event: str, record: Mapping[str, Any], *, at: str | None
            state_dir: str | os.PathLike[str] | None = None) -> None:
     """Append one event line to the run's log, synced to disk before returning."""
     line = json.dumps({"event": event, "at": at, "record": dict(record)}, sort_keys=True, ensure_ascii=True)
-    _refuse_secrets(line, record.get("item"), "run log line")
+    _refuse_secrets(line, record.get("item"), "run log line", event, at, dict(record))
     path = log_path(run_id, state_dir=state_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         os.write(fd, (line + "\n").encode("ascii"))
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def run_ids(*, state_dir: str | os.PathLike[str] | None = None) -> list[str]:
+    """Run ids that have a local log, sorted."""
+    base = (Path(state_dir) if state_dir is not None else guard.resolve_state_dir()) / LOG_DIR
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    return sorted(n[:-len(".jsonl")] for n in names if n.endswith(".jsonl") and _RUN_ID.match(n[:-len(".jsonl")]))
 
 
 def read_log(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:

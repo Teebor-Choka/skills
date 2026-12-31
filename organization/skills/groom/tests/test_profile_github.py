@@ -1005,16 +1005,26 @@ def test_a_denied_gh_call_leaves_the_store_untouched(tmp_path, profile, case, ca
     assert t.wire.store.dump() != before
 
 
-def test_guard_gap_second_op_params_of_a_shared_tool_get_no_scalar_check(tmp_path, profile):
-    """Known gap in guard.py, not in the profile: `issue_write` serves add_label and edit_text with
-    all-placeholder templates, and `_classify_mcp` applies the scalar-type check only to the first
-    matching op's placeholders. `title` belongs to the second op, so an object there is not refused
-    (a forbidden key inside it still is). Flip this test when the guard checks every param."""
+def test_every_op_of_a_shared_tool_gets_the_scalar_check(tmp_path, profile):
+    """`issue_write` serves add_label and edit_text; `title` belongs to the second op, and an object there
+    is refused like one in the first op's params (the gap this test pinned before the guard fix)."""
     run = start_run(tmp_path, profile, "mcp", server=SERVER, scope=SCOPE, reads=["20"], wire_item=mcp_wire_item, base=OWN)
     odd = mcp("issue_write", method="update", **OWN, issue_number="20", title={"note": "x"})
-    assert guard.decide(odd, profile, run)["decision"] == "allow"
+    assert guard.decide(odd, profile, run)["rule"] == "forbidden-field"
     hidden = mcp("issue_write", method="update", **OWN, issue_number="20", title={"state": "closed"})
     assert guard.decide(hidden, profile, run)["rule"] == "forbidden-field"
+
+
+@pytest.mark.parametrize("args", [
+    {"labels": [], "title": "x", "body": "y"},       # wipes every label and rewrites in one additive call
+    {"labels": ["bug", "new"], "title": "x"},
+])
+def test_one_issue_write_that_does_two_ops_is_refused(tmp_path, profile, args):
+    run = start_run(tmp_path, profile, "mcp", server=SERVER, scope=SCOPE, reads=["20"], wire_item=mcp_wire_item, base=OWN)
+    call = mcp("issue_write", method="update", **OWN, issue_number="20", **args)
+    assert guard.decide(call, profile, run)["rule"] == "multi-op-call"
+    for one in ({"labels": ["bug", "new"]}, {"title": "x", "body": "y"}):
+        assert guard.decide(mcp("issue_write", method="update", **OWN, issue_number="20", **one), profile, run)["decision"] == "allow"
 
 
 def test_transport_pick_is_mcp_first_then_gh(profile):

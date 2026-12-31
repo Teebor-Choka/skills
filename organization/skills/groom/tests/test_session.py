@@ -26,6 +26,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(GROOM_DIR / "scripts"))
 sys.path.insert(0, str(TESTS_DIR))
 
+import changelog  # noqa: E402
 import changes  # noqa: E402
 import fake_tracker as ft  # noqa: E402
 import guard  # noqa: E402
@@ -44,6 +45,7 @@ FAKE_MAP = {
     "list": "items", "key": "key", "title": "title", "description": "description", "labels": "labels",
     "parent": "parent", "kind": "kind", "mirror_of": "mirror_of", "activity": "updated_at",
     "version": "version", "comments": "comments", "links": ("links", "target", "kind"),
+    "state": ("state", ("closed",)),
 }
 WRITE_OPS = {"comment", "add_label", "add_link", "edit_text", "set_parent", "update_item", "update_task",
              "delete_item", "close_item", "merge_items"}
@@ -713,3 +715,162 @@ def test_triage_handoff_refuses_an_unknown_item(h):
     run, _, _ = analyzed(h)
     with pytest.raises(session.SessionError):
         session.triage_handoff(run, node("999"))
+
+
+# ---- review fixes: state, comments, closed items, own activity -----------------------------------------
+
+
+def test_normalize_reads_the_state_per_profile():
+    mcp_raw = tg.GitHubMcpWire().send({"tool": "issue_read", "args": {"method": "get", "owner": tg.OWNER,
+                                                                      "repo": tg.REPO, "issue_number": 50}})
+    gh_raw = tg.GitHubGhWire().run(["gh", "issue", "view", "50", "--repo", tg.SCOPE, "--json", tg.GH_FIELDS])
+    lin_raw = tl.LinearWire().send({"tool": "RetrieveEntities", "args": {"entityType": "Issue", "id": "ENG-50"}})
+    kaneo_raw = tk.FakeKaneo([tk.make_task(1, state="closed")]).call("get_task", {"taskId": tk.tid(1)})
+    assert session.normalize_item("github", "mcp", mcp_raw)["state"] == "closed"
+    assert session.normalize_item("github", "gh", gh_raw)["state"] == "closed"  # gh says CLOSED
+    assert session.normalize_item("linear", "mcp", lin_raw)["state"] == "closed"
+    assert session.normalize_item("kaneo", "mcp", kaneo_raw)["state"] == "closed"
+    open_raw = tg.GitHubMcpWire().send({"tool": "issue_read", "args": {"method": "get", "owner": tg.OWNER,
+                                                                       "repo": tg.REPO, "issue_number": 10}})
+    assert session.normalize_item("github", "mcp", open_raw)["state"] == "open"
+    assert session.normalize_item("github", "mcp", {"number": 1, "title": "t"})["state"] is None  # unknown
+
+
+def test_normalize_keeps_missing_comments_and_labels_as_none():
+    raw = {"number": 1, "title": "t", "updated_at": "2026-11-20T10:00:00Z"}
+    item = session.normalize_item("github", "mcp", raw)
+    assert item["comments"] is None and item["labels"] is None
+    kaneo = tk.FakeKaneo([tk.make_task(1)]).call("get_task", {"taskId": tk.tid(1)})
+    assert session.normalize_item("kaneo", "mcp", kaneo)["comments"] is None  # the profile cannot read them
+
+
+def test_normalize_comment_author_and_time():
+    raw = {"number": 1, "title": "t", "comments": [
+        {"body": "a", "author": {"login": "groom-bot"}, "createdAt": "2026-11-20T10:00:00Z"},
+        {"body": "b", "user": {"login": "someone"}, "created_at": "2026-11-21T10:00:00Z"},
+        {"body": "c"}]}
+    assert session.normalize_item("github", "gh", raw)["comments"] == [
+        {"body": "a", "author": "groom-bot", "at": "2026-11-20T10:00:00Z"},
+        {"body": "b", "author": "someone", "at": "2026-11-21T10:00:00Z"},
+        {"body": "c", "author": None, "at": None}]
+
+
+def test_own_activity_ignores_groom_comments_only():
+    block = changelog.render_block("r", "1", [{"proposal": "p-1", "run_id": "r", "item": "1", "op": "comment",
+                                               "field": "comments", "before": None, "after": "Groom: stale?",
+                                               "tier": "additive", "decision_id": "d", "at": "t"}])
+    at = "2026-12-01T12:00:00+00:00"
+    ours = [{"body": "Groom: stale?", "at": at}, {"body": block, "at": at}]
+    assert session.own_activity(ours, at) is None
+    human = [{"body": "Still needed.", "at": "2026-11-01T00:00:00+00:00"}]
+    assert session.own_activity(human + ours, at) == "2026-11-01T00:00:00+00:00"
+    assert session.own_activity(ours, "2026-12-02T00:00:00+00:00") == "2026-12-02T00:00:00+00:00"  # later edit
+    assert session.own_activity([{"body": block, "at": None}], at) == at  # no time: cannot tell, stands
+
+
+def test_closed_items_are_kept_but_never_groomed(h):
+    """Fixture items 50 and 51 are closed (51 is also stale): in the snapshot, nowhere else."""
+    run, items, analysis = analyzed(h)
+    closed = {node("50"), node("51")}
+    assert set(analysis["closed"]) == closed
+    snap = {n["id"]: n for n in analysis["snapshot"]["nodes"]}
+    assert closed <= set(snap) and all(snap[c]["flags"] == [] for c in closed)
+    assert all(analysis["flags"].get(c, []) == [] for c in closed)
+    built = analysis["clusters"]
+    placed = {i["id"] for c in built["clusters"] + built["informational"] for i in c["items"]}
+    placed |= {q["id"] for q in built["queue"]} | {d["id"] for d in built["deferred"]}
+    assert not closed & placed
+    assert not {p["item"] for c in built["clusters"] for p in c["proposals"]} & closed
+    assert not {x for pair in analysis["pairs"] for x in (pair["a"], pair["b"])} & closed
+    assert not [w for w in run.warnings if "readable state" in w]
+
+
+def test_items_with_no_state_are_open_with_a_warning(h, monkeypatch):
+    monkeypatch.setitem(session.NORMALIZATION, ("fake", "mcp"), {k: v for k, v in FAKE_MAP.items() if k != "state"})
+    run, items, analysis = analyzed(h)
+    assert analysis["closed"] == [] and any("readable state" in w for w in run.warnings)
+
+
+def test_analyze_drops_comment_proposals_when_the_profile_reads_no_comments(h, monkeypatch):
+    monkeypatch.setitem(session.NORMALIZATION, ("fake", "mcp"), dict(FAKE_MAP, comments=None))
+    run, items, analysis = analyzed(h)
+    assert not [p for c in analysis["clusters"]["clusters"] for p in c["proposals"] if p["op"] == "comment"]
+    assert any("degrade to the local log" in w for w in run.warnings)
+
+
+def test_a_list_reply_without_comments_keeps_the_proposals_for_the_engine_to_judge(h, monkeypatch):
+    """A list reply may leave comment bodies out while get_item carries them: apply re-reads each item."""
+    real = h.fake.execute
+
+    def list_without_comments(call):
+        reply = real(call)
+        if call.get("op") == "list_items":
+            reply = dict(reply, items=[{k: v for k, v in i.items() if k != "comments"} for i in reply["items"]])
+        return reply
+
+    monkeypatch.setattr(h.fake, "execute", list_without_comments)
+    run, items, analysis = analyzed(h)
+    assert all(i["comments"] is None for i in items)
+    assert [p for c in analysis["clusters"]["clusters"] for p in c["proposals"] if p["op"] == "comment"]
+
+
+def test_prepare_run_keeps_the_groom_author(h):
+    assert h.prepare(groom_author="groom-bot").groom_author == "groom-bot"
+    assert h.prepare().groom_author is None
+
+
+# ---- review fixes: block 7 to block 8 (S8), reconcile through the session (S1) --------------------------
+
+
+def test_cluster_output_converts_and_applies_end_to_end(h):
+    """build_clusters output (node ids, `comments` field) through changes.from_cluster into apply()."""
+    run = h.prepare("write")
+    try:
+        items = session.collect(run, h.execute)
+        analysis = session.analyze(run, items)
+        cluster = next(c for c in analysis["clusters"]["clusters"] if c["type"] == "duplicate-set")
+        by_node = {i["node_id"]: i for i in items}
+        props = changes.from_cluster(cluster, run.run_id, lambda nid: by_node[nid]["id"],
+                                     lambda key, fld: next(i for i in items if i["id"] == key).get(fld))
+        assert props and {(p.op, p.field, p.tier, p.cluster) for p in props} == {
+            ("comment", "comments", "additive", cluster["id"])}
+        assert {p.item for p in props} == {by_node[p["item"]]["id"] for p in cluster["proposals"]}
+        result = changes.apply(props, [changes.approve_batch(props, "d")], profile=run.profile,
+                               transport=run.transport, execute=session._engine_execute(run, h.execute),
+                               state_dir=h.sd, conflict_errors=(ft.VersionConflict,))
+        assert {o["status"] for o in result.outcomes} == {"applied"}
+        for p in props:
+            assert p.after in [c["body"] for c in h.items()[p.item]["comments"]]
+    finally:
+        session.finish(run)
+
+
+def test_apply_decisions_reconciles_an_earlier_run_of_the_scope(h):
+    run_a = h.prepare("write")
+    items = session.collect(run_a, h.execute)
+    session.analyze(run_a, items)
+    p = changes.Proposal.new(run_id=run_a.run_id, item="6", op="edit_text", field="title",
+                             before=h.items()["6"]["title"], after="Groomed before the crash")
+    def crash_after_write(call):
+        out = h.execute(call)
+        if call["op"] == "edit_text":
+            raise KeyboardInterrupt  # the session dies between the write and its log line
+        return out
+
+    with pytest.raises(KeyboardInterrupt):
+        changes.apply([p], [changes.approve_item(p, "d")], profile=run_a.profile, transport=run_a.transport,
+                      execute=session._engine_execute(run_a, crash_after_write), state_dir=h.sd)
+    session.finish(run_a)
+    assert changelog.parse_blocks(h.items()["6"]["comments"]) == []
+    run_b = h.prepare("write")
+    try:
+        analysis = session.analyze(run_b, session.collect(run_b, h.execute))
+        session.approval_summary(run_b, [])
+        session.apply_decisions(run_b, [], h.execute, conflict_errors=(ft.VersionConflict,))
+        (got,) = run_b.state["reconcile"]
+        assert [(o["id"], o["status"]) for o in got.outcomes] == [(p.id, "recorded")]
+        (block,) = changelog.parse_blocks(h.items()["6"]["comments"])
+        assert block["run_id"] == run_a.run_id and block["valid"]
+        assert analysis["closed"] == [node("50"), node("51")]
+    finally:
+        session.finish(run_b)

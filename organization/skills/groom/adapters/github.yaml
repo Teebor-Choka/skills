@@ -133,7 +133,8 @@ transports:
             replace_parent: true,
           }
         unverified: true
-      # No add_link op: GitHub MCP has no link tool. The change engine posts a comment instead.
+      # No add_link op: GitHub MCP has no link tool. The change engine reports add_link as unsupported
+      # (a suggestion); the human may approve a comment instead.
   - name: gh
     allow:
       - [

@@ -90,6 +90,65 @@ def _reject(doc) -> str:
     return str(exc.value)
 
 
+def _real(name: str) -> dict:
+    import yaml  # noqa: PLC0415
+
+    return yaml.safe_load((GROOM_DIR / "adapters" / f"{name}.yaml").read_text(encoding="utf-8"))
+
+
+def _swap_gh_form(doc: dict, op: str, form: list) -> None:
+    """Replace an op's gh form and its allow entry, as a profile author would."""
+    t = _gh(doc)
+    old = t["ops"][op]["argv"]
+    t["ops"][op]["argv"] = form
+    t["allow"] = [form if a == old else a for a in t["allow"]]
+
+
+_R = ["--repo", "{owner}/{repo}"]
+# r6: each was accepted by validation before the review fixes.
+GH_FORMS_REJECTED = [
+    ("remove-label", "add_label", ["gh", "issue", "edit", "{item}", *_R, "--remove-label", "{label}"]),
+    ("remove-assignee", "comment", ["gh", "issue", "edit", "{item}", *_R, "--remove-assignee", "{body}"]),
+    ("delete-last", "comment", ["gh", "issue", "comment", "{item}", *_R, "--delete-last", "--body", "{body}"]),
+    ("edit-last", "comment", ["gh", "issue", "comment", "{item}", *_R, "--edit-last", "--body", "{body}"]),
+    ("state-flag", "comment", ["gh", "issue", "edit", "{item}", *_R, "--state", "{body}"]),
+    ("state-reason-flag", "comment", ["gh", "issue", "edit", "{item}", *_R, "--state-reason=done", "--body", "{body}"]),
+    ("issue-develop", "comment", ["gh", "issue", "develop", "{item}", *_R, "--body", "{body}"]),
+    ("pr-review", "comment", ["gh", "pr", "review", "{item}", *_R, "--body", "{body}"]),
+    ("second-repo-flag", "comment", ["gh", "issue", "comment", "{item}", *_R, "-R", "{body}"]),
+    ("second-repo-eq", "comment", ["gh", "issue", "comment", "{item}", *_R, "--repo={body}", "--body", "x"]),
+]
+
+
+@pytest.mark.parametrize("case,op,form", GH_FORMS_REJECTED, ids=[c[0] for c in GH_FORMS_REJECTED])
+def test_gh_forms_that_delete_edit_remove_or_switch_repo_are_rejected(case, op, form):
+    doc = _real("github")
+    _swap_gh_form(doc, op, form)
+    assert "never allowed" in _reject(doc) or "exactly once" in _reject(doc)
+
+
+@pytest.mark.parametrize("name,op,key", [("linear", "edit_text", "removedLabelIds"), ("linear", "add_label", "removeLabels"),
+                                         ("github", "edit_text", "remove_labels")])
+def test_template_keys_that_remove_are_rejected(name, op, key):
+    doc = _real(name)
+    _mcp(doc)["ops"][op]["params"][key] = "{labels}"
+    assert "removes" in _reject(doc)
+
+
+@pytest.mark.parametrize("name,dropped", [("github", "state_reason"), ("github", "closed"), ("linear", "stateId"),
+                                          ("linear", "completedAt"), ("linear", "canceledAt"), ("linear", "archivedAt"),
+                                          ("linear", "trashed"), ("kaneo", "status")])
+def test_each_tracker_keeps_its_own_state_spellings_forbidden(name, dropped):
+    doc = _real(name)
+    doc["forbidden_fields"] = [f for f in doc["forbidden_fields"] if f != dropped]
+    assert dropped in _reject(doc)
+
+
+def test_the_shipped_profiles_still_validate():
+    for name in ("github", "linear", "kaneo"):
+        pf.validate_profile(_real(name))
+
+
 def test_delete_tool_in_allow_fails_validation():
     doc = ft.fake_profile()
     _mcp(doc)["allow"].append("delete_item")

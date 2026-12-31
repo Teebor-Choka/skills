@@ -33,6 +33,16 @@ SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "profile.schema.
 OPS = ("list_items", "get_item", "set_parent", "comment", "add_label", "add_link", "edit_text")
 READ_OPS = guard.READ_OPS
 REQUIRED_FORBIDDEN = ("state", "status")
+# Each known tracker's own spellings of the fields that end an item's life, required on top of the above.
+TRACKER_FORBIDDEN = {
+    "github": ("state", "state_reason", "status", "closed"),
+    "linear": ("state", "stateId", "completedAt", "canceledAt", "archivedAt", "trashed"),
+    "kaneo": ("status",),
+}
+# gh forms that delete, edit or undo through a harmless-looking verb, and verbs that act outside the item.
+GH_FORBIDDEN_FLAGS = ("--delete-last", "--edit-last")
+GH_FORBIDDEN_FLAG_PREFIXES = ("--remove-", "--state")
+GH_FORBIDDEN_VERBS = (("issue", "develop"), ("pr", "review"))
 # Deny rules for gh, emitted for any profile with a gh transport, on top of its own `deny` list.
 GH_DENY_BASELINE = (
     "issue close", "issue delete", "issue reopen", "issue transfer", "issue lock", "issue unlock",
@@ -119,10 +129,15 @@ def _gh_argv_errors(argv: list[str]) -> list[str]:
     words = argv[1:3]
     if len(words) < 2 or any("{" in w or w.startswith("-") for w in words):
         errors.append("gh command words 1 and 2 must be literal subcommands, not placeholders or flags")
-    elif any(guard.is_destructive_name(w) for w in words):
+    elif any(guard.is_destructive_name(w) for w in words) or tuple(words) in GH_FORBIDDEN_VERBS:
         errors.append(f"gh {' '.join(words)} is never allowed")
-    if not any(a in ("--repo", "-R") and b == "{owner}/{repo}" for a, b in zip(argv, argv[1:])):
-        errors.append("a gh form must name the repo as --repo {owner}/{repo}")
+    for tok in argv[3:]:
+        flag = tok.split("=", 1)[0]
+        if flag in GH_FORBIDDEN_FLAGS or flag.startswith(GH_FORBIDDEN_FLAG_PREFIXES):
+            errors.append(f"gh flag {flag} is never allowed (it deletes, edits an earlier comment, removes or sets state)")
+    repo_flags = [t for t in argv if t in ("--repo", "-R") or t.startswith(("--repo=", "-R"))]
+    if len(repo_flags) != 1 or not any(a in ("--repo", "-R") and b == "{owner}/{repo}" for a, b in zip(argv, argv[1:])):
+        errors.append("a gh form must name the repo exactly once, as --repo {owner}/{repo}")
     return errors
 
 
@@ -134,7 +149,8 @@ def _api_names_repo(api: Mapping[str, Any]) -> bool:
 def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
     forbidden = {guard.norm_field(f) for f in doc["forbidden_fields"]}
-    missing = [f for f in REQUIRED_FORBIDDEN if f not in forbidden]
+    required = REQUIRED_FORBIDDEN + TRACKER_FORBIDDEN.get(doc.get("name"), ())
+    missing = [f for f in dict.fromkeys(required) if guard.norm_field(f) not in forbidden]
     if missing:
         errors.append(f"forbidden_fields: must include {', '.join(missing)}")
     try:
@@ -166,6 +182,10 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
                             if guard.norm_field(k) in forbidden})
             if bad:
                 errors.append(f"{here}: template sets forbidden field {', '.join(bad)}")
+            keys = set(_template_keys(spec.get("params", {}))) | set(_template_keys((spec.get("api") or {}).get("fields", {})))
+            removing = sorted(k for k in keys if guard.norm_field(k).startswith("remove"))
+            if removing:
+                errors.append(f"{here}: template key {', '.join(removing)} removes; no op removes anything")
             if "argv" in spec:
                 errors += [f"{here}: {e}" for e in _gh_argv_errors(spec["argv"])]
             if "api" in spec and not _api_names_repo(spec["api"]):
