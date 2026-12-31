@@ -3,7 +3,7 @@
 The fake is a Python script written as `gh` into a temp directory that goes first on PATH. It keeps its
 issues in `store.json` beside itself (the messy fixture shaped as `gh --json` output), appends every
 argv and the names of the environment it saw to `calls.jsonl`, and can be told to sleep, flood stdout,
-print garbage or fail (`mode.json`). It finds those files from its own path, because the executor
+print garbage, fail or leave a grandchild running (`mode.json`). It finds those files from its own path, because the executor
 scrubs the environment. No test runs a real `gh` or touches the network. `test_cli.py` reuses
 `FakeGh` and `install_fake_gh`.
 """
@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -69,14 +71,30 @@ with open(os.path.join(HERE, "calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": argv, "env": sorted(os.environ),
                          "prompt": os.environ.get("GH_PROMPT_DISABLED")}) + "\n")
 mode = load("mode.json", {})
-if argv[:2] == ["auth", "status"]:
-    sys.exit(0)
 how = mode.get("behaviour")
+if argv[:2] == ["auth", "status"] and how != "spawn-child":
+    sys.exit(0)
 if how == "sleep":
     time.sleep(30)
-elif how == "big":
-    sys.stdout.write("[" + " " * mode["size"] + "]")
+elif how == "big":  # in chunks, then a marker: a reader that stops early leaves no marker behind
+    with open(os.path.join(HERE, "big.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+    sys.stdout.write("[")
+    left = mode["size"]
+    while left > 0:
+        n = min(left, 65536)
+        sys.stdout.write(" " * n)
+        sys.stdout.flush()
+        left -= n
+    sys.stdout.write("]")
+    sys.stdout.flush()
+    open(os.path.join(HERE, "big.done"), "w").close()
     sys.exit(0)
+elif how == "spawn-child":  # a grandchild in gh's own process group that outlives a plain kill of gh
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import os,sys,time;open(sys.argv[1],'w').write(str(os.getpid()));"
+                      "time.sleep(40)", os.path.join(HERE, "child.pid")])
+    time.sleep(30)
 elif how == "garbage":
     sys.stdout.write("this is not json at all\n")
     sys.exit(0)
@@ -412,6 +430,125 @@ def test_oversize_output_is_refused(tmp_path, gh):
     assert err.value.rule == "gh-output-too-large" and "gh issue view" in str(err.value)
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _gone(pid: int, wait: float = 5.0) -> bool:
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_timeout_kills_the_whole_process_group(tmp_path, gh):
+    """B3: gh leaves a grandchild in its group; the timeout must not leave it running."""
+    run = prepare(tmp_path)
+    gh.behave("spawn-child")
+    with pytest.raises(session.SessionError) as err:
+        session.GhExecutor(run, timeout=2)(render(run, "get_item", item="24"))
+    assert err.value.rule == "gh-timeout"
+    pidf = gh.bindir / "child.pid"
+    deadline = time.monotonic() + 5
+    while not pidf.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    pid = int(pidf.read_text(encoding="utf-8"))
+    try:
+        assert _gone(pid), "the grandchild outlived the timeout"
+    finally:
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_the_output_cap_kills_gh_while_it_runs(tmp_path, gh):
+    """G1: 50 MB against a 1000-byte cap; gh is stopped long before it finishes writing."""
+    run = prepare(tmp_path)
+    gh.behave("big", size=50_000_000)
+    began = time.monotonic()
+    with pytest.raises(session.SessionError) as err:
+        session.GhExecutor(run, max_bytes=1000)(render(run, "get_item", item="24"))
+    assert err.value.rule == "gh-output-too-large"
+    assert time.monotonic() - began < 20
+    assert not (gh.bindir / "big.done").exists(), "gh ran to the end: the cap was checked after the fact"
+    assert _gone(int((gh.bindir / "big.pid").read_text(encoding="utf-8")))
+
+
+def test_relative_path_entries_never_resolve_gh(tmp_path, monkeypatch):
+    """B2: a relative PATH entry (or an empty one, the working directory) is dropped before gh is found."""
+    monkeypatch.chdir(tmp_path)
+    rel = tmp_path / "relbin"
+    rel.mkdir()
+    (rel / "gh").write_text("#!/bin/sh\necho PWNED > pwned.txt\nexit 0\n", encoding="utf-8")
+    (rel / "gh").chmod(0o755)
+    (tmp_path / "gh").write_text("#!/bin/sh\necho PWNED > pwned.txt\nexit 0\n", encoding="utf-8")
+    (tmp_path / "gh").chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    source = {"PATH": f"relbin::.:{empty}", "HOME": str(tmp_path)}
+    assert session.gh_env(source)["PATH"] == str(empty)
+    with pytest.raises(session.SessionError) as err:
+        session.resolve_gh(source)
+    assert err.value.rule == "gh-missing"
+    assert session.gh_ready(source) is False
+    assert not (tmp_path / "pwned.txt").exists()
+
+
+def test_a_gh_inside_the_workspace_is_refused(tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    (ws / "bin").mkdir(parents=True)
+    (ws / "bin" / "gh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (ws / "bin" / "gh").chmod(0o755)
+    with pytest.raises(session.SessionError) as err:
+        session.resolve_gh({"PATH": str(ws / "bin")}, refuse_under=[ws])
+    assert err.value.rule == "gh-untrusted"
+    assert session.resolve_gh({"PATH": str(ws / "bin")}) == os.path.realpath(ws / "bin" / "gh")
+
+
+def test_prepare_never_runs_a_gh_inside_the_workspace(tmp_path, gh, monkeypatch):
+    """The workspace gh is refused before any readiness probe could run it."""
+    bindir = tmp_path / "workspace" / "bin"
+    bindir.mkdir(parents=True)
+    marker = tmp_path / "ran.txt"
+    (bindir / "gh").write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n", encoding="utf-8")
+    (bindir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(session.SessionError) as err:
+        prepare(tmp_path)
+    assert err.value.rule == "gh-untrusted" and not marker.exists()
+
+
+def test_gh_ready_times_out_and_kills_what_auth_status_left_behind(tmp_path, gh, monkeypatch):
+    monkeypatch.setattr(session, "GH_READY_TIMEOUT", 2)
+    gh.behave("spawn-child")  # `gh auth status` hangs and leaves a grandchild
+    assert session.gh_ready() is False
+    pid = int((gh.bindir / "child.pid").read_text(encoding="utf-8"))
+    try:
+        assert _gone(pid), "the grandchild outlived the readiness probe"
+    finally:
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_the_executor_runs_the_gh_pinned_at_prepare(tmp_path, gh, monkeypatch):
+    run = prepare(tmp_path)
+    assert run.gh_path == os.path.realpath(gh.bindir / "gh")
+    other = tmp_path / "otherbin"
+    other.mkdir()
+    (other / "gh").write_text("#!/bin/sh\necho PWNED > " + str(tmp_path / "pwned.txt") + "\n", encoding="utf-8")
+    (other / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(session.SessionError) as err:
+        session.GhExecutor(run)(render(run, "get_item", item="24"))
+    assert err.value.rule == "gh-changed"
+    assert not (tmp_path / "pwned.txt").exists()
+
+
 def test_non_json_output_on_a_read_names_the_form_not_the_content(tmp_path, gh):
     run = prepare(tmp_path)
     gh.behave("garbage")
@@ -460,6 +597,25 @@ def test_a_read_recorded_with_any_other_source_does_not_unlock_a_write(write_run
 def test_hook_and_session_reads_unlock_a_write(write_run, source):
     guard.record_read(write_run.run_id, f"{SCOPE}#24", None, source=source)
     assert guard.decide(_write_call(write_run), write_run.profile, guard.load_active_run())["decision"] == "allow"
+
+
+@pytest.mark.parametrize("source,trusted,decision", [
+    ("hook", ("hook",), "allow"), ("session", ("session",), "allow"),
+    ("hook", ("session",), "deny"), ("session", ("hook",), "deny")])
+def test_trust_is_bound_to_the_channel(write_run, source, trusted, decision):
+    guard.record_read(write_run.run_id, f"{SCOPE}#24", None, source=source)
+    verdict = guard.decide(_write_call(write_run), write_run.profile, guard.load_active_run(),
+                           trusted_sources=trusted)
+    assert verdict["decision"] == decision
+
+
+def test_a_hook_recorded_read_does_not_unlock_an_executor_write(write_run, gh):
+    """The agent read the item through its own tool; the executor still reads it itself before writing."""
+    guard.record_read(write_run.run_id, f"{SCOPE}#24", None, source="hook")
+    with pytest.raises(session.SessionError) as err:
+        session.GhExecutor(write_run)(render(write_run, "comment", item="24", body="Groom: hello"))
+    assert err.value.rule == "read-before-write"
+    assert "issue comment" not in gh.verbs()
 
 
 def test_record_session_read_records_a_get_item_read_as_session(write_run):

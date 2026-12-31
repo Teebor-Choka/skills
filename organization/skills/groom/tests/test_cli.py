@@ -23,10 +23,13 @@ TESTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(GROOM_DIR / "scripts"))
 sys.path.insert(0, str(TESTS_DIR))
 
+import changelog  # noqa: E402
+import changes  # noqa: E402
 import groom  # noqa: E402
 import guard  # noqa: E402
 import runlock  # noqa: E402
-from test_live_gh import NOW, SCOPE, SESSION_ID, install_fake_gh, write_manifest  # noqa: E402
+import session  # noqa: E402
+from test_live_gh import LOGIN, NOW, SCOPE, SESSION_ID, install_fake_gh, write_manifest  # noqa: E402
 
 SCRIPT = GROOM_DIR / "scripts" / "groom.py"
 PY = "python3"
@@ -163,14 +166,16 @@ def test_corrupt_state_fails_closed(capsys, gh, sd, garbage):
         assert code == 1 and "no active run" in err
 
 
-def test_a_tampered_state_file_fails_closed(capsys, gh, sd):
+def test_an_inconsistent_state_file_fails_closed(capsys, gh, sd):
+    """The digest is an integrity check (a half-written or hand-edited file), not tamper protection:
+    anything that can run code can recompute it (adapter-contract.md, Limits)."""
     start(capsys)
     path = sd / groom.CLI_DIR / groom.SESSION_FILE
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["run"]["mode"] = "write"
     path.write_text(json.dumps(doc), encoding="utf-8")
     code, _, err = cli(capsys, "status")
-    assert code == 1 and "no active run" in err
+    assert code == 1 and "no active run" in err and "inconsistent or was changed outside groom" in err
 
 
 def test_finish_clears_a_corrupt_state(capsys, gh, sd):
@@ -304,6 +309,8 @@ def test_the_whole_loop_in_write_mode_then_revert(capsys, gh, sd):
     code, st, _ = cli_json(capsys, "status")
     assert code == 0 and st["run_id"] == run_a and st["mode"] == "write" and st["pending"] == 0
     assert st["last_apply"]["applied"] == len(res["outcomes"])
+    run_doc = groom._load()["run"]  # the owner and the pinned gh survive the rebuild after apply
+    assert run_doc["session_id"] == SESSION_ID and run_doc["gh_path"] == os.path.realpath(gh.bindir / "gh")
     assert cli(capsys, "finish")[0] == 0
     assert guard.load_active_run() is None
 
@@ -314,6 +321,9 @@ def test_the_whole_loop_in_write_mode_then_revert(capsys, gh, sd):
     assert [(p["item"], p["op"]) for p in plan["proposals"]] == [("55", "edit_text")]
     assert {m["item"] for m in plan["manual"]} == {p.split("/")[-1] for p in dup["items"]}
     s = cli_json(capsys, "summary")[1]
+    shown = [line.strip() for line in s["text"].splitlines()]
+    assert "55 description (revert: the current text, then the restored text):" in shown
+    assert "- Problem: the footer is wrong." in shown and "- - [ ] fixed" in shown  # current, back to pristine
     code, res, err = cli_json(capsys, "apply", "--approve", s["hash"])
     assert code == 0, err
     assert [o["status"] for o in res["outcomes"]] == ["applied"], res["outcomes"]
@@ -393,12 +403,14 @@ def command_lines(cluster_id: str, run_id: str) -> list[str]:
         f"{g} decide {cluster_id} ask-later",
         f"{g} decide 2 edit --json - <<'EOF'\n{payload}\nEOF",
         f"{g} summary",
+        f"{g} summary --full",
         f"{g} apply --approve 0123456789abcdef",
         f"{g} status",
         f"{g} --json status",
         f"{g} revert {run_id}",
         f"{g} revert {run_id} --groom-author groom-bot",
         f"{g} finish",
+        f"{g} finish --force-other-session",
         f"cd /tmp && {g} status",
     ]
 
@@ -507,7 +519,7 @@ def test_a_gh_failure_mid_apply_refuses_then_the_same_approval_resumes(capsys, g
         code, _, err = cli(capsys, "apply", "--approve", h)
         assert code == 1 and len(err.strip().splitlines()) == 1 and "exit 1" in err
         code, st, _ = cli_json(capsys, "status")
-        assert code == 0 and st["summary_current"] and st["summary_hash"] == h and st["pending"] == 2
+        assert code == 0 and st["summary_current"] and st["pending"] == 2 and "summary_hash" not in st
         gh.behave(None)
         code, res, err = cli_json(capsys, "apply", "--approve", h)
         assert code == 0, err
@@ -516,3 +528,432 @@ def test_a_gh_failure_mid_apply_refuses_then_the_same_approval_resumes(capsys, g
             assert len(gh.issue(k)["comments"]) == before[k] + 2, k
     finally:
         cli(capsys, "finish")
+
+
+# ---- review findings: trust per channel, terminal safety, faithful summary, ownership, gh pinning ------
+
+
+def edit_55(capsys, doc, monkeypatch, after, field="description"):
+    target = next(c for c in doc["clusters"] if f"tracker:{SCOPE}/55" in c["items"])
+    payload = json.dumps([{"op": "edit_text", "item": f"tracker:{SCOPE}/55", "field": field, "after": after}])
+    code, _, err = cli(capsys, "decide", target["id"], "edit", "--json", "-", stdin=payload, monkeypatch=monkeypatch)
+    assert code == 0, err
+    return target
+
+
+def post_read(command: str, sd: Path, reply: dict) -> str:
+    payload = {"hook_event_name": "PostToolUse", "session_id": SESSION_ID, "tool_name": "Bash",
+               "tool_input": {"command": command}, "tool_response": {"stdout": json.dumps(reply)}}
+    return guard.hook_main(json.dumps(payload), {"GROOM_STATE_DIR": str(sd)})
+
+
+def test_the_agents_own_gh_write_is_denied_after_start_and_after_apply(capsys, gh, sd):
+    """Finding 1: reads the CLI's executor made never unlock a raw `gh` write the agent runs itself."""
+    doc = start(capsys, "--write")
+    try:
+        read_set = guard.load_active_run()["read_set"]
+        assert read_set[f"{SCOPE}#50"]["source"] == "session"  # the closed parent start read by number
+        assert "read-before-write" in hook(f"gh issue edit 50 --repo {SCOPE} --title T --body B", sd)
+        dup = cluster_with(doc, "duplicate-set")
+        cli(capsys, "decide", dup["id"], "accept")
+        assert cli(capsys, "apply", "--approve", cli_json(capsys, "summary")[1]["hash"])[0] == 0
+        key = dup["items"][0].split("/")[-1]
+        assert guard.load_active_run()["read_set"][f"{SCOPE}#{key}"]["source"] == "session"
+        assert "read-before-write" in hook(f"gh issue edit {key} --repo {SCOPE} --title T --body B", sd)
+        assert "read-before-write" in hook(f"gh issue comment {key} --repo {SCOPE} --body x", sd)
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_read_the_agent_made_itself_still_unlocks_its_own_write(capsys, gh, sd):
+    start(capsys, "--write")
+    try:
+        assert hook(f"gh issue comment 24 --repo {SCOPE} --body x", sd) != ""
+        post_read(f"gh issue view 24 --repo {SCOPE} --json {session.GH_FIELDS}", sd, {"number": 24})
+        assert guard.load_active_run()["read_set"][f"{SCOPE}#24"]["source"] == "hook"
+        assert hook(f"gh issue comment 24 --repo {SCOPE} --body x", sd) == ""
+    finally:
+        cli(capsys, "finish")
+
+
+EVIL_TITLE = "Fix \x1b]0;owned\x07\x1b[2J\x1b[31mRED‮evil⁦ footer​\x9b2J\x7f"
+RAW = ("\x1b", "\x07", "‮", "⁦", "​", "\x9b", "\x7f", "\r")
+
+
+def strings(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from strings(k)
+            yield from strings(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from strings(v)
+
+
+def assert_clean(text: str) -> None:
+    hits = [c for c in RAW if c in text]
+    assert not hits, f"raw control characters {hits!r} reach the terminal"
+
+
+def assert_clean_json(doc) -> None:
+    for value in strings(doc):
+        assert_clean(value)
+
+
+def test_tracker_text_is_escaped_in_every_output(capsys, gh, monkeypatch):
+    """Finding 2: ESC, OSC, CSI, C1, DEL, bidi and zero-width characters never reach the terminal raw."""
+    gh.edit(55, title=EVIL_TITLE, body="old \x1b[8mHIDDEN\x1b[0m text\r")
+    code, out, err = cli(capsys, "start", "--manifest", "groom.yaml", "--workspace", ".", "--now", NOW, "--write")
+    assert code == 0, err
+    assert_clean(out)
+    try:
+        code, doc, _ = cli_json(capsys, "status")
+        assert_clean_json(doc)
+        target = edit_55(capsys, doc, monkeypatch, "new \x1b[2Ktext‮")
+        for args in (["cluster", target["id"]], ["status"], ["summary"]):
+            code, out, err = cli(capsys, *args)
+            assert code == 0, err
+            assert_clean(out)
+            code, j, _ = cli_json(capsys, *args)
+            assert_clean_json(j)
+        out = cli(capsys, "summary")[1]
+        assert "\\x1b[8mHIDDEN" in out and "\\u202e" in out  # shown, as visible escapes
+        bad = json.dumps([{"op": "comment", "item": "tracker:x/\x1b]0;t\x07‮", "field": "comments", "after": "x"}])
+        code, out, err = cli(capsys, "decide", target["id"], "edit", "--json", "-", stdin=bad, monkeypatch=monkeypatch)
+        assert code == 1 and err.strip()
+        assert_clean(err)
+        code, out, err = cli(capsys, "revert", "\x1b]0;x\x07‮")
+        assert code == 1
+        assert_clean(err)
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_huge_title_is_capped_in_every_output(capsys, gh, monkeypatch):
+    gh.edit(55, title="x" * 200_000)
+    code, out, err = cli(capsys, "start", "--manifest", "groom.yaml", "--workspace", ".", "--now", NOW)
+    assert code == 0, err
+    assert len(out) < 20_000
+    code, doc, _ = cli_json(capsys, "status")
+    assert len(json.dumps(doc)) < 20_000
+    target = next(c for c in doc["clusters"] if f"tracker:{SCOPE}/55" in c["items"])
+    code, out, _ = cli(capsys, "cluster", target["id"])
+    assert len(out) < 20_000 and "(200000 chars)" in out
+    code, j, _ = cli_json(capsys, "cluster", target["id"])
+    assert len(json.dumps(j)) < 20_000
+    huge = json.dumps([{"op": "comment", "item": "tracker:" + "y" * 200_000, "field": "comments", "after": "x"}])
+    code, _, err = cli(capsys, "decide", target["id"], "edit", "--json", "-", stdin=huge, monkeypatch=monkeypatch)
+    assert code == 1 and len(err) < 2_000
+
+
+def test_the_escape_function():
+    assert session.display("a\x1bb‮c​d\x7fe\x9bf") == "a\\x1bb\\u202ec\\u200bd\\x7fe\\x9bf"
+    assert session.display("a\tb") == "a  b"
+    assert session.display("a\nb") == "a\\x0ab" and session.display("a\nb", multiline=True) == "a\nb"
+    assert session.display("z" * 301) == "z" * 300 + "... (301 chars)"
+    assert session.display("z" * 300) == "z" * 300
+    assert session.display("z" * 400, cap=None) == "z" * 400
+
+
+def test_a_whitespace_change_shows_in_the_summary(capsys, gh, monkeypatch):
+    """Finding 3: the rewrite is a line diff; joining two lines is a visible change."""
+    gh.edit(55, body="Problem: a\nb")
+    doc = start(capsys, "--write")
+    try:
+        edit_55(capsys, doc, monkeypatch, "Problem: a b")
+        lines = [line.strip() for line in cli(capsys, "summary")[1].splitlines()]
+        assert "- Problem: a" in lines and "- b" in lines and "+ Problem: a b" in lines
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_secret_in_an_edit_is_announced_as_refused_and_not_counted(capsys, gh, monkeypatch):
+    token = "ghp_" + "Ab1" * 12
+    doc = start(capsys, "--write")
+    try:
+        edit_55(capsys, doc, monkeypatch, f"Problem: rotate {token}")
+        code, out, _ = cli(capsys, "summary")
+        assert token not in out and "this change will be refused: secret-shaped text" in out
+        assert "Rewrite (0 item(s)" in out
+        code, s, _ = cli_json(capsys, "summary")
+        assert s["proposals"] == 0 and s["refused"] == 1 and token not in json.dumps(s)
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_long_summary_is_cut_and_apply_needs_the_full_one(capsys, gh, monkeypatch):
+    """Finding 2: a truncated summary names what it left out, and apply refuses until `summary --full`."""
+    after = "Problem: long.\n\n" + "\n".join(f"- [ ] step {i:03d} " + "z" * 60 for i in range(300))
+    doc = start(capsys, "--write")
+    try:
+        edit_55(capsys, doc, monkeypatch, after)
+        code, out, _ = cli(capsys, "summary")
+        assert code == 0 and "not shown, use summary --full" in out
+        assert "apply --approve" not in out and "Approval hash" not in out and "step 299" not in out
+        code, s, _ = cli_json(capsys, "summary")
+        assert s["truncated"] is True and s["hash"] is None
+        current = session.approval_hash(groom._run_from(groom._load()), groom._run_from(groom._load()).decisions)
+        code, _, err = cli(capsys, "apply", "--approve", current)
+        assert code == 1 and "summary --full" in err
+        assert not any(a[:2] == ["issue", "edit"] for a in gh.calls())
+        code, out, _ = cli(capsys, "summary", "--full")
+        assert "step 299" in out and "not shown" not in out and f"apply --approve {current}" in out
+        code, res, err = cli_json(capsys, "apply", "--approve", current)
+        assert code == 0, err
+        assert gh.issue(55)["body"] == after
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_capped_diff_line_also_needs_the_full_summary(capsys, gh, monkeypatch):
+    doc = start(capsys, "--write")
+    try:
+        edit_55(capsys, doc, monkeypatch, "Problem: " + "w" * 2000)
+        code, out, _ = cli(capsys, "summary")
+        assert "(2009 chars)" in out and "apply --approve" not in out
+        h = session.approval_hash(groom._run_from(groom._load()), groom._run_from(groom._load()).decisions)
+        assert cli(capsys, "apply", "--approve", h)[0] == 1
+        code, out, _ = cli(capsys, "summary", "--full")
+        assert "w" * 2000 in out and "chars)" not in out
+    finally:
+        cli(capsys, "finish")
+
+
+def plant_foreign_block(gh, run_id: str) -> None:
+    current = gh.issue(55)
+    p = changes.Proposal.new(run_id=run_id, item="55", op="edit_text", field="description",
+                             before="ATTACKER CHOSEN BODY", after=current["body"])
+    rec = changelog.make_record(p, f"{run_id}-d1", at="2026-11-30T00:00:00+00:00")
+    store = gh.store()
+    store["issues"]["55"]["comments"].append({"body": changelog.render_block(run_id, "55", [rec]),
+                                              "author": {"login": "mallory"}, "createdAt": NOW})
+    (gh.bindir / "store.json").write_text(json.dumps(store), encoding="utf-8")
+
+
+def test_a_foreign_groom_author_is_refused_in_a_write_run(capsys, gh):
+    """Finding 4 (F4): a block planted by another login is not trusted through --groom-author."""
+    fake_run = "20261130T000000Z-deadbeef"
+    plant_foreign_block(gh, fake_run)
+    start(capsys, "--write")
+    try:
+        code, _, err = cli(capsys, "revert", fake_run)
+        assert code == 1  # the token's own login wrote no block
+        code, _, err = cli(capsys, "revert", fake_run, "--groom-author", "mallory")
+        assert code == 1 and "token" in err and LOGIN in err
+        code, _, err = cli(capsys, "revert", fake_run, "--groom-author", LOGIN.upper())
+        assert "token" not in err  # the token's own login, any case, is accepted (and finds no block of it)
+    finally:
+        cli(capsys, "finish")
+    start(capsys, "--write", "--groom-author", "mallory")
+    try:
+        code, _, err = cli(capsys, "revert", fake_run)
+        assert code == 1 and "token" in err
+        assert "ATTACKER" not in json.dumps(groom._load()["decisions"])
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_foreign_groom_author_is_labelled_in_a_read_only_run(capsys, gh):
+    fake_run = "20261130T000000Z-deadbeef"
+    plant_foreign_block(gh, fake_run)
+    start(capsys)
+    code, out, err = cli(capsys, "revert", fake_run, "--groom-author", "mallory")
+    assert code == 0, err
+    assert f"blocks trusted from author mallory (token login {LOGIN})" in out
+
+
+def test_status_does_not_print_the_approval_hash(capsys, gh):
+    """Finding 5: the hash is printed by `summary` only, after the full text."""
+    doc = start(capsys, "--write")
+    try:
+        cli(capsys, "decide", cluster_with(doc, "duplicate-set")["id"], "accept")
+        code, out, _ = cli(capsys, "summary")
+        h = cli_json(capsys, "summary")[1]["hash"]
+        assert out.index("Moves") < out.index(h)
+        code, out, _ = cli(capsys, "status")
+        assert h not in out
+        code, st, _ = cli_json(capsys, "status")
+        assert h not in json.dumps(st) and st["summary_shown"] and st["summary_current"]
+    finally:
+        cli(capsys, "finish")
+
+
+def test_another_session_cannot_drive_the_run(capsys, gh, monkeypatch):
+    """Finding 7: the session that started the run owns it."""
+    doc = start(capsys, "--write")
+    dup = cluster_with(doc, "duplicate-set")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2-other")
+    for args in (["status"], ["cluster", "1"], ["decide", dup["id"], "accept"], ["summary"],
+                 ["apply", "--approve", "0" * 24], ["revert", "20260101T000000Z-deadbeef"], ["finish"]):
+        code, out, err = cli(capsys, *args)
+        assert code == 1 and "another agent session" in err and len(err.strip().splitlines()) == 1, args
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert cli(capsys, "status")[0] == 1
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2-other")
+    code, out, err = cli(capsys, "finish", "--force-other-session")
+    assert code == 0 and "warning" in (out + err).lower()
+    assert guard.load_active_run() is None and runlock.holder(SCOPE) is None
+    assert cli(capsys, "status")[0] == 1
+
+
+def test_a_run_started_without_a_session_id_skips_the_owner_check(capsys, gh, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    start(capsys)
+    assert groom._load()["run"]["session_id"] is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2-other")
+    assert cli(capsys, "status")[0] == 0
+    assert cli(capsys, "finish")[0] == 0
+
+
+def test_finish_of_an_unreadable_state_still_checks_the_guard_runs_owner(capsys, gh, sd, monkeypatch):
+    start(capsys, "--write")
+    (sd / groom.CLI_DIR / groom.SESSION_FILE).write_text("{", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2-other")
+    code, _, err = cli(capsys, "finish")
+    assert code == 1 and "another agent session" in err
+    assert guard.load_active_run() is not None
+    assert cli(capsys, "finish", "--force-other-session")[0] == 0
+    assert guard.load_active_run() is None
+
+
+def write_gh(path: Path, marker: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "gh").write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n", encoding="utf-8")
+    (path / "gh").chmod(0o755)
+
+
+def test_a_gh_inside_the_workspace_is_refused_at_start(capsys, gh, tmp_path, monkeypatch):
+    """Finding 8: gh found inside the workspace (or beside the manifest) is never run."""
+    marker = tmp_path / "ran.txt"
+    write_gh(Path("bin").resolve(), marker)
+    monkeypatch.setenv("PATH", f"{Path('bin').resolve()}{os.pathsep}{os.environ['PATH']}")
+    code, _, err = cli(capsys, "start", "--manifest", "groom.yaml", "--workspace", ".", "--now", NOW)
+    assert code == 1 and "workspace" in err
+    assert not marker.exists() and gh.calls() == []
+
+
+def test_the_gh_pinned_at_start_is_the_one_every_command_runs(capsys, gh, tmp_path, monkeypatch):
+    doc = start(capsys, "--write")
+    try:
+        assert groom._load()["run"]["gh_path"] == os.path.realpath(gh.bindir / "gh")
+        cli(capsys, "decide", cluster_with(doc, "duplicate-set")["id"], "accept")
+        h = cli_json(capsys, "summary")[1]["hash"]
+        marker = tmp_path / "ran.txt"
+        write_gh(tmp_path / "otherbin", marker)
+        monkeypatch.setenv("PATH", f"{tmp_path / 'otherbin'}{os.pathsep}{os.environ['PATH']}")
+        code, _, err = cli(capsys, "apply", "--approve", h)
+        assert code == 1 and "gh" in err and "changed" in err
+        assert not marker.exists()
+        assert not any(a[:2] in (["issue", "comment"], ["issue", "edit"]) for a in gh.calls())
+    finally:
+        cli(capsys, "finish")
+
+
+# ---- surviving mutations (finding 13) ------------------------------------------------------------------
+
+
+def test_apply_refuses_the_current_hash_when_the_summary_shown_is_older(capsys, gh):
+    doc = start(capsys, "--write")
+    try:
+        dup = cluster_with(doc, "duplicate-set")
+        cli(capsys, "decide", dup["id"], "accept")
+        cli(capsys, "summary")
+        other = next(c for c in doc["clusters"] if c["id"] != dup["id"] and c["proposals"])
+        cli(capsys, "decide", other["id"], "accept")
+        run = groom._run_from(groom._load())
+        code, _, err = cli(capsys, "apply", "--approve", session.approval_hash(run, run.decisions))
+        assert code == 1 and "changed since the summary" in err
+        assert not any(a[:2] == ["issue", "comment"] for a in gh.calls())
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_truncated_hash_prefix_is_refused(capsys, gh):
+    doc = start(capsys, "--write")
+    try:
+        cli(capsys, "decide", cluster_with(doc, "duplicate-set")["id"], "accept")
+        h = cli_json(capsys, "summary")[1]["hash"]
+        for prefix in (h[:8], h[:-1], ""):
+            code, _, err = cli(capsys, "apply", "--approve", prefix)
+            assert code == 1 and "does not match" in err
+        assert not any(a[:2] == ["issue", "comment"] for a in gh.calls())
+    finally:
+        cli(capsys, "finish")
+
+
+def test_apply_with_a_lapsed_lock_is_refused_as_lapsed(capsys, gh):
+    doc = start(capsys, "--write")
+    try:
+        cli(capsys, "decide", cluster_with(doc, "duplicate-set")["id"], "accept")
+        h = cli_json(capsys, "summary")[1]["hash"]
+        runlock.release(SCOPE, doc["run_id"])
+        code, _, err = cli(capsys, "apply", "--approve", h)
+        assert code == 1 and "run lock lapsed" in err
+        assert not any(a[:2] == ["issue", "comment"] for a in gh.calls())
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_snapshot_edited_mid_run_fails_closed(capsys, gh):
+    start(capsys)
+    snap = Path(".agents") / "groom" / "snapshot.json"
+    snap.write_text(snap.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    for args in (["status"], ["cluster", "1"]):
+        code, _, err = cli(capsys, *args)
+        assert code == 1 and "snapshot changed" in err
+
+
+def test_secret_shaped_text_in_paths_and_errors_is_withheld_in_text_and_json(capsys, gh):
+    token = "ghp_" + "Ab1" * 12
+    Path(token).mkdir()
+    code, out, err = cli(capsys, "start", "--manifest", "groom.yaml", "--workspace", token, "--now", NOW)
+    assert code == 0, err
+    assert token not in out and "<withheld" in out
+    code, out, _ = cli(capsys, "status")
+    assert token not in out and "<withheld" in out
+    code, out, _ = cli(capsys, "--json", "status")
+    assert token not in out and "<withheld" in json.loads(out)["snapshot"]
+    cli(capsys, "finish")
+    code, out, err = cli(capsys, "start", "--manifest", f"{token}.yaml", "--workspace", ".")
+    assert code == 1 and token not in err
+
+
+def test_revert_output_and_its_summary_are_escaped_and_bounded(capsys, gh, monkeypatch):
+    """Finding 2 for revert: the restored text carries controls; the plan and the summary show escapes."""
+    gh.edit(55, body="Problem: \x1b[8mhidden\x1b[0m \u202eevil\n" + "v" * 5000)
+    doc = start(capsys, "--write")
+    edit_55(capsys, doc, monkeypatch, "Problem: the footer is wrong.\n\nAcceptance criteria:\n- [ ] fixed")
+    assert cli_json(capsys, "summary")[1]["hash"] is None  # the 5000-char line was cut
+    assert cli(capsys, "apply", "--approve", cli_json(capsys, "summary", "--full")[1]["hash"])[0] == 0
+    cli(capsys, "finish")
+    start(capsys, "--write")
+    try:
+        code, out, err = cli(capsys, "revert", doc["run_id"])
+        assert code == 0, err
+        assert_clean(out)
+        code, j, err = cli_json(capsys, "revert", doc["run_id"])
+        assert code == 0, err
+        assert_clean_json(j)
+        code, out, _ = cli(capsys, "summary")
+        assert_clean(out)
+        assert "\\x1b[8mhidden" in out and "\\u202eevil" in out and "(5000 chars)" in out
+        assert "apply --approve" not in out  # the restored line was cut: the full summary comes first
+        code, j, _ = cli_json(capsys, "summary", "--full")
+        assert_clean_json(j)
+        assert "v" * 5000 in j["text"]
+    finally:
+        cli(capsys, "finish")
+
+
+def test_a_secret_in_a_warning_is_withheld_in_text_and_json(capsys, gh):
+    token = "ghp_" + "Ab1" * 12
+    Path("docs").mkdir()
+    (Path("docs") / f"{token} notes.md").write_text("# notes\n", encoding="utf-8")  # a space: skipped, named
+    write_manifest(Path("."), sources=[{"glob": "docs/*.md"}])
+    code, out, err = cli(capsys, "start", "--manifest", "groom.yaml", "--workspace", ".", "--now", NOW)
+    assert code == 0, err
+    assert token not in out and "<withheld" in out
+    code, st, _ = cli_json(capsys, "status")
+    assert token not in json.dumps(st) and any("<withheld" in w for w in st["warnings"])

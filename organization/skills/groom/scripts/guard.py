@@ -85,9 +85,14 @@ DEFAULT_TTL = 8 * 3600
 DEFAULT_READ_TTL = 600
 HOOK_SOURCE = "hook"
 SESSION_SOURCE = "session"
-# Read-set sources that unlock a write: the hook saw the agent's read, or the session's own executor
-# ran it (`record_session_read`). Anything else, `record_read`'s default included, unlocks nothing.
+# Read-set sources that may unlock a write: the hook saw the agent's read, or the session's own executor
+# ran it (`record_session_read`). Anything else, `record_read`'s default included, unlocks nothing. Each
+# channel trusts its own reads only: the hook passes `trusted_sources=(HOOK_SOURCE,)` and the executor
+# `(SESSION_SOURCE,)`, so a read the executor made never unlocks a write the agent runs itself.
 TRUSTED_READ_SOURCES = (HOOK_SOURCE, SESSION_SOURCE)
+# Placeholders that name an item of the tracker: in a `gh` form each binds only an `item_pattern` match
+# (a bare issue number for GitHub, never a URL or an `owner/repo#n` reference).
+_ITEM_REFS = ("item", "parent")
 
 # Words that mark a tool or a `gh` verb as destructive: never allowed, always in the deny rules.
 DESTRUCTIVE_WORDS = frozenset(
@@ -264,7 +269,7 @@ def _match_token(form: str, actual: str, item_rx: re.Pattern[str], bound: dict[s
     """Match one template word; whole placeholders bind any word, embedded ones a slash-free part."""
     name = placeholder(form)
     if name is not None:
-        if name == "item" and not item_rx.fullmatch(actual):
+        if name in _ITEM_REFS and not item_rx.fullmatch(actual):
             return False
         pairs = [(name, actual)]
     elif "{" in form:
@@ -470,8 +475,12 @@ def _scope_of(bound: Mapping[str, Any], run_state: Mapping[str, Any]) -> tuple[s
 
 
 def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mapping[str, Any] | None, *,
-           now: datetime | None = None) -> dict[str, Any]:
-    """Guard decision for one planned call. `profile` is a validated profile; `run_state` a run dict or None."""
+           now: datetime | None = None, trusted_sources: tuple[str, ...] = TRUSTED_READ_SOURCES) -> dict[str, Any]:
+    """Guard decision for one planned call. `profile` is a validated profile; `run_state` a run dict or None.
+    `trusted_sources` are the read-set sources that unlock a write on this channel: the hook passes
+    `(HOOK_SOURCE,)`, the session's gh executor `(SESSION_SOURCE,)`; the default (both, never any other)
+    is for the change engine's own pre-check, which the executor or the hook repeats on the real call."""
+    trusted = tuple(s for s in trusted_sources if s in TRUSTED_READ_SOURCES)
     now = now or _now()
     active = _is_active(run_state, now)
     transport = call.get("transport") if isinstance(call, Mapping) else None
@@ -503,7 +512,7 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
         return _deny("mirror-readonly", f"{op}: item {_safe(bare)} is a synced mirror")
     item_rx = re.compile(profile.get("item_pattern", "^$"))
     entry = (run_state.get("read_set") or {}).get(key)
-    if not item_rx.fullmatch(bare) or not isinstance(entry, Mapping) or entry.get("source") not in TRUSTED_READ_SOURCES:
+    if not item_rx.fullmatch(bare) or not isinstance(entry, Mapping) or entry.get("source") not in trusted:
         return _deny("read-before-write", f"{op}: item {_safe(bare)} was not read in this run")
     if "version" in bound and str(bound["version"]) != str(entry.get("version")):
         return _deny("stale-version", f"{op}: item {_safe(bare)} changed since it was read; read it again")
@@ -744,7 +753,7 @@ def record_read(run_id: str, key: str, version: Any, *, state_dir: str | os.Path
     """Add a read (scope-qualified key, the version seen, when, by whom) to a live run's read-set.
 
     Internal: the hook's PostToolUse path records with `source="hook"` and `record_session_read` with
-    `source="session"`; only those two unlock a write (`TRUSTED_READ_SOURCES`).
+    `source="session"`; only those two unlock a write (`TRUSTED_READ_SOURCES`), each on its own channel.
     """
     now = now or _now()
 
@@ -1017,7 +1026,7 @@ def hook_main(stdin_text: str, env: Mapping[str, str] | None = None) -> str:
     call = planned_call_from_hook(tool_name, tool_input, run)
     if call is None:
         return ""
-    verdict = decide(call, run["profile"], run)
+    verdict = decide(call, run["profile"], run, trusted_sources=(HOOK_SOURCE,))  # the agent's own reads only
     return "" if verdict["decision"] == "allow" else _deny_output(verdict["rule"], verdict["detail"])
 
 

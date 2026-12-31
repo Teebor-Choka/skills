@@ -1033,3 +1033,33 @@ def test_transport_pick_is_mcp_first_then_gh(profile):
     with pytest.raises(pf.ProfileError) as exc:
         pf.pick_transport(profile, server=SERVER, connected_servers=set(), gh_ready=False)
     assert "MCP server 'github'" in str(exc.value) and "gh" in str(exc.value)
+
+
+# ---- the gh `--parent` value is pinned to the item pattern ---------------------------------------------
+
+
+def _verified_gh_set_parent() -> dict:
+    """The profile as it will be once the gh parent form is verified: `unverified` dropped."""
+    doc = copy.deepcopy(pf.load_profile(PROFILE_PATH))
+    gh = guard.transport_of(doc, "gh")
+    gh["ops"]["set_parent"].pop("unverified", None)
+    return pf.validate_profile(doc)
+
+
+@pytest.mark.parametrize("value", [f"https://tracker.example.org/{SCOPE}/issues/7", f"{SCOPE}#7", "#7", "7 ", "-7", "../7"])
+def test_the_gh_parent_value_is_a_bare_issue_number(value):
+    profile = _verified_gh_set_parent()
+    argv = ["gh", "issue", "edit", "5", "--repo", SCOPE, "--parent", value]
+    op, _, verdict = guard.classify({"transport": "gh", "argv": argv}, profile)
+    assert op is None and verdict and verdict["decision"] == "deny"
+
+
+def test_a_bare_parent_number_classifies_as_set_parent():
+    profile = _verified_gh_set_parent()
+    argv = ["gh", "issue", "edit", "5", "--repo", SCOPE, "--parent", "7"]
+    op, bound, verdict = guard.classify({"transport": "gh", "argv": argv}, profile)
+    assert verdict is None and op == "set_parent" and bound["parent"] == "7"
+
+
+def test_the_shipped_gh_parent_form_stays_unverified():
+    assert guard.transport_of(pf.load_profile(PROFILE_PATH), "gh")["ops"]["set_parent"]["unverified"] is True

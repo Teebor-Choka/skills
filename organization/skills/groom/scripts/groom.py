@@ -4,15 +4,17 @@
     groom.py start --manifest M --workspace W [--write] [--connected-server NAME ...]
     groom.py cluster ID|N
     groom.py decide ID|N accept|skip|ask-later     groom.py decide ID|N edit --json -   (proposals on stdin)
-    groom.py summary                               groom.py apply --approve HASH
+    groom.py summary [--full]                      groom.py apply --approve HASH
     groom.py status                                groom.py revert RUN_ID [--groom-author LOGIN]
-    groom.py finish
+    groom.py finish [--force-other-session]
 
 `--json` before the command prints JSON instead of text. A refusal exits 1 with one line on stderr, a
 usage error 2. The run lives in `<guard state dir>/cli/session.json` between commands, so no command
 line names the state directory or a run file (the hook denies those). Only the `gh` transport runs
 live (`session.GhExecutor`); an MCP transport is refused until the step protocol exists. Output shows
-item titles and flag evidence only, with secret-shaped lines withheld. See `references/dialog.md`.
+item titles and flag evidence only, with secret-shaped lines withheld and every control, bidi and
+zero-width character escaped (`session.display`), text and `--json` alike. The session that ran `start`
+owns the run: other sessions are refused. See `references/dialog.md`.
 Stdlib plus PyYAML only.
 """
 
@@ -51,7 +53,15 @@ LOCK_WAIT = 30.0  # seconds a command waits for another one to finish
 MAX_STDIN = 1024 * 1024
 WITHHELD = "<withheld: secret-shaped text>"
 NO_RUN = "no active run: start one with `start`"
-CORRUPT = "no active run: the saved run state is unreadable or was changed outside groom; run `finish`, then `start`"
+# session.json carries a digest: an integrity check (a half-written or hand-edited file), not tamper
+# protection; code that can run anything can recompute it (adapter-contract.md, Limits).
+CORRUPT = ("no active run: the saved run state is inconsistent or was changed outside groom; run `finish`, "
+           "then `start`")
+ERROR_CAP = 1000  # characters of the one error line
+NOT_OWNER = ("groom run {run} belongs to another agent session; only the session that started it drives it "
+             "(`finish --force-other-session` ends the run of a session that is gone)")
+CUT = ("The summary was cut short: run `summary --full` and show all of it to the human before asking for "
+       "approval; apply refuses until then.")
 NOT_LIVE = ("the {t} transport is not live yet: its calls must be made by the agent's own tools so the hook can "
             "record the reads, and that step protocol is an open item; only gh runs live (read-only and write)")
 STATUS_SITE = ("status site: build the atlas IR for this workspace, start the status site with --atlas-ir set to "
@@ -68,12 +78,15 @@ class Refused(Exception):
 
 
 def _clean(text: Any) -> str:
-    return "\n".join(WITHHELD if secretscan.scan_text(line) else line for line in str(text).splitlines())
+    """Printed text: a secret-shaped line withheld, every other line escaped (`session.display`). Split
+    on `\\n` only, so a `\\r` or a separator in tracker text shows as an escape, not as a line break."""
+    return "\n".join(WITHHELD if secretscan.scan_text(line) else session.display(line, cap=None)
+                     for line in str(text).split("\n"))
 
 
 def _clean_obj(value: Any) -> Any:
     if isinstance(value, str):
-        return WITHHELD if secretscan.scan_text(value) else value
+        return WITHHELD if secretscan.scan_text(value) else session.display(value, cap=None, multiline=True)
     if isinstance(value, Mapping):
         return {k: _clean_obj(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -198,7 +211,7 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
         run = session.Run(
             mode=r["mode"], run_id=r["run_id"], manifest=manifest, profile=profile, transport=r["transport"],
             workspace=Path(r["workspace"]), state_dir=None, scope=tuple(r["scope"]), server=r["server"],
-            self_check_ok=r["self_check_ok"], now=r["now"], groom_author=r["groom_author"],
+            self_check_ok=r["self_check_ok"], now=r["now"], groom_author=r["groom_author"], gh_path=r["gh_path"],
             steps=list(state["steps"]), decisions=[_decision_in(d) for d in state["decisions"]],
             warnings=list(state["warnings"]))
     except Refused:
@@ -206,7 +219,7 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Refused(CORRUPT) from None
     run.state.update(items=dict(state["items"]), analysis=analysis, decision_seq=state["decision_seq"],
-                     collect=state["collect"])
+                     collect=state["collect"], session_id=r["session_id"])
     if state["summary"]:
         run.state["summary"] = list(state["summary"]["ids"])
     return run
@@ -221,7 +234,8 @@ def _state_of(run: session.Run, *, summary: Mapping[str, Any] | None, last_apply
                 "manifest_digest": _file_digest(run.manifest.path), "profile_digest": _digest(run.profile),
                 "workspace": str(run.workspace.resolve()),
                 "transport": run.transport, "server": run.server, "scope": list(run.scope),
-                "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author},
+                "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author,
+                "gh_path": run.gh_path, "session_id": run.state.get("session_id")},
         "steps": list(run.steps), "warnings": list(dict.fromkeys(run.warnings)),
         "items": run.state["items"], "analysis": analysis,
         "decisions": [_decision_out(d) for d in run.decisions],
@@ -241,6 +255,24 @@ def _persist(run: session.Run, state: Mapping[str, Any], **changed: Any) -> None
 
 
 # ---- helpers --------------------------------------------------------------------------------------------
+
+
+def _session_id() -> str | None:
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+
+
+def _check_owner(run_id: Any, owner: Any) -> None:
+    """The session that started the run drives it; a run started without a session id has no owner."""
+    if owner and _session_id() != owner:
+        raise Refused(NOT_OWNER.format(run=run_id))
+
+
+def _open() -> tuple[dict[str, Any], session.Run]:
+    """The saved state and its run, for the session that owns it."""
+    state = _load()
+    r = state["run"]
+    _check_owner(r.get("run_id"), r.get("session_id"))
+    return state, _run_from(state)
 
 
 def _keep_lock(run: session.Run) -> None:
@@ -269,7 +301,7 @@ def _find_cluster(run: session.Run, ref: str) -> dict[str, Any]:
 
 
 def _cluster_rows(run: session.Run) -> list[dict[str, Any]]:
-    return [{"n": n, "id": c["id"], "type": c["type"], "title": c.get("title") or c["id"],
+    return [{"n": n, "id": c["id"], "type": c["type"], "title": session._safe(c.get("title") or c["id"]),
              "items": [i["id"] for i in c.get("items", [])], "proposals": len(c.get("proposals", []))}
             for n, c in enumerate(_clusters(run), start=1)]
 
@@ -307,6 +339,10 @@ def _one_line(err: BaseException) -> str:
     return " ".join(str(err).split())
 
 
+def _warnings(run: session.Run) -> list[str]:
+    return [session._safe(w) for w in dict.fromkeys(run.warnings)]
+
+
 # ---- commands -------------------------------------------------------------------------------------------
 
 
@@ -331,7 +367,14 @@ def cmd_start(args: argparse.Namespace) -> None:
         profile = tracker_profile.load_profile(Path(session.ADAPTERS_DIR) / f"{tracker['profile']}.yaml")
     except (manifest_mod.ManifestError, tracker_profile.ProfileError) as err:
         raise Refused(_one_line(err)) from None
-    ready = "gh" in tracker["transports"] and session.gh_ready()
+    gh_path, ready = None, False
+    if "gh" in tracker["transports"]:
+        try:
+            gh_path = session.resolve_gh(refuse_under=(Path(args.workspace), Path(args.manifest).resolve().parent))
+        except session.SessionError as err:
+            if err.rule != "gh-missing":
+                raise Refused(_one_line(err)) from None
+        ready = gh_path is not None and session.gh_ready(exe=gh_path)
     try:
         transport = tracker_profile.pick_transport(profile, server=tracker.get("server"),
                                                    connected_servers=args.connected_server, gh_ready=ready,
@@ -344,10 +387,11 @@ def cmd_start(args: argparse.Namespace) -> None:
         run = session.prepare_run(args.manifest, mode=mode, workspace=args.workspace,
                                   connected_servers=args.connected_server, gh_ready_fn=lambda: ready,
                                   live_tools=None if args.skip_self_check else [],
-                                  session_id=os.environ.get("CLAUDE_CODE_SESSION_ID") or None, now=args.now,
-                                  groom_author=args.groom_author)
+                                  session_id=_session_id(), now=args.now, groom_author=args.groom_author,
+                                  gh_path=gh_path)
     except (session.SessionError, manifest_mod.ManifestError, tracker_profile.ProfileError) as err:
         raise Refused(_one_line(err)) from None
+    run.state["session_id"] = _session_id()
     try:
         path = _rebuild(run, session.GhExecutor(run))
         _save(_state_of(run, summary=None, last_apply=None, snapshot_path=path))
@@ -358,7 +402,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         raise
     counts = _counts(run)
     rows = _cluster_rows(run)
-    warnings = list(dict.fromkeys(run.warnings))
+    warnings = _warnings(run)
     lines = [f"groom run {run.run_id} started: mode {run.mode}, transport {run.transport}, scope {run.project}",
              f"items: {counts['items']} read in {counts['pages']} page(s)"
              + (" (budget reached: part of the scope only)" if counts["truncated"] else "")
@@ -372,8 +416,7 @@ def cmd_start(args: argparse.Namespace) -> None:
 
 
 def cmd_cluster(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     _keep_lock(run)
     cluster = _find_cluster(run, args.id)
     text = session.present(run, cluster)
@@ -397,8 +440,7 @@ def _edit_payload(args: argparse.Namespace) -> tuple[str, list[dict[str, Any]]]:
 
 
 def cmd_decide(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     _keep_lock(run)
     cluster = _find_cluster(run, args.id)
     if args.answer != "edit" and args.payload is not None:
@@ -419,26 +461,38 @@ def cmd_decide(args: argparse.Namespace) -> None:
 
 
 def cmd_summary(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     _keep_lock(run)
-    text = session.approval_summary(run, run.decisions)
+    session.approval_summary(run, run.decisions)  # the step and the ids apply_decisions checks
+    text, facts = session.render_summary(run, run.decisions, full=args.full)
     digest = session.approval_hash(run, run.decisions)
-    _persist(run, state, summary={"ids": list(run.state["summary"]), "hash": digest})
-    lines = [text, f"Approval hash: {digest}"]
-    if run.mode == "write":
-        lines.append(f"Apply exactly this batch, once the human approved it: apply --approve {digest}")
-    _emit(args, "\n".join(lines), {"text": text, "hash": digest, "proposals": _pending(run), "mode": run.mode})
+    complete = args.full or not facts["truncated"]
+    _persist(run, state, summary={"ids": list(run.state["summary"]), "hash": digest,
+                                  "truncated": facts["truncated"], "full_shown": bool(args.full)})
+    # the hash comes only after the whole text: the human approves what was shown, all of it
+    lines = [text]
+    if complete:
+        lines.append(f"Approval hash: {digest}")
+        if run.mode == "write":
+            lines.append(f"Apply exactly this batch, once the human approved it: apply --approve {digest}")
+    else:
+        lines.append(CUT)
+    _emit(args, "\n".join(lines), {"text": text, "hash": digest if complete else None, "mode": run.mode,
+                                   "proposals": facts["approvable"], "refused": facts["refused"],
+                                   "hidden": facts["hidden"], "truncated": facts["truncated"],
+                                   "full": bool(args.full)})
 
 
 def cmd_apply(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     if run.mode != "write":
         raise Refused("read-only run: nothing is written; start a write run (`start --write`) to apply")
     shown = state["summary"]
     if not shown:
         raise Refused("show the summary first; apply takes the hash it prints")
+    if shown.get("truncated") and not shown.get("full_shown"):
+        raise Refused("the summary shown was cut short; run `summary --full`, show all of it to the human, "
+                      "then apply its hash")
     current = session.approval_hash(run, run.decisions)
     if not hmac.compare_digest(str(shown["hash"]), current):
         raise Refused("the batch changed since the summary was shown; run `summary` again and approve the new hash")
@@ -470,21 +524,20 @@ def cmd_apply(args: argparse.Namespace) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     shown = state["summary"]
     current = session.approval_hash(run, run.decisions)
     fresh = runlock.is_fresh(run.project, run.run_id) if run.mode == "write" else None
     rows = _cluster_rows(run)
+    # no hash here: `summary` prints it after the text the human approves
     doc = {"run_id": run.run_id, "mode": run.mode, "transport": run.transport, "scope": list(run.scope),
            "counts": _counts(run), "clusters": rows, "decisions": len(run.decisions), "pending": _pending(run),
-           "summary_hash": shown["hash"] if shown else None,
-           "summary_current": bool(shown) and shown["hash"] == current, "lock_fresh": fresh,
-           "last_apply": state["last_apply"], "snapshot": str(_snapshot_path(run)),
-           "warnings": list(state["warnings"])}
+           "summary_shown": bool(shown), "summary_current": bool(shown) and shown["hash"] == current,
+           "lock_fresh": fresh, "last_apply": state["last_apply"], "snapshot": str(_snapshot_path(run)),
+           "warnings": [session._safe(w) for w in state["warnings"]]}
     lines = [f"groom run {run.run_id}: mode {run.mode}, transport {run.transport}, scope {run.project}",
              f"decisions: {doc['decisions']}, pending proposal(s): {doc['pending']}",
-             "summary: " + ("not shown" if not shown else shown["hash"]
+             "summary: " + ("not shown" if not shown else "shown"
                             + ("" if doc["summary_current"] else " (stale: the batch changed; show it again)"))]
     if run.mode == "write":
         lines.append(f"run lock: {'fresh' if fresh else 'lapsed; finish and start again'}")
@@ -495,8 +548,7 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def cmd_revert(args: argparse.Namespace) -> None:
-    state = _load()
-    run = _run_from(state)
+    state, run = _open()
     _keep_lock(run)
     if len(run.scope) != 1:
         raise Refused("revert takes a run with one scope entry; item keys mean nothing across repos")
@@ -505,7 +557,24 @@ def cmd_revert(args: argparse.Namespace) -> None:
     except changelog.ChangeLogError:
         raise Refused("revert refused: that is not a run id") from None
     author = args.groom_author or run.groom_author
-    if not has_log and not author:
+    label = None
+    if author:
+        # an override names whose comment blocks are trusted: in a write run only the token's own login
+        try:
+            login = session.GhExecutor(run).whoami()
+        except session.SessionError as err:
+            if run.mode == "write":
+                raise Refused(f"revert refused: the token's login is unknown ({err}), so --groom-author "
+                              "cannot be checked") from None
+            login = None
+        if run.mode == "write" and author.casefold() != login.casefold():
+            raise Refused(f"revert refused: groom author {session._safe(author)} is not the token's login {login}; "
+                          "a write run trusts only blocks the token's own login wrote")
+        if run.mode == "write":
+            author = login  # the login as the tracker spells it
+        else:
+            label = f"blocks trusted from author {session._safe(author)} (token login {login or 'unknown'})"
+    elif not has_log:
         try:
             author = session.GhExecutor(run).whoami()
         except session.SessionError as err:
@@ -531,38 +600,56 @@ def cmd_revert(args: argparse.Namespace) -> None:
     lines = [f"revert of run {args.run_id} planned as decision {decision['decision_id']}: "
              f"{len(plan.proposals)} proposal(s); `summary`, then `apply --approve HASH`"
              + ("" if run.mode == "write" else " in a write run")]
-    lines += [f"  {p.item} {p.op} {p.field} ({p.tier})" for p in plan.proposals]
+    if label:
+        lines.append(label)
+    safe = session._safe
+    lines += [f"  {safe(p.item)} {safe(p.op)} {safe(p.field)} ({p.tier})" for p in plan.proposals]
     lines.append(f"by hand ({len(manual)}):" if manual else "by hand: nothing")
-    lines += [f"  {m['item']} {m['op'] or '-'} {m['field'] or '-'}: {m['reason']}" for m in manual]
-    lines += [f"note: {n}" for n in plan.notes]
+    lines += [f"  {safe(m['item'])} {safe(m['op'] or '-')} {safe(m['field'] or '-')}: {safe(m['reason'])}"
+              for m in manual]
+    lines += [f"note: {safe(n)}" for n in plan.notes]
     _emit(args, "\n".join(lines), {
         "run_id": args.run_id, "decision_id": decision["decision_id"],
         "proposals": [{"id": p.id, "item": p.item, "op": p.op, "field": p.field, "tier": p.tier}
                       for p in plan.proposals],
         "manual": [{k: m.get(k) for k in ("item", "op", "field", "reason")} for m in manual],
-        "notes": list(plan.notes)})
+        "notes": [session._safe(n) for n in plan.notes], "trusted_author": label})
 
 
 def cmd_finish(args: argparse.Namespace) -> None:
     """Release the lock and finish the guard run. With missing or unreadable state, a live guard run is
-    finished too: ending a run only takes write access away."""
+    finished too: ending a run only takes write access away. Another session's run is refused unless
+    `--force-other-session` (a session that is gone); that warns and does nothing more than a finish."""
     try:
         r = _load()["run"]
-        run_id, mode, project = r["run_id"], r["mode"], ",".join(r["scope"])
+        run_id, mode, project, owner = r["run_id"], r["mode"], ",".join(r["scope"]), r.get("session_id")
     except (Refused, KeyError, TypeError):
-        run_id = mode = project = None
-    if mode == "write":
-        session._release(project, run_id, None)
-    elif run_id is None:
+        run_id = mode = project = owner = None
+    live = None
+    if run_id is None:
         try:
             live = guard.load_active_run()
         except guard.GuardError:
             live = None
         if live:
-            run_id = live["run_id"]
-            session._release(",".join(live["scope"]), run_id, None)
+            owner = live.get("session_id")
+    held = run_id or (live or {}).get("run_id")
+    warning = None
+    if owner and _session_id() != owner:
+        if not args.force_other_session:
+            raise Refused(NOT_OWNER.format(run=held))
+        warning = (f"warning: groom run {held} belongs to another agent session; finishing it anyway "
+                   "(--force-other-session): its lock is released and its guard run ends")
+    if mode == "write":
+        session._release(project, run_id, None)
+    elif live:
+        run_id = live["run_id"]
+        session._release(",".join(live["scope"]), run_id, None)
     _session_path().unlink(missing_ok=True)
-    _emit(args, f"finished groom run {run_id}" if run_id else "no active run; nothing to finish", {"finished": run_id})
+    text = f"finished groom run {run_id}" if run_id else "no active run; nothing to finish"
+    if warning:
+        print(f"groom: {_clean(warning)}", file=sys.stderr)
+    _emit(args, text, {"finished": run_id, "warning": warning})
 
 
 # ---- entry point ----------------------------------------------------------------------------------------
@@ -592,14 +679,17 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("id")
     d.add_argument("answer", choices=("accept", "skip", "ask-later", "edit"))
     d.add_argument("--json", dest="payload", default=None, metavar="-", help="edit: the proposals as JSON on stdin")
-    sub.add_parser("summary", help="the approval summary and its hash")
+    sm = sub.add_parser("summary", help="the approval summary and its hash")
+    sm.add_argument("--full", action="store_true", help="show every change uncut (needed when the summary is cut)")
     a = sub.add_parser("apply", help="apply exactly the batch the summary showed")
     a.add_argument("--approve", required=True, metavar="HASH")
     sub.add_parser("status", help="where the run stands")
     r = sub.add_parser("revert", help="plan the revert of an earlier run as a decision")
     r.add_argument("run_id")
     r.add_argument("--groom-author", default=None, metavar="LOGIN")
-    sub.add_parser("finish", help="release the lock and end the run")
+    f = sub.add_parser("finish", help="release the lock and end the run")
+    f.add_argument("--force-other-session", action="store_true",
+                   help="finish a run another (gone) agent session started; warns")
     return p
 
 
@@ -616,10 +706,11 @@ def main(argv: list[str] | None = None) -> int:
         with _serialized():
             COMMANDS[args.command](args)
     except Refused as err:
-        print(f"groom: {_clean(_one_line(err))}", file=sys.stderr)
+        print(f"groom: {session.display(_clean(_one_line(err)), cap=ERROR_CAP)}", file=sys.stderr)
         return 1
     except Exception as err:  # noqa: BLE001 - one line, no traceback: messages never quote item text
-        print(f"groom: failed ({type(err).__name__}): {_clean(_one_line(err))}", file=sys.stderr)
+        print(f"groom: failed ({type(err).__name__}): {session.display(_clean(_one_line(err)), cap=ERROR_CAP)}",
+              file=sys.stderr)
         return 1
     return 0
 

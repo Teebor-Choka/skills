@@ -282,6 +282,7 @@ transports:
       # UNVERIFIED: the flag is in `gh issue edit --help` of gh 2.106.1 ("Set parent issue by number or
       # URL") and takes the child by number, which the guard can bind. Not run against a scratch issue:
       # whether it replaces an existing parent, and from which gh version it exists, are unconfirmed.
+      # The guard binds {parent} to item_pattern, like {item}: a bare issue number, never a URL.
       set_parent:
         argv:
           [

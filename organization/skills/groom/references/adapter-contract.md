@@ -26,12 +26,33 @@ glob such as `rm runs/*` from inside the state directory, or `gh` reached throug
 does not parse. The strong layers are the permission deny rules and a credential scoped to what groom
 may do. The hook is the middle layer, not the wall.
 
-A read recorded with source `session` is trusted like one the hook saw. `session.GhExecutor` records
-it only after it ran that exact `get_item` call itself (argv list, guard-checked, exit 0, a JSON object
-back), so it is as real as a hook-observed read. Forging one needs code execution (a Python call into
-`guard`, or an edit of the run file the hook protects), which is the residual above and nothing new.
-`decide` accepts the sources `hook` and `session` only; any other, `record_read`'s default `skill`
-included, unlocks nothing.
+Trust is bound to the channel. A read recorded with source `session` unlocks only a write the session's
+`gh` executor runs (`GhExecutor` calls `decide(..., trusted_sources=("session",))`); a read with source
+`hook` unlocks only a write the agent makes through its own tool (`hook_main` passes `("hook",)`). So
+after `start --write` or an `apply`, the reads the executor made never let the agent's own
+`gh issue edit` or `gh issue comment` through the hook: a raw `gh` write is never the groom path, the
+CLI is, and the hook denies it (`read-before-write`) unless the agent itself read that item through its
+own tool in the same run. `session.GhExecutor` records a read only after it ran that exact `get_item`
+call itself (argv list, guard-checked, exit 0, a JSON object back). Forging one needs code execution (a
+Python call into `guard`, or an edit of the run file the hook protects), which is the residual above
+and nothing new. `decide` accepts the sources `hook` and `session` only, by default both (the change
+engine's own pre-check, repeated by the executor or the hook on the real call); any other,
+`record_read`'s default `skill` included, unlocks nothing.
+
+The CLI's saved run (`<state dir>/cli/session.json`) carries a SHA-256 digest of its body. That is an
+integrity check against a half-written or hand-edited file, not tamper protection: code that can run
+anything can rewrite the file and recompute the digest (the same documented residual). The file stays
+out of the agent's reach through the hook's `state-protected` rule only. A changed or inconsistent
+file refuses every command: "the saved run state is inconsistent or was changed outside groom".
+
+`gh` gets a scrubbed environment (`session.GH_ENV_KEEP`: `PATH` with its absolute entries only, `HOME`,
+`GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`). Proxy and enterprise variables
+(`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `GH_HOST`, `GH_ENTERPRISE_TOKEN`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`) are deliberately not passed: an item or a prompt cannot steer gh to another host or
+another trust store. A site that needs a proxy or GitHub Enterprise has no live `gh` run today. An owner
+who needs one would add an explicit, reviewed allow-list of variable names to `GH_ENV_KEEP` (names
+only, values from the human's environment, each one covered by `test_the_environment_is_scrubbed`);
+that list does not exist yet.
 
 ## Profile (`groom-profile/v1`)
 
@@ -66,7 +87,9 @@ An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `pagin
 `structured`. A template value `"{name}"` is a placeholder; a word may also embed placeholders
 (`{owner}/{repo}`, each binding a slash-free part); any other value is a literal the call must match.
 A placeholder binds a string or an integer only; an op lists in `structured` the params placeholders
-that may bind an object or a list. Every write op needs an `{item}` placeholder; a `{version}`
+that may bind an object or a list. In a `gh` form, `{item}` and `{parent}` bind only a value matching
+`item_pattern` (for GitHub a bare issue number, never a URL or an `owner/repo#n` reference). Every
+write op needs an `{item}` placeholder; a `{version}`
 placeholder is compared with the version the read saw. `{owner}` and `{repo}` are bound to the run's
 scope. A template may not name a forbidden field, nor a key named like a removal (`remove*`,
 `removed*`, any spelling): no op removes anything.
@@ -134,7 +157,8 @@ layer, which is the safe direction.
 RULES = ("unlisted-tool", "forbidden-field", "multi-op-call", "forbidden-command", "chained-command", "api-not-allowlisted",
          "scope-mismatch", "mirror-readonly", "doc-readonly", "read-before-write", "stale-version",
          "no-guard-marker")
-decide(call, profile, run_state, *, now=None) -> {"decision": "allow" | "deny", "rule": str | None, "detail": str}
+decide(call, profile, run_state, *, now=None, trusted_sources=("hook", "session"))
+    -> {"decision": "allow" | "deny", "rule": str | None, "detail": str}
 write_mode_preflight(run_state, *, self_check_ok, lock_fresh) -> same shape
 start_run(profile, *, transport, server, scope, session_id=None, server_prefixes=None,
           read_ttl_seconds=600, state_dir=None, run_id=None, readonly=None, ttl_seconds=DEFAULT_TTL,
@@ -211,6 +235,7 @@ allow-listed form, `gh issue view <item> --repo <owner>/<repo> ...` for `gh`) th
 object is recorded under `<scope>#<item>`, with the object's top-level `version` (if any) and the
 time. The hook does it on PostToolUse for the agent's own tool calls (`source: "hook"`);
 `record_session_read` does it for a call the session's `gh` executor just ran (`source: "session"`).
+Each source unlocks writes on its own channel only (Limits).
 A `gh` read without an explicit repo is not recorded. `record_read` remains an internal helper; a read
 it records with any other source unlocks nothing.
 

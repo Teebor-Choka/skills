@@ -40,17 +40,27 @@ state directory between commands, so a command line never names that directory o
 | `start --manifest M --workspace W [--write]`                       | 1 to 7; prints the run id, mode, counts, numbered clusters, the snapshot |
 | `cluster N` (or the cluster id)                                    | 8                                                                        |
 | `decide N accept`, `skip` or `ask-later`; `decide N edit --json -` | 9; `edit` reads a JSON list of `{op, item, field, after}` on stdin       |
-| `summary`                                                          | 10; prints the batch and its approval hash                               |
+| `summary [--full]`                                                 | 10; prints the batch, then its approval hash; `--full` shows it uncut    |
 | `apply --approve HASH`                                             | 11 to 15, write mode only, and only for the hash of the summary shown    |
 | `status`                                                           | none; where the run stands                                               |
 | `revert RUN_ID [--groom-author LOGIN]`                             | plans a revert as one more decision; then `summary` and `apply`          |
-| `finish`                                                           | 16; also clears an unreadable state and ends its guard run               |
+| `finish [--force-other-session]`                                   | 16; also clears an unreadable state and ends its guard run               |
 
 `start` options: `--connected-server NAME` (repeat) names the MCP servers connected in this session;
 none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` is the login groom
 comments as. `--now` fixes the clock of the quality checks. `start --write` passes the agent session id
 from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the manifest even for a `gh` run
 (the hook gates that server's tools too).
+
+The session that ran `start` owns the run: it records `CLAUDE_CODE_SESSION_ID`, and every later command
+from another session is refused with one line. A run started without a session id has no owner and is
+not checked. `finish --force-other-session` ends the run of a session that is gone: it warns, releases
+the lock and ends the guard run, nothing more.
+
+Everything groom prints that carries tracker text, in text and in `--json` alike, has every control,
+escape, bidi and zero-width character shown as a visible escape (`\x1b`, `\u202e`), and each field is
+cut at 300 characters with `... (N chars)`. `status` never prints the approval hash; only `summary` does,
+after the whole summary text.
 
 ## Live support
 
@@ -60,9 +70,15 @@ from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the mani
 | MCP (GitHub, Linear, Kaneo) | not live  | not live |
 
 For `gh` the session runs each call itself (`session.GhExecutor`): the guard checks it, `gh` runs from
-an argument list with a timeout, an output cap, prompts off and only `PATH`, `HOME`, the gh token
+an argument list in its own process group with a timeout (the whole group is killed), an output cap
+enforced while it runs, prompts off and only `PATH` (absolute entries only), `HOME`, the gh token
 variables and gh's config location from the environment, and every item read it ran is recorded for
-the guard (source `session`). An MCP call must be made by the agent's own tool so the hook can record
+the guard (source `session`). `start` resolves `gh` once, refuses one inside the workspace or the
+manifest's directory, and pins its real path; every later call runs that binary and refuses when `PATH`
+now resolves to another one. The reads the executor records unlock only the executor's own writes: a
+plain `gh issue edit` or `gh issue comment` the agent runs itself is denied by the hook unless the agent
+read that item through its own tool in the same run. Raw `gh` writes are never the groom path; the CLI
+is. An MCP call must be made by the agent's own tool so the hook can record
 the read; the step protocol for that is an open item, so `start` refuses an MCP transport in both modes.
 Linear and Kaneo have MCP transports only and are not live.
 
@@ -102,13 +118,20 @@ comment proposals are dropped with a warning: whether one is already there canno
 `approval_summary` shows, and the human approves, in this shape (decision D4):
 
 - additive: one batch, one approval for all comments, labels and links;
-- rewrite: one diff per item (`- before`, `+ after`), approved one by one;
+- rewrite: one line-by-line diff per item (`- before`, `+ after`, nothing collapsed, so joined lines,
+  changed blanks and line endings show), approved one by one; a revert diffs the item's current text
+  against the text it restores;
 - move: per cluster, with a per-item override (drop the item with an `edit` of the cluster).
 
-A rewrite never rides in the additive batch. `apply_decisions` refuses unless the summary was shown for
-exactly the decisions it gets. With the CLI, the human approves the summary as a whole and the agent
-passes its hash to `apply --approve`: the hash covers the run id and every proposal id (a content hash),
-so a batch changed after the summary refuses. To drop one rewrite or move, answer that cluster again
+A rewrite never rides in the additive batch. A proposal with secret-shaped text is marked "this change
+will be refused: secret-shaped text" and not counted as approvable. `apply_decisions` refuses unless the
+summary was shown for exactly the decisions it gets. With the CLI, the agent shows the summary text to
+the human verbatim, waits for an explicit yes, and only then passes the hash `summary` printed after the
+text to `apply --approve`. The CLI cannot observe the human's consent: that wait is the agent's duty.
+The hash covers the run id and every proposal id (a content hash), so a batch changed after the summary
+refuses. A long summary is cut (a line at 500 characters, the whole at a fixed size, with "N more
+change(s) not shown, use summary --full"); a cut summary prints no hash and `apply` refuses until
+`summary --full` showed everything. To drop one rewrite or move, answer that cluster again
 with `edit`, then show the summary again. Before the first write it reconciles: change records an earlier run on the
 same scope applied but never posted (killed mid-batch, run expired) are posted now, and writes it left
 pending that are not in place come back for a fresh decision (`run.state["reconcile"]`, a warning when
@@ -123,7 +146,10 @@ the guard rule, or `unsupported` when the transport cannot do the op: a suggesti
 plans the inverse batch of a past run. Pass `groom_author` (the comment author id groom writes as) to
 `prepare_run`: when the local log is gone, only blocks by that author count, and without it a revert from
 the comments alone refuses. With the log present, the log alone decides what is reverted; a block the
-log does not back is listed for the human, never reverted. Revert moves are approved per item.
+log does not back is listed for the human, never reverted. Revert moves are approved per item. With the
+CLI, `revert --groom-author LOGIN` (and `start --groom-author`) in a write run is refused unless it is
+the token's own login (`gh api user`, compared casefolded); a read-only run allows another login and
+labels the plan "blocks trusted from author X (token login Y)".
 
 ## Handing an item to triage
 
@@ -161,8 +187,13 @@ site stays loopback only and groom adds no route.
   `gh` is denied; leave the word out of the payload or say "GitHub CLI".
 - Whether a Bash command inherits `CLAUDE_CODE_SESSION_ID` is not verified; without it the run gates
   every session.
-- A revert whose local log is gone trusts only blocks by the groom login: `--groom-author`, else the
-  token's login from `gh api user` (a fixed call outside the profile, never built from item data).
+- A revert whose local log is gone trusts only blocks by the groom login: the token's login from
+  `gh api user` (a fixed call outside the profile, never built from item data); `--groom-author` must
+  equal it in a write run.
+- The saved run state carries a digest: an integrity check against a half-written or hand-edited file,
+  not tamper protection (`adapter-contract.md`, Limits).
+- Proxy and enterprise variables (`HTTPS_PROXY`, `NO_PROXY`, `GH_HOST`, `SSL_CERT_FILE`) are not passed
+  to `gh` (`adapter-contract.md`, Limits).
 - Response normalization is a table in `session.py` per profile and transport until the profile format
   carries a response mapping.
 - Open items: the GitHub parent form (`set_parent` is unverified on both transports, so moves are

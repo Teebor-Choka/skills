@@ -33,12 +33,14 @@ Stdlib plus PyYAML only.
 
 from __future__ import annotations
 
+import difflib
 import glob
 import hashlib
 import json
 import os
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -150,6 +152,7 @@ class Run:
     self_check_ok: bool
     now: str | None
     groom_author: str | None = None
+    gh_path: str | None = None  # the gh realpath pinned at prepare (`resolve_gh`); every gh call runs it
     steps: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -166,12 +169,15 @@ class Run:
 def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", workspace: str | os.PathLike,
                 state_dir: str | os.PathLike | None = None, connected_servers: Iterable[str] = (),
                 gh_ready_fn: Callable[[], bool] | None = None, live_tools: Iterable[str] | None = None,
-                session_id: str | None = None, now: str | None = None, groom_author: str | None = None) -> Run:
+                session_id: str | None = None, now: str | None = None, groom_author: str | None = None,
+                gh_path: str | None = None) -> Run:
     """Load the manifest and profile, pick the transport, run the self-check; in write mode start the
     guard run, take the run lock and pass the INV-7 preflight. `live_tools=None` means the self-check
     was skipped, which write mode refuses. `now` is the clock for the quality checks only.
     `groom_author` is the comment author id groom writes as (the token's login or user name); a revert
-    from the comments alone trusts only blocks by it (`revert.plan_revert(author_ids={run.groom_author})`)."""
+    from the comments alone trusts only blocks by it (`revert.plan_revert(author_ids={run.groom_author})`).
+    `gh_path` pins the gh binary (`resolve_gh`); for a gh run without one, it is resolved here, refusing a
+    gh inside the workspace or the manifest's directory, and left None when gh is not found."""
     if mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
     steps: list[str] = ["load-manifest"]
@@ -184,7 +190,16 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     profile = tracker_profile.load_profile(path)
     steps.append("pick-transport")
     server = tracker.get("server")
-    ready = (gh_ready_fn or tracker_profile.gh_ready) if "gh" in tracker["transports"] else (lambda: False)
+    if "gh" in tracker["transports"] and gh_path is None:
+        # resolved (a workspace gh refused) before the readiness probe runs anything
+        try:
+            gh_path = resolve_gh(refuse_under=(workspace, manifest.path.parent))
+        except SessionError as err:
+            if err.rule != "gh-missing":
+                raise
+    pinned = gh_path
+    ready = ((gh_ready_fn or (lambda: pinned is not None and gh_ready(exe=pinned)))
+             if "gh" in tracker["transports"] else (lambda: False))
     try:
         transport = tracker_profile.pick_transport(profile, server=server, connected_servers=connected_servers,
                                                    gh_ready=bool(ready()), order=tracker["transports"])
@@ -209,7 +224,7 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
         run_id = _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings)
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
-               now=now, groom_author=groom_author, steps=steps, warnings=warnings)
+               now=now, groom_author=groom_author, gh_path=gh_path, steps=steps, warnings=warnings)
 
 
 def _new_run_id(mode: str) -> str:
@@ -704,18 +719,52 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
 # ---- present, decide ------------------------------------------------------------------------------------
 
 
-def _safe(text: Any) -> str:
+DISPLAY_CAP = 300  # characters of one printed field
+SUMMARY_LINE_CAP = 500  # characters of one summary line (a diff line, a comment line)
+SUMMARY_MAX_CHARS = 16000  # the summary without `full`; the changes past it are counted, not shown
+REFUSED_SECRET = "this change will be refused: secret-shaped text"
+# Never printed raw: controls (C0, DEL, C1, ESC), format characters (bidi overrides and isolates,
+# zero-width), line and paragraph separators, lone surrogates.
+_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
+
+
+def display(text: Any, *, cap: int | None = DISPLAY_CAP, multiline: bool = False, tab: str = "  ") -> str:
+    """Tracker text as it may reach a terminal: every control, format, bidi and zero-width character as a
+    visible escape (`\\x1b`, `\\u202e`); `\\n` kept only when `multiline`; a tab as `tab`. Longer than
+    `cap` characters it is cut and marked `... (N chars)` with N the original length. Secret scanning is
+    the caller's (before this: a cut can split a token)."""
+    text = "" if text is None else str(text)
+    out = []
+    for ch in text:
+        if ch == "\n" and multiline:
+            out.append(ch)
+        elif ch == "\t":
+            out.append(tab)
+        elif unicodedata.category(ch) in _ESCAPED_CATEGORIES:
+            o = ord(ch)
+            out.append(f"\\x{o:02x}" if o <= 0xFF else f"\\u{o:04x}" if o <= 0xFFFF else f"\\U{o:08x}")
+        else:
+            out.append(ch)
+    shown = "".join(out)
+    if cap is not None and len(shown) > cap:
+        return f"{shown[:cap]}... ({len(text)} chars)"
+    return shown
+
+
+def _safe(text: Any, cap: int | None = DISPLAY_CAP) -> str:
+    """One printed field of tracker text: withheld when secret-shaped, whitespace runs as one space,
+    escaped and capped (`display`)."""
     text = "" if text is None else str(text)
     if secretscan.scan_text(text):
         return "<withheld: secret-shaped text>"
-    return " ".join(text.split())
+    return display(" ".join(text.split()), cap=cap)
 
 
 def _describe(p: Mapping[str, Any]) -> str:
     if p["op"] == "comment":
         return f"comment on {p['item']}: \"{_safe(p['after'])}\""
     if p["op"] == "set_parent":
-        return f"set the parent of {p['item']} to {p['after']}"
+        return f"set the parent of {_safe(p['item'])} to {_safe(p['after'])}"
     if p["op"] == "edit_text":
         return f"rewrite the {p['field']} of {p['item']}"
     return f"{p['op']} on {p['item']}: {_safe(p['after'])}"
@@ -827,25 +876,103 @@ def _all(decisions: Iterable[Mapping[str, Any]]) -> list[changes.Proposal]:
     return [p for d in decisions for p in d["proposals"]]
 
 
-def approval_summary(run: Run, decisions: Sequence[Mapping[str, Any]]) -> str:
-    """The approved proposals grouped by tier for the human (D4): one additive batch, a diff per rewrite,
-    the moves per cluster with a per-item override. `apply_decisions` needs this shown first."""
-    run.steps.append("approve")
+def _summary_line(text: str, full: bool, cut: list[bool]) -> str:
+    """One line of a summary entry: escaped, a tab shown as `\\t`, trailing blanks made visible, and over
+    SUMMARY_LINE_CAP cut (`cut` records it) unless `full`."""
+    if secretscan.scan_text(text):
+        return "<withheld: secret-shaped text>"
+    shown = display(text, cap=None, tab="\\t")
+    shown = re.sub(r" +$", lambda m: "\\x20" * len(m.group()), shown)
+    if not full and len(shown) > SUMMARY_LINE_CAP:
+        cut[0] = True
+        return f"{shown[:SUMMARY_LINE_CAP]}... ({len(text)} chars)"
+    return shown
+
+
+def _diff_lines(before: Any, after: Any, full: bool, cut: list[bool]) -> list[str]:
+    """A line-by-line unified diff (difflib), nothing collapsed: joined lines, changed blanks and line
+    endings (`\\x0d`) all show."""
+    a = "" if before is None else str(before)
+    b = "" if after is None else str(after)
+    out = []
+    for line in list(difflib.unified_diff(a.split("\n"), b.split("\n"), lineterm="", n=2))[2:]:
+        if line.startswith("@@"):
+            out.append(f"    {line}")  # the hunk header is difflib's own text
+        else:
+            out.append(f"    {line[0]} {_summary_line(line[1:], full, cut)}")
+    return out
+
+
+def _current_text(run: Run, p: changes.Proposal) -> Any:
+    for item in run.state.get("items", {}).values():
+        if item.get("id") == p.item and p.field in item:
+            return item[p.field]
+    return p.before
+
+
+def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
+                   full: bool = False) -> tuple[str, dict[str, Any]]:
+    """The approval summary text and its facts: `approvable` and `refused` (secret-shaped, the change
+    engine refuses them) proposal counts, `hidden` changes past SUMMARY_MAX_CHARS and `truncated` (a
+    change or a line not shown in full). `full` shows everything, uncut (still escaped). Each rewrite is a
+    line diff; a revert diffs the item's current text against the restored one."""
     props = _all(decisions)
-    run.state["summary"] = sorted(p.id for p in props)
-    adds = [p for p in props if p.tier == "additive"]
-    rewrites = [p for p in props if p.tier == "rewrite"]
-    moves = [p for p in props if p.tier == "move"]
-    lines = [f"Additive batch ({len(adds)} change(s), one approval):"]
-    lines += [f"  {p.op} on {p.item}: {_safe(p.after)}" for p in adds] or ["  none"]
-    lines.append(f"Rewrite ({len(rewrites)} item(s), approve each diff):")
-    for p in rewrites:
-        lines += [f"  {p.item} {p.field}:", f"  - {_safe(p.before)}", f"  + {_safe(p.after)}"]
-    lines.append(f"Moves ({len(moves)}, approve per cluster, reject single items by editing the cluster):")
-    lines += [f"  [{p.cluster}] {p.item}: parent {p.before} -> {p.after}" for p in moves]
+    reverts = {p.id for d in decisions if d.get("answer") == "revert" for p in d["proposals"]}
+    cut = [False]
+    refused = {p.id for p in props if changes._secret_in(p)}
+
+    def entry(p: changes.Proposal) -> list[str]:
+        if p.id in refused:
+            return [f"  {p.op} on {_safe(p.item)} {_safe(p.field)}: {REFUSED_SECRET}"]
+        if p.tier == "rewrite":
+            if p.id in reverts:
+                return ([f"  {_safe(p.item)} {_safe(p.field)} (revert: the current text, then the restored text):"]
+                        + _diff_lines(_current_text(run, p), p.after, full, cut))
+            return [f"  {_safe(p.item)} {_safe(p.field)}:"] + _diff_lines(p.before, p.after, full, cut)
+        if p.tier == "move":
+            return [f"  [{_safe(p.cluster)}] {_safe(p.item)}: parent {_safe(p.before)} -> {_safe(p.after)}"]
+        if p.op == "comment":
+            return ([f"  comment on {_safe(p.item)}:"]
+                    + [f"    > {_summary_line(line, full, cut)}" for line in str(p.after).split("\n")])
+        return [f"  {p.op} on {_safe(p.item)}: {_summary_line(str(p.after), full, cut)}"]
+
+    groups = [
+        ("additive", "Additive batch ({n} change(s), one approval):"),
+        ("rewrite", "Rewrite ({n} item(s), approve each diff):"),
+        ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster):"),
+    ]
+    lines, used, hidden = [], 0, 0
+    for tier, header in groups:
+        mine = [p for p in props if p.tier == tier]
+        lines.append(header.format(n=sum(1 for p in mine if p.id not in refused)))
+        if not mine:
+            lines.append("  none")
+        for p in mine:
+            block = entry(p)
+            size = sum(len(x) + 1 for x in block)
+            if not full and used + size > SUMMARY_MAX_CHARS:
+                hidden += 1
+                continue
+            lines += block
+            used += size
+    if hidden:
+        lines.append(f"{hidden} more change(s) not shown, use summary --full")
+    if refused:
+        lines.append(f"{len(refused)} change(s) will be refused (secret-shaped text) and are not counted above.")
     if run.mode != "write":
         lines.append("Read-only run: nothing will be written. Start a write run to apply these.")
-    return "\n".join(lines)
+    facts = {"approvable": len(props) - len(refused), "refused": len(refused), "hidden": hidden,
+             "truncated": bool(hidden or cut[0])}
+    return "\n".join(lines), facts
+
+
+def approval_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *, full: bool = False) -> str:
+    """The approved proposals grouped by tier for the human (D4): one additive batch, a diff per rewrite,
+    the moves per cluster with a per-item override. `apply_decisions` needs this shown first. The text
+    may be cut (`render_summary`); `groom.py summary` refuses an apply until the full text was shown."""
+    run.steps.append("approve")
+    run.state["summary"] = sorted(p.id for p in _all(decisions))
+    return render_summary(run, decisions, full=full)[0]
 
 
 def approval_hash(run: Run, decisions: Sequence[Mapping[str, Any]]) -> str:
@@ -1036,32 +1163,118 @@ _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
 def gh_env(source: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The environment a gh subprocess gets: `GH_ENV_KEEP` when set, plus the non-interactive settings."""
+    """The environment a gh subprocess gets: `GH_ENV_KEEP` when set, plus the non-interactive settings.
+    PATH keeps its absolute entries only: a relative or empty entry names the working directory."""
     source = os.environ if source is None else source
     env = {k: source[k] for k in GH_ENV_KEEP if source.get(k)}
+    if "PATH" in env:
+        env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if os.path.isabs(d))
+        if not env["PATH"]:
+            del env["PATH"]
     env.update(GH_ENV_SET)
     return env
 
 
-def _gh_exe(env: Mapping[str, str]) -> str | None:
+def _inside(path: str, root: str | os.PathLike) -> bool:
+    base = os.path.realpath(root)
+    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def resolve_gh(source_env: Mapping[str, str] | None = None, *,
+               refuse_under: Iterable[str | os.PathLike] = ()) -> str:
+    """The realpath of the gh that `gh_env`'s PATH (absolute entries only) finds. Raises SessionError
+    `gh-missing` when there is none, `gh-untrusted` when it lies under one of `refuse_under` (the
+    workspace and the manifest's directory: files there are not the human's installed tools)."""
     import shutil
 
-    return shutil.which("gh", path=env.get("PATH"))
+    path = gh_env(source_env).get("PATH")
+    exe = shutil.which("gh", path=path) if path else None
+    if not exe:
+        raise SessionError("gh is not on PATH (absolute PATH entries only)", "gh-missing")
+    real = os.path.realpath(exe)
+    for root in refuse_under:
+        if root is not None and _inside(real, root):
+            raise SessionError("gh resolves inside the workspace or the manifest's directory; groom runs an "
+                               "installed gh only", "gh-untrusted")
+    return real
 
 
-def gh_ready(source_env: Mapping[str, str] | None = None) -> bool:
-    """`tracker_profile.gh_ready` with the scrubbed environment: gh on PATH and `gh auth status` passing."""
+def gh_ready(source_env: Mapping[str, str] | None = None, *, exe: str | None = None) -> bool:
+    """`tracker_profile.gh_ready` with the scrubbed environment: gh found as `resolve_gh` finds it (or the
+    pinned `exe`) and `gh auth status` passing."""
+    try:
+        _run_gh([exe or resolve_gh(source_env), "auth", "status"], gh_env(source_env), "gh auth status",
+                timeout=GH_READY_TIMEOUT, max_bytes=GH_MAX_BYTES)
+    except SessionError:
+        return False
+    return True
+
+
+GH_KILL_GRACE = 2.0  # seconds between SIGTERM and SIGKILL to gh's process group
+GH_READY_TIMEOUT = 15  # seconds for `gh auth status`
+
+
+def _kill_group(proc: Any) -> None:
+    """SIGTERM gh's own process group, SIGKILL it after GH_KILL_GRACE, reap gh. The group is gh's pid
+    (`start_new_session`), never ours; a grandchild left in it dies with it."""
+    import signal
     import subprocess
 
-    env = gh_env(source_env)
-    exe = _gh_exe(env)
-    if not exe:
-        return False
+    for sig, wait in ((signal.SIGTERM, GH_KILL_GRACE), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if wait is not None:
+            try:
+                proc.wait(wait)
+            except subprocess.TimeoutExpired:
+                pass
+    proc.wait()
+
+
+def _run_gh(cmd: list[str], env: Mapping[str, str], form: str, *, timeout: float, max_bytes: int) -> str:
+    """Run gh in its own process group; stdout is read while gh runs and the group is killed the moment
+    it passes `max_bytes` or the deadline passes, and in any case once gh is done. stderr is discarded
+    (never shown). Errors name the form and the exit code, never the output."""
+    import selectors
+    import subprocess
+    import time
+
     try:
-        return subprocess.run([exe, "auth", "status"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=15).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        proc = subprocess.Popen(cmd, env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, shell=False, start_new_session=True)
+    except OSError:
+        raise SessionError(f"{form} could not be started", "gh-missing") from None
+    deadline = time.monotonic() + timeout
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise SessionError(f"{form} timed out after {timeout} seconds", "gh-timeout")
+                if not sel.select(left):
+                    continue
+                data = os.read(proc.stdout.fileno(), 65536)
+                if not data:
+                    break
+                size += len(data)
+                if size > max_bytes:
+                    raise SessionError(f"{form} printed more than the {max_bytes}-byte limit", "gh-output-too-large")
+                chunks.append(data)
+        try:
+            code = proc.wait(max(deadline - time.monotonic(), 0.01))
+        except subprocess.TimeoutExpired:
+            raise SessionError(f"{form} timed out after {timeout} seconds", "gh-timeout") from None
+    finally:
+        _kill_group(proc)  # also on success: nothing gh started outlives the call
+        proc.stdout.close()
+    if code != 0:
+        raise SessionError(f"{form} failed (exit {code})", "gh-failed")
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 class GhExecutor:
@@ -1084,7 +1297,19 @@ class GhExecutor:
         if run.transport != "gh":
             raise SessionError(f"the gh executor runs gh calls only; this run uses {run.transport}", "unlisted-tool")
         self.run, self.timeout, self.max_bytes = run, timeout, max_bytes
+        self.source_env = env
         self.env = gh_env(env)
+        self.exe: str | None = None
+
+    def _gh(self) -> str:
+        """The pinned gh, after checking PATH still resolves to it (the run's own gh, never a new one)."""
+        if self.exe is None:
+            exe = resolve_gh(self.source_env, refuse_under=(self.run.workspace, self.run.manifest.path.parent))
+            if self.run.gh_path is not None and exe != self.run.gh_path:
+                raise SessionError("gh changed since the run started (PATH resolves to another binary); run "
+                                   "`finish`, then `start` again", "gh-changed")
+            self.exe = exe
+        return self.exe
 
     @staticmethod
     def _form(argv: Sequence[str]) -> str:
@@ -1109,34 +1334,14 @@ class GhExecutor:
         pair = f"{bound.get('owner')}/{bound.get('repo')}"
         if "owner" not in bound or pair.casefold() not in {s.casefold() for s in self.run.scope}:
             raise SessionError(f"{form}: the call names a repo outside the run's scope", "scope-mismatch")
-        verdict = guard.decide(planned, self.run.profile, _live(self.run))
+        # the executor's own reads only: a read the agent made through its tools unlocks the agent's writes
+        verdict = guard.decide(planned, self.run.profile, _live(self.run), trusted_sources=(guard.SESSION_SOURCE,))
         if verdict["decision"] != "allow":
             raise SessionError(f"guard denied {form} ({verdict['rule']}): {verdict['detail']}", verdict["rule"])
         return list(argv), op
 
     def _spawn(self, argv: list[str], form: str) -> str:
-        import subprocess
-        import tempfile
-
-        exe = _gh_exe(self.env)
-        if not exe:
-            raise SessionError("gh is not on PATH", "gh-missing")
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            try:
-                proc = subprocess.run([exe, *argv[1:]], env=self.env, stdin=subprocess.DEVNULL, stdout=out,
-                                      stderr=err, timeout=self.timeout, shell=False)
-            except subprocess.TimeoutExpired:
-                raise SessionError(f"{form} timed out after {self.timeout} seconds", "gh-timeout") from None
-            except OSError:
-                raise SessionError(f"{form} could not be started", "gh-missing") from None
-            if proc.returncode != 0:
-                raise SessionError(f"{form} failed (exit {proc.returncode})", "gh-failed")
-            size = os.fstat(out.fileno()).st_size
-            if size > self.max_bytes:
-                raise SessionError(f"{form} printed {size} bytes, over the {self.max_bytes}-byte limit",
-                                   "gh-output-too-large")
-            out.seek(0)
-            return out.read().decode("utf-8", errors="replace")
+        return _run_gh([self._gh(), *argv[1:]], self.env, form, timeout=self.timeout, max_bytes=self.max_bytes)
 
     def __call__(self, call: Mapping[str, Any]) -> Any:
         argv, op = self._check(call)
