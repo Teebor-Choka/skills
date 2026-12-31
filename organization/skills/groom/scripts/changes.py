@@ -218,6 +218,10 @@ def _ids(a: Mapping[str, Any], key: str) -> list:
 def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
                  move_granularity: str = MOVE_APPROVAL) -> Mapping[str, Any] | None:
     """The approval that lets `proposal` run, or None. Tier, granularity and content must all match; a
+    replacing = [p.id for p in moves if replaces_parent(p)]
+    if replacing:
+        raise BatchError(f"a move that replaces an existing parent is approved per item, never per cluster; "
+                         f"rejected: {', '.join(replacing)}")
     per-item record names exactly one proposal."""
     if move_granularity not in MOVE_GRANULARITIES:
         raise ValueError(f"move_granularity is one of {MOVE_GRANULARITIES}")
@@ -225,6 +229,12 @@ def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
         return None
     mine = [a for a in approvals if isinstance(a, Mapping) and a.get("tier") == proposal.tier]
     if proposal.tier == "additive":
+def replaces_parent(p: Proposal) -> bool:
+    """A `set_parent` on an item that already has a parent. gh replaces the parent without an error (confirmed on
+    gh 2.106.1), so it is shown as a replacement and approved per item, never by a cluster approval."""
+    return p.op == "set_parent" and p.before not in (None, "")
+
+
         return next((a for a in mine if a.get("granularity") == "batch" and proposal.id in _ids(a, "approved")), None)
     items = [a for a in mine if a.get("granularity") == "item"
              and len(_ids(a, "approved")) + len(_ids(a, "rejected")) == 1
@@ -233,7 +243,7 @@ def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
         last = items[-1]
         return last if proposal.id in _ids(last, "approved") else None
     if proposal.tier == "move" and move_granularity == "cluster" and proposal.cluster is not None \
-            and proposal.op not in REVERT_ONLY:
+            and proposal.op not in REVERT_ONLY and not replaces_parent(proposal):
         return next((a for a in mine if a.get("granularity") == "cluster" and a.get("cluster") == proposal.cluster
                      and proposal.id in _ids(a, "approved") and proposal.id not in _ids(a, "rejected")), None)
     return None

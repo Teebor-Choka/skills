@@ -32,7 +32,7 @@ def five_changes(env: Env):
           env.proposal("8", "edit_text", "title", "Renamed epic")]
     mv = [env.proposal("10", "set_parent", "parent", "4", cluster="c-move"),
           env.proposal("14", "set_parent", "parent", "11", cluster="c-move")]
-    approvals = [changes.approve_item(p, "d-rw") for p in rw] + [changes.approve_cluster("c-move", mv, "d-mv")]
+    approvals = [changes.approve_item(p, "d-rw") for p in rw] + [changes.approve_item(p, "d-mv") for p in mv]  # both replace a parent
     result = env.apply(rw + mv, approvals)
     assert set(statuses(result).values()) == {"applied"}
     return rw + mv
@@ -234,7 +234,7 @@ def test_forged_move_block_by_a_foreign_author_is_refused_when_the_log_is_gone(t
 def test_block_by_the_groom_author_reverts_from_the_comment_alone(tmp_path):
     env = Env(tmp_path)
     p = env.proposal("10", "set_parent", "parent", "4", cluster="c")
-    env.apply([p], [changes.approve_cluster("c", [p], "d")])
+    env.apply([p], [changes.approve_item(p, "d")])  # it replaces item 10's parent: per item
     sign(env, ["10"])
     changelog.log_path("run-a", state_dir=env.sd).unlink()
     env.next_run("run-rev")

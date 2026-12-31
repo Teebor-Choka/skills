@@ -1124,7 +1124,11 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
                         + _diff_lines(_current_text(run, p), p.after, full, cut))
             return [f"  {_safe(p.item)} {_safe(p.field)}:"] + _diff_lines(p.before, p.after, full, cut)
         if p.tier == "move":
-            return [f"  [{_safe(p.cluster)}] {_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
+            where = f"[{_safe(p.cluster)}] " if p.cluster else ""
+            if changes.replaces_parent(p):
+                return [f"  {where}{_safe(p.item)}: REPLACES parent {_safe(p.before)} with {_safe(p.after)} "
+                        "(approved per item)"]
+            return [f"  {where}{_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
         if p.op == "comment":
             return ([f"  comment on {_safe(p.item)}:"]
                     + [f"    > {_summary_line(line, full, cut)}" for line in str(p.after).split("\n")])
@@ -1133,7 +1137,8 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
     groups = [
         ("additive", "Additive batch ({n} change(s), one approval):"),
         ("rewrite", "Rewrite ({n} item(s), approve each diff):"),
-        ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster):"),
+        ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster; a move that "
+                 "replaces a parent is approved per item):"),
     ]
     lines, used, hidden = [], 0, 0
     for tier, header in groups:
@@ -1273,7 +1278,8 @@ def _approvals(run: Run, pairs: list[tuple[Mapping[str, Any], changes.Proposal]]
     if "move" in tiers:
         per_cluster: dict[str, tuple[str, list]] = {}
         for d, p in pairs:
-            if p.tier == "move" and p.cluster is None:  # a revert move has no cluster: approved per item
+            if p.tier == "move" and (p.cluster is None or changes.replaces_parent(p)):
+                # a revert move has no cluster, and a move that replaces a parent is never one cluster's: per item
                 out.append(changes.approve_item(p, d["decision_id"]))
             elif p.tier == "move":
                 per_cluster.setdefault(p.cluster, (d["decision_id"], []))[1].append(p)
