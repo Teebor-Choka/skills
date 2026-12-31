@@ -7,7 +7,7 @@ description: >
 license: MIT
 compatibility: any
 metadata:
-  version: "1.0.1"
+  version: "7.0.0"
 ---
 
 # project-docs
@@ -40,15 +40,14 @@ plain voice.**
   already there. Explore the project first (delegate a broad read to subagents when it is large),
   then write from what you found, grounded in a code graph when the project is code (see
   [`references/diagrams.md`](references/diagrams.md)). This is the explore-then-describe path.
-- **Borrow the architect skill's discipline for the rigorous parts.** The decision records follow
-  architect's decision-log shape (context, the decision, consequences), with any denied or discarded
-  alternative kept as a footnote rather than its own record, and a `spec.md` carries architect's
+- **Borrow decision and spec-test discipline for the rigorous parts.** The decision records follow
+  a clean decision-log shape (context, the decision, consequences), with any denied or discarded
+  alternative kept as a footnote rather than its own record, and a `spec.md` carries
   positive **and** adversarial tests. Use that craft; do not
-  run architect's forward-design pipeline, which is for building something new, not recording what
+  run a forward-design pipeline, which is for building something new, not recording what
   is built.
 - **Write every doc's prose at the strictest de-slop depth and the tersest length budget.** Lead
-  with the fact, cut filler and template shape, no em dashes. Apply the unslop skill where it is
-  available. Terse is the default; expand only where a subsystem genuinely needs it.
+  with the fact, cut filler and template shape, no em dashes. Terse is the default; expand only where a subsystem genuinely needs it.
 
 ## Workflow: document a project
 
@@ -76,23 +75,31 @@ plain voice.**
 
 ## Diagrams
 
-Mermaid, in-file, so they version with the prose. Mandatory levels are in the contract (a context
-or component view in `overview.md`; a subsystem view per `spec.md`). Which **form** fits which shape
-(flowchart, sequence, state machine, dependency DAG), how to seed the component view from a code
-graph, and the boundary against code-level graphs (which stay a separate generated track, not
-authored here) are in [`references/diagrams.md`](references/diagrams.md).
+Default diagram format is D2 (`--layout elk --sketch`), stored as dedicated source files in
+`docs/diagrams/<name>.d2` and linked via relative Markdown links from docs. Configuration in
+`.agents/policy.md` sets `docs.diagrams.format` (`d2-sketch` default, `d2-clean`, or `mermaid`) and
+`docs.diagrams.dir` (`docs/diagrams` default).
+
+In D2 modes, `render_docs.py` compiles all referenced `.d2` files into gitignored offline
+`docs/generated/index.html` (zero CDN dependencies) and `docs/generated/architecture.md` with
+fenced ` ```d2 ` blocks, cached via `docs/generated/.render-cache.json`. In `mermaid` mode, diagrams
+remain in-file fenced ` ```mermaid ` blocks.
+
+Mandatory levels are in the contract (context or component view in `overview.md`; subsystem view per
+`spec.md`). Which form fits which shape and how to seed diagrams from a code graph are in
+[`references/diagrams.md`](references/diagrams.md).
 
 ## Enforcement
 
 The validator checks structure, never content. Run it standalone
 (`scripts/validate_docs.py <project>`), across many projects (`--all <root>`), and wire it into a
-project so it runs on every commit; the same wiring adds a pre-push render check
-(`render_docs.py --check`) and a `project-docs-render` flake check. The wiring is Nix-aware (registers as a `nix flake check` when
-the project has a flake) and pre-commit-origin-aware (detects whether it uses plain `core.hooksPath`
-hooks, the pre-commit framework, or Nix-managed git hooks, and joins that mechanism instead of
-clobbering it). Where a repo has a `docs/components/` layer, the validator also checks each component
-page against the manifests, using `scripts/components.py` (see "Components" in the contract).
-Procedure and `scripts/install_hook.sh` are in
+project so it runs on every commit via `scripts/install_hook.sh`. Pre-commit validates staged docs
+(with `--allow-missing-d2` warning if `d2` is absent) and refreshes local gitignored `docs/generated/`
+when `d2` is available. Pre-push and CI enforce validation and compilation via `render_docs.py --check`.
+
+All five scripts (`validate_docs.py`, `components.py`, `render_docs.py`, `d2_cli.py`, `d2_viewer.py`)
+must sit together in one directory. Where a repo has `docs/components/`, the validator also checks each
+component page against project manifests. Procedure and hook wiring are in
 [`references/enforcement.md`](references/enforcement.md).
 
 ## Scope

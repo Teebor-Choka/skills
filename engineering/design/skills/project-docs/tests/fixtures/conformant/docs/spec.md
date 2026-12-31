@@ -19,12 +19,4 @@ Accepts widget events on `POST /events`, validates them, and appends to the stor
 - Positive: a valid event returns 200 and is present on the next read.
 - Adversarial: a malformed body returns 400 and leaves the store unchanged.
 
-```mermaid
-sequenceDiagram
-    participant C as client
-    participant W as widgetd
-    participant D as SQLite
-    C->>W: POST /events
-    W->>D: INSERT
-    W-->>C: 200
-```
+[Sequence](diagrams/spec.d2)

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import heapq
 import html
 import json
@@ -33,8 +34,14 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 import components
-from validate_docs import FENCE_RE, split_frontmatter
+import d2_cli
+import d2_viewer
+from validate_docs import FENCE_RE, LINK_RE, split_frontmatter, _diagram_policy, validate_project
 
 TOOL = "render_docs.py"
 MIN_PYTHON = (3, 13)
@@ -64,6 +71,7 @@ class Diagram:
     anchor: str | None
     para: str
     body: str
+    source_rel: str | None = None
 
 
 @dataclass
@@ -110,7 +118,7 @@ def _clip(text: str, limit: int = PARAGRAPH_MAX) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
-def parse_doc(rel: str, text: str) -> Doc:
+def parse_doc(rel: str, text: str, project: Path | None = None, fmt_mode: str = "d2-sketch") -> Doc:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
     fm, _ = split_frontmatter(text)
@@ -120,15 +128,17 @@ def parse_doc(rel: str, text: str) -> Doc:
     sections = [_Section(None, None)]
     seen: dict[str, int] = {}
     title = None
-    fence: tuple[str, int, bool, int] | None = None  # char, length, is mermaid, opening line number
+    fence: tuple[str, int, bool, int] | None = None  # char, length, is mermaid/d2, opening line number
     body: list[str] = []
     for n in range(start, len(lines)):
         line = lines[n]
         m = FENCE_RE.match(line)
         if fence is None:
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                is_mermaid = re.match(r"mermaid\b", m.group(2).strip()) is not None
-                fence, body = (m.group(1)[0], len(m.group(1)), is_mermaid, n + 1), []
+                info = m.group(2).strip()
+                is_mermaid = re.match(r"mermaid\b", info) is not None
+                is_d2 = re.match(r"d2\b", info) is not None
+                fence, body = (m.group(1)[0], len(m.group(1)), is_mermaid or is_d2, n + 1), []
                 sections[-1].lines.append("")
                 continue
             h = HEADING_RE.match(line)
@@ -154,20 +164,44 @@ def parse_doc(rel: str, text: str) -> Doc:
     title = fm_title if isinstance(fm_title, str) and fm_title.strip() else (title or rel)
     paras: dict[str, str] = {}
     diagrams: list[Diagram] = []
+
+    doc_p = (project / rel) if project else None
+    doc_dir = doc_p.parent if doc_p else None
+
     for sec in sections:
         para = _first_paragraph(sec.lines)
         if sec.heading is not None:
             paras.setdefault(sec.heading, para)
-        diagrams += [Diagram(sec.heading, sec.anchor, para, b) for b in sec.bodies]
+
+        if fmt_mode in ("d2-sketch", "d2-clean"):
+            sec_text = "\n".join(sec.lines)
+            d2_found = False
+            for target in LINK_RE.findall(sec_text):
+                clean_target = target.split("#", 1)[0].split("?", 1)[0].strip()
+                if clean_target.endswith(".d2"):
+                    if doc_dir and project:
+                        d2_file = (doc_dir / clean_target).resolve()
+                        if d2_file.is_file():
+                            d2_body = d2_file.read_text(encoding="utf-8")
+                            source_rel = d2_file.relative_to(project.resolve()).as_posix()
+                            diagrams.append(Diagram(sec.heading, sec.anchor, para, d2_body, source_rel=source_rel))
+                            d2_found = True
+            if not d2_found and sec.bodies:
+                for b in sec.bodies:
+                    diagrams.append(Diagram(sec.heading, sec.anchor, para, b, source_rel=None))
+        else:
+            for b in sec.bodies:
+                diagrams.append(Diagram(sec.heading, sec.anchor, para, b, source_rel=None))
+
     return Doc(rel, title, fm, diagrams, paras)
 
 
-def _read_doc(project: Path, rel: str) -> Doc:
+def _read_doc(project: Path, rel: str, fmt_mode: str = "d2-sketch") -> Doc:
     try:
         text = (project / rel).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"{rel}: unreadable ({type(exc).__name__})") from exc
-    return parse_doc(rel, text)
+    return parse_doc(rel, text, project=project, fmt_mode=fmt_mode)
 
 
 def _discover(project: Path) -> tuple[list[str], list[str]]:
@@ -203,10 +237,10 @@ class Page:
     deps: list[str]
 
 
-def _load_pages(project: Path, rels: list[str]) -> list[Page]:
+def _load_pages(project: Path, rels: list[str], fmt_mode: str = "d2-sketch") -> list[Page]:
     pages: dict[str, Page] = {}
     for rel in rels:
-        doc = _read_doc(project, rel)
+        doc = _read_doc(project, rel, fmt_mode=fmt_mode)
         name, deps = doc.fm.get("component"), doc.fm.get("depends-on")
         if not isinstance(name, str) or not name.strip():
             raise InputError(f"{rel}: bad frontmatter: missing or empty 'component'")
@@ -256,7 +290,26 @@ def _label(text: str) -> str:
     return text
 
 
-def _graph(ordered: list[Page]) -> str:
+def _graph(ordered: list[Page], fmt_mode: str = "d2-sketch") -> str:
+    if fmt_mode in ("d2-sketch", "d2-clean"):
+        lines = ["direction: right"]
+        for i, p in enumerate(ordered):
+            escaped = (
+                p.name.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("$", "\\$")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t")
+            )
+            escaped = "".join(c for c in escaped if ord(c) >= 32)
+            lines.append(f'n{i}: "{escaped}"')
+        ids = {p.name: f"n{i}" for i, p in enumerate(ordered)}
+        for p in ordered:
+            for d in p.deps:
+                if d in ids and d != p.name:
+                    lines.append(f"{ids[p.name]} -> {ids[d]}")
+        return "\n".join(lines)
     ids = {p.name: f"n{i}" for i, p in enumerate(ordered)}
     lines = ["flowchart LR"] + [f'  {ids[p.name]}["{_label(p.name)}"]' for p in ordered]
     lines += [f"  {ids[p.name]} --> {ids[d]}" for p in ordered for d in p.deps if d in ids and d != p.name]
@@ -270,6 +323,7 @@ class Shown:
     body: str
     href: str | None  # link to the heading in the source
     label: str | None
+    source_rel: str | None = None
 
 
 @dataclass
@@ -289,16 +343,16 @@ def _href(rel: str, anchor: str | None = None) -> str:
 
 def _entry(doc: Doc, heading: str, para: str = "", used_by: str | None = None) -> Entry:
     shown = [Shown(d.heading or doc.title, _clip(d.para), d.body, _href(doc.rel, d.anchor),
-                   f"{doc.rel}#{d.anchor}" if d.anchor else doc.rel) for d in doc.diagrams]
+                   f"{doc.rel}#{d.anchor}" if d.anchor else doc.rel, source_rel=d.source_rel) for d in doc.diagrams]
     return Entry(heading, _href(doc.rel), doc.rel, para, used_by, shown)
 
 
-def build(project: Path) -> list[tuple[str, list[Entry]]]:
+def build(project: Path, fmt_mode: str = "d2-sketch") -> list[tuple[str, list[Entry]]]:
     """The layers, in output order, as (label, entries)."""
     project_rels, page_rels = _discover(project)
-    docs = [_read_doc(project, r) for r in project_rels]
+    docs = [_read_doc(project, r, fmt_mode=fmt_mode) for r in project_rels]
     layers = [("Project", [_entry(d, d.title) for d in docs])]
-    pages = _load_pages(project, page_rels)
+    pages = _load_pages(project, page_rels, fmt_mode=fmt_mode)
     if pages:
         ordered = _order(pages)
         users: dict[str, list[str]] = {p.name: [] for p in ordered}
@@ -306,7 +360,7 @@ def build(project: Path) -> list[tuple[str, list[Entry]]]:
             users_of = [d for d in p.deps if d in users and d != p.name]
             for d in users_of:
                 users[d].append(p.name)
-        graph = Entry("Dependency graph", None, None, "", None, [Shown(None, "", _graph(ordered), None, None)])
+        graph = Entry("Dependency graph", None, None, "", None, [Shown(None, "", _graph(ordered, fmt_mode), None, None, None)])
         entries = [graph] + [
             _entry(p.doc, p.name, p.doc.paras.get("Purpose", ""), ", ".join(sorted(users[p.name])) or "none")
             for p in ordered]
@@ -327,8 +381,15 @@ def _mermaid_block(body: str) -> str:
     return f"{f}mermaid\n{body}\n{f}\n"
 
 
-def to_markdown(layers: list[tuple[str, list[Entry]]]) -> str:
+def _d2_block(body: str) -> str:
+    f = fence_for(body)
+    return f"{f}d2\n{body}\n{f}\n"
+
+
+def to_markdown(layers: list[tuple[str, list[Entry]]], fmt_mode: str = "d2-sketch") -> str:
     out = [HEADER, "", "# Architecture", ""]
+    is_d2 = fmt_mode in ("d2-sketch", "d2-clean")
+    block_fn = _d2_block if is_d2 else _mermaid_block
     for label, entries in layers:
         out += [f"## {label}", ""]
         for e in entries:
@@ -344,7 +405,7 @@ def to_markdown(layers: list[tuple[str, list[Entry]]]) -> str:
                     out += [f"#### {d.heading}", ""]
                 if d.para:
                     out += [d.para, ""]
-                out += [_mermaid_block(d.body)]
+                out += [block_fn(d.body)]
                 if d.href:
                     out += [f"Source: [{d.label}]({d.href})", ""]
     return "\n".join(out).rstrip("\n") + "\n"
@@ -365,6 +426,7 @@ a { color: var(--link); overflow-wrap: anywhere; }
 .diagram { margin: 1rem 0 1.5rem; }
 .frame { overflow-x: auto; max-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
 .frame pre { margin: 0; }
+.frame svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 """
 
 SCRIPT = (
@@ -373,12 +435,133 @@ SCRIPT = (
 )
 
 
-def to_html(layers: list[tuple[str, list[Entry]]]) -> str:
+def _d2_version() -> str:
+    try:
+        d2_bin = d2_cli.resolve_d2()
+        p = subprocess.run(d2_bin + ["--version"], capture_output=True, text=True, timeout=5)
+        if p.returncode == 0:
+            return p.stdout.strip()
+    except Exception:
+        pass
+    return "d2"
+
+
+def _load_cache(cache_file: Path) -> dict[str, dict[str, str]]:
+    if not cache_file.is_file():
+        return {}
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("diagrams"), dict):
+            return data["diagrams"]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _save_cache(cache_file: Path, cache_data: dict[str, dict[str, str]]) -> None:
+    payload = json.dumps({"version": 1, "diagrams": cache_data}, indent=2, sort_keys=True) + "\n"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    d2_cli.atomic_write(cache_file, payload)
+
+
+def _diagram_hash(project: Path, d: Shown, fmt_mode: str, d2_ver: str) -> str:
+    h = hashlib.sha256()
+    h.update(fmt_mode.encode("utf-8"))
+    h.update(b":")
+    h.update(d2_ver.encode("utf-8"))
+    h.update(b":")
+    if d.source_rel:
+        src_file = project / d.source_rel
+        try:
+            visited = d2_cli.scan_d2_tree(src_file, project.resolve(), allow_remote_icons=False)
+        except Exception:
+            visited = {src_file} if src_file.is_file() else set()
+        for p in sorted(visited):
+            try:
+                rel_str = str(p.relative_to(project.resolve())).replace("\\", "/")
+            except ValueError:
+                rel_str = str(p).replace("\\", "/")
+            h.update(rel_str.encode("utf-8"))
+            try:
+                h.update(p.read_bytes())
+            except OSError:
+                pass
+    else:
+        h.update(d.body.encode("utf-8"))
+    return h.hexdigest()
+
+
+def _render_diagram_svg(
+    project: Path,
+    d: Shown,
+    fmt_mode: str,
+    d2_ver: str,
+    cache: dict[str, dict[str, str]],
+    no_cache: bool,
+) -> str:
+    diag_hash = _diagram_hash(project, d, fmt_mode, d2_ver)
+    cache_key = d.source_rel or f"inline:{hashlib.sha256(d.body.encode('utf-8')).hexdigest()[:16]}"
+    if not no_cache and cache_key in cache:
+        entry = cache[cache_key]
+        if isinstance(entry, dict) and entry.get("hash") == diag_hash and "svg" in entry:
+            return entry["svg"]
+
+    salt = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:16]
+    options = d2_cli.CompileOptions(
+        layout="elk",
+        sketch=(fmt_mode == "d2-sketch"),
+        allow_remote_icons=False,
+        salt=salt,
+    )
+    src_p = (project / d.source_rel).resolve() if d.source_rel and (project / d.source_rel).is_file() else None
+    source_to_compile = src_p if src_p else d.body
+
+    bundle = d2_cli.compile_boards(source_to_compile, project.resolve(), options=options)
+    if not bundle.boards:
+        raise d2_cli.CompileError("No board SVG produced")
+    svg_raw = bundle.boards[0].svg
+    sanitized = d2_viewer.sanitize_d2_svg(svg_raw)
+    cache[cache_key] = {"hash": diag_hash, "svg": sanitized}
+    return sanitized
+
+
+def to_html(
+    project: Path,
+    layers: list[tuple[str, list[Entry]]],
+    fmt_mode: str = "d2-sketch",
+    no_cache: bool = False,
+    cache_out: dict[str, dict[str, str]] | None = None,
+) -> str:
     esc = html.escape
-    out = ["<!doctype html>", '<html lang="en">', "<head>", '<meta charset="utf-8">',
-           '<meta name="viewport" content="width=device-width, initial-scale=1">',
-           "<title>Architecture</title>", f"<style>\n{CSS}</style>", "</head>", "<body>", "<main>",
-           "<h1>Architecture</h1>"]
+    is_d2 = fmt_mode in ("d2-sketch", "d2-clean")
+    head_meta = [
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    ]
+    if is_d2:
+        head_meta.append(f'<meta http-equiv="Content-Security-Policy" content="{d2_viewer.CSP_HEADER}">')
+
+    out = [
+        "<!doctype html>",
+        '<html lang="en">',
+        "<head>",
+        *head_meta,
+        "<title>Architecture</title>",
+        f"<style>\n{CSS}</style>",
+        "</head>",
+        "<body>",
+        "<main>",
+        "<h1>Architecture</h1>",
+    ]
+
+    cache: dict[str, dict[str, str]] = {}
+    d2_ver = ""
+    if is_d2:
+        d2_ver = _d2_version()
+        cache_file = project / "docs/generated/.render-cache.json"
+        if not no_cache:
+            cache = _load_cache(cache_file)
+
     for label, entries in layers:
         out.append(f'<section class="layer">\n<h2>{esc(label)}</h2>')
         for e in entries:
@@ -395,20 +578,40 @@ def to_html(layers: list[tuple[str, list[Entry]]]) -> str:
                     out.append(f"<h4>{esc(d.heading)}</h4>")
                 if d.para:
                     out.append(f"<p>{esc(d.para)}</p>")
-                out.append(f'<div class="frame"><pre class="mermaid">{esc(d.body)}</pre></div>')
+
+                if is_d2:
+                    svg_content = _render_diagram_svg(project, d, fmt_mode, d2_ver, cache, no_cache)
+                    out.append(f'<div class="frame">{svg_content}</div>')
+                else:
+                    out.append(f'<div class="frame"><pre class="mermaid">{esc(d.body)}</pre></div>')
+
                 if d.href:
                     out.append(f'<p class="src"><a href="{esc(d.href)}">{esc(d.label or "")}</a></p>')
                 out.append("</div>")
         out.append("</section>")
-    out += ["</main>", f'<script src="{MERMAID_URL}" integrity="{MERMAID_SRI}" crossorigin="anonymous"></script>',
-            f"<script>{SCRIPT}</script>", "</body>", "</html>"]
+
+    out += ["</main>"]
+    if not is_d2:
+        out += [
+            f'<script src="{MERMAID_URL}" integrity="{MERMAID_SRI}" crossorigin="anonymous"></script>',
+            f"<script>{SCRIPT}</script>",
+        ]
+    out += ["</body>", "</html>"]
+
+    if cache_out is not None and is_d2:
+        cache_out.update(cache)
+
     return "\n".join(out) + "\n"
 
 
-def render(project: Path) -> dict[str, str]:
+def render(project: Path, no_cache: bool = False, cache_out: dict[str, dict[str, str]] | None = None) -> dict[str, str]:
     """{relpath: text} for both generated files. Raises InputError; writes nothing."""
-    layers = build(Path(project))
-    return {GENERATED_MD: to_markdown(layers), GENERATED_HTML: to_html(layers)}
+    fmt_mode, _ = _diagram_policy(Path(project))
+    layers = build(Path(project), fmt_mode=fmt_mode)
+    return {
+        GENERATED_MD: to_markdown(layers, fmt_mode=fmt_mode),
+        GENERATED_HTML: to_html(Path(project), layers, fmt_mode=fmt_mode, no_cache=no_cache, cache_out=cache_out),
+    }
 
 
 # --- git -------------------------------------------------------------------------------------------
@@ -571,14 +774,30 @@ def pr_summary(project: Path, explicit_base: str | None) -> str:
     sha = head.stdout.strip()
     base = explicit_base or resolve_base(project, None)
     m = GITHUB_REMOTE.match(_git(project, "remote", "get-url", "origin").stdout.strip())
-    link = (f"Architecture: [{GENERATED_MD}](https://github.com/{m.group(1)}/{m.group(2)}/blob/{sha}/{GENERATED_MD})"
-            if m else f"Architecture: {GENERATED_MD} @ {sha}")
+    gh_url = f"https://github.com/{m.group(1)}/{m.group(2)}/blob/{sha}" if m else None
+
     if not _git(project, "branch", "-r", "--contains", "HEAD").stdout.strip():
-        print("warning: HEAD is unpushed; the architecture.md link resolves only after push", file=sys.stderr)
+        print("warning: HEAD is unpushed; GitHub links resolve only after push", file=sys.stderr)
+
+    fmt_mode, diag_dir = _diagram_policy(project)
     chunks: list[str] = []
+
     if base is None:
         print("warning: no diff base; changed diagrams omitted (pass --base)", file=sys.stderr)
-    else:
+    elif fmt_mode in ("d2-sketch", "d2-clean"):
+        r = _git(project, "diff", "--name-only", "-z", "--relative", f"{base}...HEAD", "--", diag_dir)
+        if r.returncode != 0:
+            raise InputError(f"git diff {base}...HEAD failed: {r.stderr.strip()}")
+        changed = sorted(p for p in r.stdout.split("\0")
+                         if p.startswith(diag_dir) and p.endswith(".d2") and (project / p).is_file())
+        for rel in changed:
+            try:
+                body = (project / rel).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            title = f"[{rel}]({gh_url}/{rel})" if gh_url else f"{rel} @ {sha}"
+            chunks.append(f"#### {title}\n\n{_d2_block(body)}")
+    else:  # mermaid mode
         r = _git(project, "diff", "--name-only", "-z", "--relative", f"{base}...HEAD", "--", "docs")
         if r.returncode != 0:
             raise InputError(f"git diff {base}...HEAD failed: {r.stderr.strip()}")
@@ -586,13 +805,19 @@ def pr_summary(project: Path, explicit_base: str | None) -> str:
                          if p.startswith("docs/") and p.endswith(".md") and not p.startswith("docs/generated/")
                          and (project / p).is_file())
         for rel in changed:
-            doc = _read_doc(project, rel)
-            chunks += [f"#### {rel}: {d.heading or doc.title}\n\n{_mermaid_block(d.body)}" for d in doc.diagrams]
+            doc = _read_doc(project, rel, fmt_mode="mermaid")
+            for d in doc.diagrams:
+                title = f"[{rel}#{d.anchor}]({gh_url}/{rel}#{d.anchor})" if (gh_url and d.anchor) else (f"[{rel}]({gh_url}/{rel})" if gh_url else f"{rel}")
+                chunks.append(f"#### {title}: {d.heading or doc.title}\n\n{_mermaid_block(d.body)}")
+
+    header = f"### Architecture Diagrams ({sha[:8]})" if chunks else f"### Architecture Diagrams ({sha[:8]}): no diagram changes"
+    if not chunks:
+        return header + "\n"
 
     def block(k: int) -> str:
-        text = link + "\n\n" + "\n".join(chunks[:k])
+        text = header + "\n\n" + "\n\n".join(chunks[:k])
         if k < len(chunks):
-            text = text.rstrip("\n") + f"\n\n{len(chunks) - k} more diagrams in architecture.md\n"
+            text = text.rstrip("\n") + f"\n\n{len(chunks) - k} more diagrams omitted\n"
         return text.rstrip("\n") + "\n"
 
     k = len(chunks)
@@ -651,27 +876,37 @@ def run_audit(project: Path, rev_range: str) -> int:
 
 def run_check(project: Path, args, base: str | None) -> int:
     code = 0
-    for rel, text in sorted(render(project).items()):
-        try:
-            current = (project / rel).read_bytes()
-        except OSError:
-            current = None
-        if current != text.encode("utf-8"):
-            print(f"error: {rel} is out of date; run: {TOOL} {args.path}", file=sys.stderr)
-            code = 1
+    try:
+        render(project, no_cache=True)
+    except d2_cli.D2Unavailable as exc:
+        print(f"error: d2-unavailable: {exc}", file=sys.stderr)
+        return 3
+    except d2_cli.CompileError as exc:
+        print(f"error: diagram-syntax: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"error: compile-check failed: {exc}", file=sys.stderr)
+        return 1
+
     if not args.no_trigger and (project / "docs" / "components").is_dir():
         code = max(code, run_trigger(project, base, _trigger_mode(project, args.trigger)))
     return code
 
 
-def run_write(project: Path) -> int:
-    for rel, text in sorted(render(project).items()):
+def run_write(project: Path, no_cache: bool = False) -> int:
+    cache_data: dict[str, dict[str, str]] = {}
+    rendered = render(project, no_cache=no_cache, cache_out=cache_data)
+    for rel, text in sorted(rendered.items()):
         target = project / rel
         data = text.encode("utf-8")
         if target.is_file() and target.read_bytes() == data:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        d2_cli.atomic_write(target, text)
+    fmt_mode, _ = _diagram_policy(project)
+    if fmt_mode in ("d2-sketch", "d2-clean") and cache_data:
+        cache_file = project / "docs/generated/.render-cache.json"
+        _save_cache(cache_file, cache_data)
     return 0
 
 
@@ -691,6 +926,7 @@ def main(argv: list[str] | None = None, version=sys.version_info) -> int:
     parser.add_argument("--trigger", choices=TRIGGER_MODES,
                         help="update-trigger mode (default: policy docs.components.trigger, else warn)")
     parser.add_argument("--no-trigger", action="store_true", help="with --check, skip the update trigger")
+    parser.add_argument("--no-cache", action="store_true", help="force recompile all diagrams, ignoring cache")
     args = parser.parse_args(argv)
     project = Path(args.path)
     try:
@@ -704,7 +940,10 @@ def main(argv: list[str] | None = None, version=sys.version_info) -> int:
             return 0
         if args.trigger_audit:
             return run_audit(project, args.trigger_audit)
-        return run_write(project)
+        return run_write(project, no_cache=args.no_cache)
+    except d2_cli.D2Unavailable as exc:
+        print(f"error: d2-unavailable: {exc}", file=sys.stderr)
+        return 3
     except components.NeedsInput as exc:
         print(json.dumps(components.needs_input_result(exc), indent=2))
         return 3

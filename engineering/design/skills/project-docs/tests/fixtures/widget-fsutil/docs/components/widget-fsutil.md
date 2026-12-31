@@ -44,20 +44,7 @@ kernel through `rustix` (`openat`, `mkdirat`, `renameat`, `fstat`). No network, 
 
 ## Flow
 
-```mermaid
-sequenceDiagram
-  participant C as caller
-  participant D as OwnedDir
-  participant K as kernel
-  C->>D: open_or_create(path)
-  D->>K: open O_DIRECTORY|O_NOFOLLOW, fstat
-  D-->>C: handle (owner and mode checked)
-  C->>D: write_secret(name, bytes)
-  D->>K: openat tmp O_EXCL|O_NOFOLLOW 0600, write, fsync
-  D->>K: renameat tmp -> name
-  D->>K: fsync dir
-  D-->>C: path, or FsError::NotDurable if only the dir sync failed
-```
+[Flow](../diagrams/widget-fsutil.d2)
 
 ## Decisions
 

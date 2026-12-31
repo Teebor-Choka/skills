@@ -26,11 +26,7 @@ docs inside a change request>. An agent proposes changes to the process and does
 
 ## Diagram
 
-Mandatory: at least one mermaid view of the process (see `diagrams.md`). Pick the form that fits:
-a flowchart for stages and gates, a state diagram if work items move through named states.
+Mandatory: at least one view of the process. In D2 modes (default), link a diagram under
+`docs/diagrams/`; in Mermaid mode, use a fenced block.
 
-```mermaid
-flowchart LR
-    spec --> build --> review --> merge
-    review -- changes requested --> build
-```
+[Process](diagrams/process.d2)

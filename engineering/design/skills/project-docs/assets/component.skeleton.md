@@ -36,10 +36,7 @@ depends-on: []
 
 ## Flow
 
-```mermaid
-flowchart LR
-  caller --> component
-```
+[Flow](../diagrams/COMPONENT.d2)
 
 ## Decisions
 

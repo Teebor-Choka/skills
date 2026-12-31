@@ -28,13 +28,10 @@ The actual commands, and where it deploys. Keep it to what someone needs to get 
 
 ## Diagram
 
-Mandatory: at least a context or component view. Pick the form that fits (see `diagrams.md`); seed
-the component view from the code graph for a code project.
+Mandatory: at least a context or component view. In D2 modes (default), link a diagram under
+`docs/diagrams/`; in Mermaid mode, use a fenced block.
 
-```mermaid
-flowchart TD
-    A[this project] --> B[external system]
-```
+[Diagram](diagrams/overview.d2)
 
 ## Pointers
 

@@ -39,10 +39,7 @@ Calls nothing.
 
 ## Flow
 
-```mermaid
-flowchart LR
-  A --> B
-```
+[Flow](../diagrams/{name}.d2)
 
 ## Decisions
 
@@ -60,6 +57,10 @@ def write_page(repo: Path, name: str, path: str, depends=(), **kw) -> Path:
     target = repo / "docs" / "components" / f"{name}.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(page_text(name, path, depends, **kw))
+    d2_file = repo / "docs" / "diagrams" / f"{name}.d2"
+    if not d2_file.exists():
+        d2_file.parent.mkdir(parents=True, exist_ok=True)
+        d2_file.write_text("direction: right\nA -> B\n")
     return target
 
 
@@ -88,7 +89,20 @@ def cargo_workspace(repo: Path, members: str = '"crates/*"', exclude: str = "") 
     write(repo, "Cargo.toml", f"[workspace]\nmembers = [{members}]\n{extra}")
 
 
-def policy(repo: Path, body: str) -> None:
+def policy(repo: Path, body: str | dict) -> None:
+    if isinstance(body, dict):
+        lines: list[str] = []
+
+        def _dump(d: dict, indent: str = "") -> None:
+            for k, v in d.items():
+                if isinstance(v, dict):
+                    lines.append(f"{indent}{k}:")
+                    _dump(v, indent + "  ")
+                else:
+                    lines.append(f"{indent}{k}: {v}")
+
+        _dump(body)
+        body = "\n".join(lines)
     write(repo, ".agents/policy.md", f"---\n{body}\n---\n\n# Policy\n")
 
 

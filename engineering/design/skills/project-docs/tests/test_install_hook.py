@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,38 @@ FIXTURE = TESTS_DIR / "fixtures" / "conformant"
 SCRIPTS = TESTS_DIR.parent / "scripts"
 MARKER = "# >>> project-docs validate_docs hook >>>"
 
-ENV = {
+
+class _Env(Mapping):
+    def __init__(self, d):
+        self._d = dict(d)
+
+    def __getitem__(self, key):
+        if key == "PATH":
+            return os.environ.get("PATH", "")
+        return self._d[key]
+
+    def get(self, key, default=None):
+        if key == "PATH":
+            return os.environ.get("PATH", default)
+        return self._d.get(key, default)
+
+    def copy(self):
+        d = dict(self._d)
+        d["PATH"] = os.environ.get("PATH", "")
+        return d
+
+    def items(self):
+        for k in self:
+            yield (k, self[k])
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+ENV = _Env({
     **os.environ,
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_SYSTEM": os.devnull,
@@ -28,7 +60,7 @@ ENV = {
     "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
-}
+})
 
 
 def run(*cmd, cwd=None, check=False):
@@ -45,7 +77,7 @@ def git(cwd, *args, check=True):
 def make_scripts(base: Path, name: str) -> Path:
     d = base / name
     d.mkdir()
-    for f in ("validate_docs.py", "components.py", "render_docs.py", "install_hook.sh"):
+    for f in ("validate_docs.py", "components.py", "render_docs.py", "d2_cli.py", "d2_viewer.py", "install_hook.sh"):
         shutil.copy(SCRIPTS / f, d / f)
     return d
 
@@ -288,8 +320,6 @@ SKILL = TESTS_DIR.parent
 
 def render(repo: Path) -> None:
     assert run("python3", SCRIPTS / "render_docs.py", repo).returncode == 0
-    git(repo, "add", "docs/generated")
-    git(repo, "commit", "-q", "-m", "render")
 
 
 EXTRA = "\n## Extra\n\nA new first paragraph.\n\n```mermaid\nflowchart LR\n  X --> Y\n```\n"
@@ -315,22 +345,22 @@ def test_pre_push_hook_passes_when_the_render_is_current(scripts, repo):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_pre_push_hook_blocks_when_generated_files_are_missing(scripts, repo):
+def test_pre_push_hook_blocks_when_diagram_syntax_is_broken(scripts, repo):
     install(scripts, repo)
+    (repo / "docs" / "diagrams" / "overview.d2").write_text("broken: { syntax error\n")
+    git(repo, "add", "docs/diagrams/overview.d2")
+    git(repo, "commit", "-q", "-m", "bad-d2", "--no-verify")
     result = run_push_hook(repo)
     assert result.returncode != 0
-    assert "out of date" in result.stderr
 
 
-def test_pre_push_hook_blocks_when_a_doc_changed_without_a_re_render(scripts, repo):
-    render(repo)
+def test_pre_push_hook_blocks_when_diagram_file_is_missing(scripts, repo):
     install(scripts, repo)
-    extend_overview(repo)
-    git(repo, "add", "docs/overview.md")
-    git(repo, "commit", "-q", "-m", "docs", check=False)
+    (repo / "docs" / "diagrams" / "overview.d2").unlink()
+    git(repo, "rm", "docs/diagrams/overview.d2")
+    git(repo, "commit", "-q", "-m", "rm-d2", "--no-verify")
     result = run_push_hook(repo)
     assert result.returncode != 0
-    assert "out of date" in result.stderr
 
 
 def test_pre_push_hook_runs_the_validator(scripts, repo):
@@ -399,26 +429,24 @@ def test_flake_repo_gets_the_render_check_snippet(scripts, repo):
     assert "checks.${system}.project-docs-render" in out
     assert "checks.${system}.project-docs " in out
     assert "--check --no-trigger" in out
-    for name in ("validate_docs.py", "components.py", "render_docs.py"):
+    for name in ("validate_docs.py", "components.py", "render_docs.py", "d2_cli", "d2_viewer"):
         assert name in out
     assert "${./ci}/render_docs.py" in out  # a directory, so components.py sits beside it
 
 
 def test_render_check_passes_and_fails_on_drift_with_no_git_dir(tmp_path):
-    """What the Nix derivation runs: the three scripts side by side, a source copy without .git."""
+    """What the Nix derivation runs: the five scripts side by side, a source copy without .git."""
     ci = tmp_path / "ci"
     ci.mkdir()
-    for f in ("validate_docs.py", "components.py", "render_docs.py"):
+    for f in ("validate_docs.py", "components.py", "render_docs.py", "d2_cli.py", "d2_viewer.py"):
         shutil.copy(SCRIPTS / f, ci / f)
     src = tmp_path / "src"
     shutil.copytree(FIXTURE, src)
     cmd = ["python3", str(ci / "render_docs.py"), "--check", "--no-trigger", str(src)]
-    assert run(*cmd).returncode == 1  # nothing rendered yet
-    assert run("python3", ci / "render_docs.py", src).returncode == 0
     assert run(*cmd).returncode == 0
     assert not (src / ".git").exists()
-    extend_overview(src)
-    assert run(*cmd).returncode == 1
+    (src / "docs" / "diagrams" / "overview.d2").write_text("broken: { syntax error\n")
+    assert run(*cmd).returncode != 0
 
 
 def test_formatter_exclude_for_generated_files_is_printed(scripts, repo):
@@ -426,3 +454,24 @@ def test_formatter_exclude_for_generated_files_is_printed(scripts, repo):
     assert "docs/generated/**" in out
     assert ".prettierignore" in out
     assert "treefmt" in out
+
+
+def test_pre_commit_hook_honors_policy_mermaid_format(scripts, repo):
+    install(scripts, repo)
+    policy_file = repo / ".agents" / "policy.md"
+    policy_file.parent.mkdir(parents=True, exist_ok=True)
+    policy_file.write_text("---\ndocs:\n  diagrams:\n    format: mermaid\n---\n")
+
+    for doc_name in ("overview.md", "spec.md", "process.md"):
+        doc_path = repo / "docs" / doc_name
+        doc_text = doc_path.read_text()
+        lines = [line for line in doc_text.splitlines() if not line.strip().startswith("[Diagram]")]
+        lines.append("\n## Architecture Diagram\n\n```mermaid\nflowchart TD\n  A --> B\n```\n")
+        doc_path.write_text("\n".join(lines))
+
+    shutil.rmtree(repo / "docs" / "diagrams", ignore_errors=True)
+
+    git(repo, "add", ".agents/policy.md", "docs")
+    result = git(repo, "commit", "-q", "-m", "switch to mermaid", check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+

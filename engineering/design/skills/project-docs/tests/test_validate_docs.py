@@ -182,14 +182,11 @@ def test_agents_missing_pointer(make_repo):
     assert rules(repo) == ["agents-md"]
 
 
-def test_missing_mermaid_in_overview(make_repo):
+def test_missing_diagram_in_overview(make_repo):
     repo = make_repo()
     overview = repo / "docs" / "overview.md"
-    text = overview.read_text()
-    start = text.index("```mermaid")
-    end = text.index("```\n", start + 3) + 4
-    overview.write_text(text[:start] + text[end:])
-    assert rules(repo) == ["diagram"]
+    overview.write_text(overview.read_text().replace("[Diagram](diagrams/overview.d2)\n", ""))
+    assert rules(repo) == ["missing-diagram-ref"]
 
 
 def test_repo_alias_accepted(make_repo):
@@ -228,10 +225,7 @@ PROCESS_DOC = (
     "updated: 2026-10-13\n"
     "---\n\n"
     "# widgetd process\n\n"
-    "```mermaid\n"
-    "flowchart LR\n"
-    "    spec --> build --> review\n"
-    "```\n"
+    "[Process](diagrams/process.d2)\n"
 )
 
 
@@ -280,17 +274,16 @@ def test_process_doc_single_edit_raises_one_rule(make_repo, old, new, rule):
 def test_process_doc_malformed_frontmatter(make_repo):
     repo = make_repo()
     # Opening fence never closed: treated as missing frontmatter.
-    add_process(repo, "---\ntitle: widgetd process\nkind: process\n\n# body\n\n```mermaid\nflowchart LR\n    a --> b\n```\n")
+    add_process(repo, "---\ntitle: widgetd process\nkind: process\n\n# body\n\n[Process](diagrams/process.d2)\n")
     findings = validate_docs.validate_project(repo)
     assert [f.rule for f in findings] == ["frontmatter-missing"]
     assert findings[0].file == "docs/process.md"
 
 
-def test_process_doc_without_mermaid(make_repo):
+def test_process_doc_without_diagram(make_repo):
     repo = make_repo()
-    start = PROCESS_DOC.index("```mermaid")
-    add_process(repo, PROCESS_DOC[:start])
-    assert rules(repo) == ["diagram"]
+    add_process(repo, PROCESS_DOC.replace("[Process](diagrams/process.d2)\n", ""))
+    assert rules(repo) == ["missing-diagram-ref"]
 
 
 # --- extra docs under docs/ are ignored --------------------------------------
@@ -397,10 +390,20 @@ DIAGRAM_BLOCK_RE = re.compile(r"```mermaid\n.*?```\n", re.DOTALL)
 
 
 def set_overview_diagram(repo: Path, block: str) -> None:
+    policy = repo / ".agents" / "policy.md"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text("---\ndocs:\n  diagrams:\n    format: mermaid\n---\n")
+    (repo / "docs" / "spec.md").unlink(missing_ok=True)
+    (repo / "docs" / "process.md").unlink(missing_ok=True)
     overview = repo / "docs" / "overview.md"
     text = overview.read_text()
-    assert DIAGRAM_BLOCK_RE.search(text)
-    overview.write_text(DIAGRAM_BLOCK_RE.sub(lambda _: block, text, count=1))
+    if "[Diagram](diagrams/overview.d2)" in text:
+        text = text.replace("[Diagram](diagrams/overview.d2)", block)
+    elif DIAGRAM_BLOCK_RE.search(text):
+        text = DIAGRAM_BLOCK_RE.sub(lambda _: block, text, count=1)
+    else:
+        text = text + "\n\n" + block
+    overview.write_text(text)
 
 
 def test_cli_all_with_no_projects_exits_two(tmp_path):
@@ -789,3 +792,71 @@ def test_view_of_a_source_without_a_date_is_not_compared(make_repo):
     (repo / "docs" / "notes.md").write_text("# notes, no frontmatter\n")
     add_view(repo, name="notes")
     assert validate_docs.validate_project(repo) == []
+
+
+# --- v7.0.0 D2 and gitignore rules --------------------------------------------
+
+
+def test_tracked_docs_generated_rejected_av6(make_repo):
+    repo = make_repo()
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+    gen = repo / "docs" / "generated"
+    gen.mkdir(parents=True)
+    (gen / "index.html").write_text("<h1>arch</h1>")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "docs/generated/index.html"], check=True)
+    findings = validate_docs.validate_project(repo)
+    tracked = [f for f in findings if f.rule == "generated-tracked"]
+    assert len(tracked) == 1
+    assert "git rm -r --cached docs/generated" in tracked[0].message
+
+
+def test_missing_gitignore_rule_generated_not_gitignored(make_repo):
+    repo = make_repo()
+    gi = repo / ".gitignore"
+    if gi.is_file():
+        gi.unlink()
+    findings = validate_docs.validate_project(repo)
+    assert "generated-not-gitignored" in [f.rule for f in findings]
+
+
+def test_broken_d2_syntax_rejected(make_repo):
+    repo = make_repo()
+    d2 = repo / "docs" / "diagrams" / "broken.d2"
+    d2.write_text("x -> y: { unclosed syntax error\n")
+    findings = validate_docs.validate_project(repo)
+    assert "diagram-syntax" in [f.rule for f in findings]
+
+
+def test_remote_icon_rejected_diagram_safety(make_repo):
+    repo = make_repo()
+    d2 = repo / "docs" / "diagrams" / "overview.d2"
+    d2.write_text('node: "Node" {\n  icon: "https://example.com/icon.png"\n}\n')
+    findings = validate_docs.validate_project(repo)
+    assert "diagram-safety" in [f.rule for f in findings]
+
+
+def test_path_traversal_diagram_link_rejected(make_repo):
+    repo = make_repo()
+    overview = repo / "docs" / "overview.md"
+    overview.write_text(overview.read_text().replace(
+        "[Diagram](diagrams/overview.d2)",
+        "[Traverse](../../outside.d2)"
+    ))
+    findings = validate_docs.validate_project(repo)
+    assert "diagram-safety" in [f.rule for f in findings]
+
+
+def test_allow_missing_d2_flag(make_repo, monkeypatch, capsys):
+    repo = make_repo()
+    def fake_resolve(*args, **kwargs):
+        raise validate_docs.d2_cli.D2Unavailable("d2 absent")
+    monkeypatch.setattr(validate_docs.d2_cli, "resolve_d2", fake_resolve)
+    findings_strict = validate_docs.validate_project(repo, allow_missing_d2=False)
+    assert "d2-unavailable" in [f.rule for f in findings_strict]
+
+    capsys.readouterr()
+    findings_warn = validate_docs.validate_project(repo, allow_missing_d2=True)
+    assert "d2-unavailable" not in [f.rule for f in findings_warn]
+    err = capsys.readouterr().err
+    assert "warning: d2 is unavailable" in err
+

@@ -319,6 +319,26 @@ def test_atomic_write_refuses_symlink(tmp_path: Path) -> None:
     assert real_file.read_text() == "<svg>real</svg>"
 
 
+def test_atomic_write_refuses_intermediate_symlink(tmp_path: Path) -> None:
+    """atomic_write refuses to write through intermediate symlink directory docs/generated."""
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    secret_file = outside_dir / "architecture.md"
+    secret_file.write_text("original secret")
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    generated_symlink = docs_dir / "generated"
+    generated_symlink.symlink_to(outside_dir)
+
+    target = generated_symlink / "architecture.md"
+    with pytest.raises(SafetyError) as exc_info:
+        atomic_write(target, "overwritten content")
+
+    assert "symlink" in str(exc_info.value).lower()
+    assert secret_file.read_text() == "original secret"
+
+
 # ==============================================================================
 # Validation and Formatting tests (live d2)
 # ==============================================================================

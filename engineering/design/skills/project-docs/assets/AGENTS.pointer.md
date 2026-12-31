@@ -25,6 +25,7 @@ is in `docs/overview.md`.
 
 ## Docs rule
 
-Whenever any `docs/**/*.md` changes, run `render_docs.py`, commit `docs/generated/*`,
-and paste the output of `render_docs.py --pr-summary` into the PR description. The pre-push hook and
-CI enforce the render.
+Whenever any `docs/**/*.md` or `docs/diagrams/*.d2` changes, run `render_docs.py` to refresh local
+`docs/generated/`, and paste the output of `render_docs.py --pr-summary` into the PR description.
+Do not commit `docs/generated/*` (it is gitignored). Both pre-push and CI enforce validation and
+compilation via `render_docs.py --check`.
