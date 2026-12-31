@@ -1,0 +1,114 @@
+# A manifest in the shape of a second org: Linear tracker, 25 repo roots, GitHub mirrors of the
+# Linear issues, many segments. Neutral example names; the block 12 gate loads it with the real loader.
+schema: groom-manifest/v1
+org: second-example-org
+tracker:
+  profile: linear
+  server: example-linear
+  scope: example-team
+repos:
+  default_branch: develop
+  roots:
+    - ./repos/service-01
+    - ./repos/service-02
+    - ./repos/service-03
+    - ./repos/service-04
+    - ./repos/service-05
+    - ./repos/service-06
+    - ./repos/service-07
+    - ./repos/service-08
+    - ./repos/service-09
+    - ./repos/service-10
+    - ./repos/service-11
+    - ./repos/service-12
+    - ./repos/service-13
+    - ./repos/service-14
+    - ./repos/service-15
+    - ./repos/service-16
+    - ./repos/service-17
+    - ./repos/service-18
+    - ./repos/service-19
+    - ./repos/service-20
+    - ./repos/service-21
+    - ./repos/service-22
+    - ./repos/service-23
+    - ./repos/service-24
+    - ./repos/service-25
+vocabulary:
+  project: Workstream
+  epic: { name: Initiative, labels: [epic] }
+stale_days: 60
+segments:
+  - id: api
+    name: API
+    match: { repos: [service-01, service-02, service-03] }
+  - id: web
+    name: Web
+    match: { repos: [service-04, service-05, service-06] }
+  - id: data
+    name: Data
+    match: { repos: [service-07, service-08, service-09] }
+  - id: mobile
+    name: Mobile
+    match: { repos: [service-10, service-11] }
+  - id: infra
+    name: Infrastructure
+    match: { projects: [Platform], labels: [ops] }
+  - id: security
+    name: Security
+    match: { labels: [security] }
+  - id: billing
+    name: Billing
+    match: { repos: [service-12, service-13] }
+  - id: search
+    name: Search
+    match: { repos: [service-14, service-15] }
+  - id: growth
+    name: Growth
+    match: { projects: [Growth] }
+  - id: docs
+    name: Documentation
+    match: { labels: [docs] }
+  - id: tooling
+    name: Tooling
+    match: { repos: [service-16, service-17, service-18] }
+  - id: edge
+    name: Edge
+    match: { repos: [service-19, service-20, service-21, service-22] }
+  - id: research
+    name: Research
+    match: { repos: [service-23, service-24, service-25] }
+sources:
+  - docs/*.md
+  - { glob: ideas/*.md, front_matter: true }
+mirrors:
+  - system: github
+    server: example-github
+    scope:
+      - example-owner/service-01
+      - example-owner/service-02
+      - example-owner/service-03
+      - example-owner/service-04
+      - example-owner/service-05
+      - example-owner/service-06
+      - example-owner/service-07
+      - example-owner/service-08
+      - example-owner/service-09
+      - example-owner/service-10
+      - example-owner/service-11
+      - example-owner/service-12
+      - example-owner/service-13
+      - example-owner/service-14
+      - example-owner/service-15
+      - example-owner/service-16
+      - example-owner/service-17
+      - example-owner/service-18
+      - example-owner/service-19
+      - example-owner/service-20
+      - example-owner/service-21
+      - example-owner/service-22
+      - example-owner/service-23
+      - example-owner/service-24
+      - example-owner/service-25
+    pair_by: key_in_title
+budget: { max_items: 5000, max_pages: 200 }
