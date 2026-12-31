@@ -14,6 +14,7 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 |                 | `decompose`         | Cut a goal into parallel units and file them                                |
 |                 | `graph-engine`      | Compute parallel waves, critical path, write-set collisions                 |
 |                 | `project-docs`      | Standard `docs/` (overview, spec, ADRs) with a validator                    |
+|                 | `interactive-plan`  | Review a plan as a local page: threads, suggestions, live updates           |
 | `swe`           | `rust`              | Rust house guidelines on every change                                       |
 |                 | `typescript`        | TypeScript and JavaScript house guidelines on every change                  |
 | `devops`        | `ci`                | Harden GitHub Actions workflows, configure Renovate                         |

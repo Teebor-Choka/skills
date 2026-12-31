@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "interactive-plan/event/1",
+  "title": "interactive-plan event, schema version 1",
+  "description": "One event posted to the loopback bridge. The server adds id, seq, ts and source; clients never send them. scripts/bridge.py validate_event enforces this schema, and tests/test_iplan_events.py checks the constants below against it. Which role may send which kind is in references/protocol.md.",
+  "type": "object",
+  "required": ["v", "kind"],
+  "properties": {
+    "v": { "const": 1 },
+    "kind": {
+      "enum": [
+        "comment",
+        "suggest",
+        "reply",
+        "resolve",
+        "decide",
+        "pointer",
+        "selection",
+        "presence",
+        "status"
+      ]
+    }
+  },
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "required": ["section"],
+      "additionalProperties": false,
+      "properties": {
+        "section": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "pid": { "type": "string", "pattern": "^/", "maxLength": 200 },
+        "quote": { "type": "string", "maxLength": 500 },
+        "start": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "end": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+      },
+      "description": "section _page is the whole page. pid is a JSON pointer into the content file. start and end are offsets into the text at pid (the source string, markup included). A range needs pid, start and end together."
+    },
+    "threadId": { "type": "string", "pattern": "^e[0-9]{1,12}$" }
+  },
+  "oneOf": [
+    {
+      "title": "comment (page): opens a thread, its id is the event id",
+      "properties": {
+        "kind": { "const": "comment" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "anchor": { "$ref": "#/$defs/anchor" }
+      },
+      "required": ["text", "anchor"],
+      "additionalProperties": false
+    },
+    {
+      "title": "suggest (page or agent): opens a suggestion thread, a tracked change",
+      "properties": {
+        "kind": { "const": "suggest" },
+        "anchor": {
+          "$ref": "#/$defs/anchor",
+          "description": "Also needs pid, quote, start and end. len(quote) equals end - start. start equal to end is an insertion point."
+        },
+        "ins": { "type": "string", "maxLength": 2000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      },
+      "required": ["anchor", "ins"],
+      "additionalProperties": false
+    },
+    {
+      "title": "reply (page or agent): adds a message to a thread",
+      "properties": {
+        "kind": { "const": "reply" },
+        "to": { "$ref": "#/$defs/threadId" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 }
+      },
+      "required": ["to", "text"],
+      "additionalProperties": false
+    },
+    {
+      "title": "resolve (page only): the user resolves or reopens a thread",
+      "properties": {
+        "kind": { "const": "resolve" },
+        "to": { "$ref": "#/$defs/threadId" },
+        "resolved": { "type": "boolean" }
+      },
+      "required": ["to", "resolved"],
+      "additionalProperties": false
+    },
+    {
+      "title": "decide (page only): accept or reject a pending suggestion",
+      "properties": {
+        "kind": { "const": "decide" },
+        "to": { "$ref": "#/$defs/threadId" },
+        "decision": { "enum": ["accept", "reject"] }
+      },
+      "required": ["to", "decision"],
+      "additionalProperties": false
+    },
+    {
+      "title": "pointer (page, ephemeral)",
+      "properties": {
+        "kind": { "const": "pointer" },
+        "target": {
+          "type": "object",
+          "required": ["section", "pid", "excerpt"],
+          "additionalProperties": false,
+          "properties": {
+            "section": { "type": "string", "maxLength": 64 },
+            "pid": { "type": "string", "maxLength": 200 },
+            "excerpt": { "type": "string", "maxLength": 160 }
+          }
+        }
+      },
+      "required": ["target"],
+      "additionalProperties": false
+    },
+    {
+      "title": "selection (page, ephemeral; empty text clears)",
+      "properties": {
+        "kind": { "const": "selection" },
+        "section": { "type": "string", "maxLength": 64 },
+        "pid": { "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["section", "pid", "text"],
+      "additionalProperties": false
+    },
+    {
+      "title": "presence (page, ephemeral)",
+      "properties": {
+        "kind": { "const": "presence" },
+        "sharing": {
+          "type": "object",
+          "required": ["pointer", "selection"],
+          "additionalProperties": false,
+          "properties": {
+            "pointer": { "type": "boolean" },
+            "selection": { "type": "boolean" }
+          }
+        },
+        "visible": { "type": "boolean" },
+        "typing": { "type": "boolean" },
+        "mode": { "enum": ["editing", "suggesting"] }
+      },
+      "required": ["sharing", "visible", "typing", "mode"],
+      "additionalProperties": false
+    },
+    {
+      "title": "status (agent)",
+      "properties": {
+        "kind": { "const": "status" },
+        "state": { "enum": ["working", "idle", "error"] },
+        "text": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["state", "text"],
+      "additionalProperties": false
+    }
+  ]
+}
