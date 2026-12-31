@@ -31,8 +31,8 @@ State sits next to the content file: `plan.threads.json` (all threads, versioned
 
 ## The loop
 
-The user sees the plan on the left and, docked on the right, a side window of threads like a chat app: one row
-per thread, replies listed under the selected one, a composer at the bottom for whole-page messages, and
+The user sees the plan on the left and, docked on the right, a side window of threads like a chat app: one
+two-line preview per thread, the selected one opened in place as a conversation, a composer at the bottom for whole-page messages, and
 tracked suggestions inline in the plan. Wait for them, act, answer. Every step uses `scripts/bridge.py` or the same HTTP calls
 (`references/protocol.md`; the full loop is in `references/workflow.md`).
 

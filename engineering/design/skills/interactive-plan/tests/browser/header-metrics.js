@@ -2,12 +2,11 @@
 // "evaluate JavaScript in the page" tool). It returns a JSON string and does not change the page.
 //
 // What it asserts, at a side window width of 380px and again at 320px:
-//   heights   every control in the header and in the thread list is the same height (28px)
+//   heights   every control (filter tabs, Hide, Send, Resolve, Accept, Reject) is the same height (28px)
 //   wraps     no control label breaks onto a second line
-//   truncated the title "Threads" is shown in full
 //   scroll    the plan pane and the message list scroll on their own: scrolling one leaves the other alone
 //
-// The page needs at least one thread (send a message in the composer first).
+// The page needs at least one thread, and one thread open so its reply box shows.
 (async () => {
   const frame = () =>
     new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -17,7 +16,7 @@
   const controls = () =>
     Array.from(
       document.querySelectorAll(
-        "#panel .phead > :not(.grow), #panel .composer .btn, #panel .rform .btn, #panel .m .btn",
+        "#panel .phead .tab, #panel .phead .btn, #panel .composer .btn, #panel .rform .btn, #panel .th .btn",
       ),
     ).filter((e) => e.offsetParent !== null);
 
@@ -49,13 +48,14 @@
     const wraps = els
       .filter((e) => lines(e) > 1)
       .map((e) => (e.textContent || e.id).trim().slice(0, 30));
-    const title = document.getElementById("ptitle");
-    const truncated = title.scrollWidth > title.clientWidth + 1;
+    const bar = document
+      .querySelector("#panel .phead")
+      .getBoundingClientRect().height;
     const res = {
       count: els.length,
       heights,
       wraps,
-      truncated,
+      barHeight: Math.round(bar),
       panelWidth: Math.round(
         document.getElementById("panel").getBoundingClientRect().width,
       ),
@@ -64,8 +64,7 @@
       els.length > 0 &&
       heights.length === 1 &&
       Math.abs(heights[0] - 28) < 0.6 &&
-      wraps.length === 0 &&
-      !truncated;
+      wraps.length === 0;
     out.widths[w] = res;
     if (!res.pass) out.ok = false;
   }

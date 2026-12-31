@@ -11,19 +11,19 @@ One page, served locally, in two panes. The plan scrolls on the left. A side win
 right (380px, full height, scrolling on its own); on a narrow screen it becomes a full-height overlay opened from a
 "Threads" button in the top bar. The side window is a conversation list:
 
-- a header with the open and unread counts, a "Resolved (n)" toggle and Hide, all one height;
-- a message list that starts at the bottom, newest last, that follows new messages unless the user scrolled up
-  (then a "Jump to latest" button appears);
-- compact rows, IRC or Slack style: 13px type, a 20px initial chip, then the author and time on the first line of the
-  text, with no cards or bubbles and a hairline between threads. A thread shows its anchor quote on one line (full text on
-  hover; click to scroll to the text), tiny text tags (`comment`, `outdated`, `suggestion`), an unread dot and "N replies";
-  a pending suggestion shows its change with Accept and Reject;
-- the selected root has a thin outline and a chevron. Its replies are listed under it at once, indented with a 16px chip,
-  and the reply composer sits directly under the last reply with **Resolve** (or Reopen) next to Send. Replies to a thread
-  that is not open show only the unread marker. A new reply scrolls into view only if the user was already near the
-  bottom; drafts and focus are never touched;
-- a composer pinned at the bottom of the window: Enter or Cmd/Ctrl+Enter sends, Shift+Enter adds a line; every
-  message opens a new whole-page thread.
+- a slim header (one 28px row): filter tabs Open, Unread and Resolved with counts, and Hide;
+- threads ordered by latest activity. A collapsed thread is a two-line preview: the first line of the root message
+  with the time and an unread dot, then a section chip (or "Whole page"), "N replies" and a clip of the last reply.
+  A pending suggestion reads "Replace ...". Resolved threads are muted;
+- the selected thread opens in place (accordion) into a conversation: section name and a slim quote of the anchored
+  text, 14px type at line height 1.45, one author line per run of messages by the same author, replies indented behind
+  a thin left rule, then the reply box with **Resolve** (or Reopen) next to Send. A pending suggestion shows its change
+  with Accept and Reject;
+- hovering or selecting a thread highlights its anchor in the plan and scrolls the plan to it; small margin markers in
+  the plan show where each thread sits. Keys: j and k move between threads, r replies, Escape closes;
+- a new reply scrolls into view only if the user was already near the bottom; drafts and focus are never touched;
+- a composer pinned at the bottom: Enter or Cmd/Ctrl+Enter sends, Shift+Enter adds a line; every message opens a new
+  whole-page thread.
 
 Select text in the document for Comment or Suggest edit (Cmd/Ctrl+Enter sends from those boxes). Suggestions also
 show inline as struck-out old text and new text with Accept and Reject. The Mode switch tells you whether the user
