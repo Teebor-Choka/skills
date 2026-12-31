@@ -124,11 +124,34 @@
         "api": { "$ref": "#/definitions/api_form" },
         "paging": { "$ref": "#/definitions/paging" },
         "unverified": { "type": "boolean" },
+        "sequence": {
+          "type": "array",
+          "minItems": 2,
+          "x-hint": "a multi-call op: ordered steps, the last is the op's own tool and params; tracker_profile.py does not read it, the change engine does",
+          "items": { "$ref": "#/definitions/step" }
+        },
+        "partial_failure": {
+          "enum": ["failed-partial"],
+          "x-hint": "state a sequence ends in when a later step fails after an earlier one succeeded"
+        },
         "structured": {
           "type": "array",
           "uniqueItems": true,
           "x-hint": "placeholders of params that may bind an object or a list; every other placeholder binds a string or an integer",
           "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "params"],
+      "properties": {
+        "tool": { "type": "string", "minLength": 1 },
+        "params": { "type": "object" },
+        "when": {
+          "enum": ["has_parent"],
+          "x-hint": "run once per existing parent relation, skip when there is none"
         }
       }
     },
