@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "interactive-plan/event/1",
   "title": "interactive-plan event, schema version 1",
-  "description": "One event posted to the loopback bridge. The server adds id, seq, ts and source; clients never send them. scripts/bridge.py validate_event enforces this schema, and tests/test_events.py checks the constants below against it. Which role may send which kind is in references/protocol.md.",
+  "description": "One event posted to the loopback bridge. The server adds id, seq, ts and source; clients never send them. scripts/bridge.py validate_event enforces this schema, and tests/test_iplan_events.py checks the constants below against it. Which role may send which kind is in references/protocol.md.",
   "type": "object",
   "required": ["v", "kind"],
   "properties": {
