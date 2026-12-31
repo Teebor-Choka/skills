@@ -337,6 +337,9 @@ class Bridge:
     def start(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
+        # Stat before the first read, here and not in the watcher thread: an edit made after this read but before
+        # the thread's first tick would otherwise look like the baseline and never be noticed.
+        self._start_sig = self._signature()
         err = self._read_content()
         if err:
             raise ValueError(f"content is not valid: {err}")
@@ -602,7 +605,7 @@ class Bridge:
             return None
 
     def _watch(self):
-        last_sig = self._signature()
+        last_sig = self._start_sig
         tpl_sig = self._template_sig()
         bad_sig, bad_seen, reported = None, 0, None
         while not self.stopping:

@@ -810,3 +810,26 @@ def test_serve_has_no_open_flag_and_never_imports_a_browser_launcher():
     assert "webbrowser" not in src
     with pytest.raises(SystemExit):
         bridge_mod.main(["serve", "--content", "x.json", "--open"])
+
+
+def test_edit_between_startup_read_and_watcher_start_is_not_missed(tmp_path, monkeypatch):
+    # The watcher thread can start late (a loaded machine). An edit made before its first tick must still be seen.
+    real = bridge_mod.Bridge._watch
+
+    def late(self):
+        time.sleep(0.6)
+        real(self)
+
+    monkeypatch.setattr(bridge_mod.Bridge, "_watch", late)
+    content = tmp_path / "plan.json"
+    content.write_text(json.dumps(SAMPLE))
+    br = bridge_mod.Bridge(content_path=content, state_dir=tmp_path / "run")
+    br.start()
+    try:
+        bad = copy.deepcopy(SAMPLE)
+        bad["sections"][0]["blocks"].append({"type": "html", "html": "<script>1</script>"})
+        content.write_text(json.dumps(bad))
+        _, out = jcall(br, "GET", "/poll?since=0&wait=5&kinds=content_error", token=br.agent_token)
+        assert out["events"] and out["events"][0]["kind"] == "content_error"
+    finally:
+        br.stop()
