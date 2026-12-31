@@ -116,7 +116,7 @@ class FormatResult:
 
 _SEMVER_RE = re.compile(r"v?\d+\.\d+\.\d+")
 _ICON_RE = re.compile(
-    r"""(?is)(?:^|[\s;.])icon\s*:\s*("""
+    r"""(?is)(?:^|[\s;.{])icon\s*:\s*("""
     r"""\|{1,}[a-zA-Z0-9_-]*[ \t]*\n?[\s\S]*?\n?[ \t]*\|{1,}"""
     r"""|"{3}[\s\S]*?"{3}"""
     r"""|'{3}[\s\S]*?'{3}"""
