@@ -108,7 +108,7 @@ emit_hook_cmd() {
   trap 'exit 143' TERM
   name=\$(basename "\$root")
   # export only what the validator reads, not the whole index
-  git ls-files -z -- "\${SUBDIR}docs" "\${SUBDIR}AGENTS.md" "\${SUBDIR}.gitignore" |
+  git ls-files -z -- "\${SUBDIR}docs" "\${SUBDIR}AGENTS.md" "\${SUBDIR}.gitignore" "\${SUBDIR}.agents/policy.md" |
     git checkout-index -z --stdin -f --prefix="\$tmp/\$name/" || exit \$?
   [ -z "\$SUBDIR" ] && mkdir -p "\$tmp/\$name"
   # a subproject with nothing in the index has nothing to validate

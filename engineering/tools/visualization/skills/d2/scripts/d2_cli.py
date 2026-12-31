@@ -187,8 +187,16 @@ def atomic_write(
 ) -> Path:
     """Atomically write content to target_path, refusing symlinks."""
     target = Path(target_path)
-    if target.is_symlink():
-        raise SafetyError(f"Refusing to overwrite symlink target at {target}")
+    abs_target = Path(os.path.abspath(target))
+
+    allowlisted_roots = {Path("/tmp"), Path("/var")}
+    current = Path(abs_target.root)
+    for part in abs_target.parts[1:]:
+        current = current / part
+        if current in allowlisted_roots and current != abs_target:
+            continue
+        if current.is_symlink():
+            raise SafetyError(f"Refusing to write through symlink path component: {current}")
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temp_path = target.parent / f".tmp_{target.name}_{os.getpid()}_{time.time_ns()}"

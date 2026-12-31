@@ -294,7 +294,15 @@ def _graph(ordered: list[Page], fmt_mode: str = "d2-sketch") -> str:
     if fmt_mode in ("d2-sketch", "d2-clean"):
         lines = ["direction: right"]
         for i, p in enumerate(ordered):
-            escaped = p.name.replace("\\", "\\\\").replace('"', '\\"')
+            escaped = (
+                p.name.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("$", "\\$")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t")
+            )
+            escaped = "".join(c for c in escaped if ord(c) >= 32)
             lines.append(f'n{i}: "{escaped}"')
         ids = {p.name: f"n{i}" for i, p in enumerate(ordered)}
         for p in ordered:

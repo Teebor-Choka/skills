@@ -422,3 +422,24 @@ def test_formatter_exclude_for_generated_files_is_printed(scripts, repo):
     assert "docs/generated/**" in out
     assert ".prettierignore" in out
     assert "treefmt" in out
+
+
+def test_pre_commit_hook_honors_policy_mermaid_format(scripts, repo):
+    install(scripts, repo)
+    policy_file = repo / ".agents" / "policy.md"
+    policy_file.parent.mkdir(parents=True, exist_ok=True)
+    policy_file.write_text("---\ndocs:\n  diagrams:\n    format: mermaid\n---\n")
+
+    for doc_name in ("overview.md", "spec.md", "process.md"):
+        doc_path = repo / "docs" / doc_name
+        doc_text = doc_path.read_text()
+        lines = [line for line in doc_text.splitlines() if not line.strip().startswith("[Diagram]")]
+        lines.append("\n## Architecture Diagram\n\n```mermaid\nflowchart TD\n  A --> B\n```\n")
+        doc_path.write_text("\n".join(lines))
+
+    shutil.rmtree(repo / "docs" / "diagrams", ignore_errors=True)
+
+    git(repo, "add", ".agents/policy.md", "docs")
+    result = git(repo, "commit", "-q", "-m", "switch to mermaid", check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+

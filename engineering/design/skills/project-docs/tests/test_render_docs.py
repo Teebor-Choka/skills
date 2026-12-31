@@ -758,3 +758,37 @@ def test_check_mode_exits_3_when_d2_unavailable_av4(tmp_path, monkeypatch):
     monkeypatch.setattr(render_docs.d2_cli, "resolve_d2", lambda: (_ for _ in ()).throw(render_docs.d2_cli.D2Unavailable("d2 binary not found")))
     assert render_docs.main([str(repo), "--check", "--no-trigger"]) == 3
 
+
+def test_render_docs_refuses_symlink_docs_generated(tmp_path):
+    repo = bare_project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    canary = outside / "architecture.md"
+    canary.write_text("CANARY\n")
+
+    gen = repo / "docs" / "generated"
+    if gen.exists():
+        shutil.rmtree(gen)
+    gen.symlink_to(outside)
+
+    with pytest.raises(render_docs.d2_cli.SafetyError, match="Refusing to write through symlink"):
+        render_docs.main([str(repo)])
+
+    assert canary.read_text() == "CANARY\n"
+
+
+def test_component_name_d2_variable_interpolation_escaped(tmp_path):
+    repo = bare_project(tmp_path, components=(("foo-${bar}", ()),))
+    out = render_docs.render(repo)
+    assert 'n0: "foo-\\${bar}"' in out[ARCH]
+
+    try:
+        render_docs.d2_cli.resolve_d2()
+        has_d2 = True
+    except render_docs.d2_cli.D2Unavailable:
+        has_d2 = False
+
+    if has_d2:
+        assert "<svg" in out[HTML]
+        assert "foo-${bar}" in out[HTML]
+
