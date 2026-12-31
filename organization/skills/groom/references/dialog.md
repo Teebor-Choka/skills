@@ -227,7 +227,15 @@ see verdicts. Answering the cluster again withdraws the verdicts of the answer i
   move under) has a new fingerprint and is proposed anew.
 - An item with a verdict stays in the snapshot with a `verdict` flag saying what was decided, and
   `analysis["clusters"]["dismissed"]` lists the items kept out of clusters. `start` counts them (`counts.dismissed`),
-  and `summary` and `status` show the verdicts in force (`counts.verdicts`).
+  and `summary` and `status` show the verdicts in force (`counts.verdicts`). Only an active verdict is counted,
+  noted with a `verdict` flag or applied (see the statuses below).
 - A verdict line with a missing or malformed field is skipped with a warning; it never counts. A verdict dated after
   the run's clock (a future `--now`) is treated as expired.
-- `verdicts` lists the workspace's verdicts and `verdicts withdraw ID` ends one (local only).
+- Every verdict has one status, decided in one place (`verdicts.status`): `active` (in force), `lifted` (the
+  item's text changed, it has newer tracker activity, or, for a proposal verdict, the run no longer makes the
+  finding that was dismissed, so the item is back in a cluster), `expired` (a stale verdict past `stale_days`)
+  or `absent` (its item is not in the run). A lifted or expired verdict stays in the file; it just no longer
+  counts or applies.
+- `verdicts` lists the workspace's verdicts with their status and `verdicts withdraw ID` ends one (local only).
+  The status is judged against the items of the run this workspace holds; with no such run the list shows
+  `unchecked`, because nothing was compared and a tracker read is not made here.

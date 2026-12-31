@@ -332,3 +332,71 @@ def test_a_dismissal_late_in_a_read_only_run_is_not_refused_as_secret_shaped(cap
     (rec,) = verdicts.load(Path(".agents") / "groom").active()
     assert rec["decision"] == "d10" and rec["run"] == unlucky
     assert secretscan.scan_text(VERDICT_FILE.read_text(encoding="utf-8")) == []
+
+
+# ---- status honesty ---------------------------------------------------------------------------------------
+
+
+def dismiss_then_grow_the_set(capsys, gh):
+    """Dismiss a duplicate pair member, then give the pair a third twin. The member's own text and activity
+    are untouched, but the proposal ("possible duplicate of ...") now names someone else too: the fingerprint
+    moved, so the dismissal no longer applies and the item is back in a cluster."""
+    doc = start(capsys)
+    cluster = next(c for c in of_type(doc, "duplicate-set") if len(c["items"]) == 2)
+    target = cluster["items"][0]
+    assert cli(capsys, "decide", cluster["n"], "dismiss", "--item", target)[0] == 0
+    key = target.rsplit("/", 1)[1]
+    updated = gh.issue(key)["updatedAt"]
+    twin = next(k for k in ("21", "25", "45") if node(k) not in cluster["items"])
+    gh.edit(twin, title=gh.issue(key)["title"])  # the twin's edit is not an edit of the target
+    again = restart(capsys)
+    assert gh.issue(key)["updatedAt"] == updated
+    return again, target
+
+
+def test_a_dismissal_whose_finding_changed_is_neither_counted_nor_noted_as_active(capsys, gh):
+    again, target = dismiss_then_grow_the_set(capsys, gh)
+    assert target in cluster_items(again, "duplicate-set"), "the item is back in a cluster"
+    assert again["counts"]["verdicts"] == 0 and again["counts"]["dismissed"] == 0
+    flags = {f["name"] for f in snapshot_node(target.rsplit("/", 1)[1])["flags"]}
+    assert "verdict" not in flags
+    assert "Active verdicts" not in cli(capsys, "summary")[1]
+
+
+def test_verdicts_list_shows_a_lifted_verdict_as_lifted_while_a_run_holds_the_items(capsys, gh):
+    dismiss_then_grow_the_set(capsys, gh)
+    code, listing, err = cli_json(capsys, "verdicts")
+    assert code == 0, err
+    (row,) = listing["verdicts"]
+    assert row["status"] == "lifted"
+    code, text, _ = cli(capsys, "verdicts")
+    assert "lifted" in text
+
+
+def test_verdicts_list_shows_an_unchanged_verdict_as_active_and_counts_it(capsys, gh):
+    doc = start(capsys)
+    dismiss_one_stale(capsys, doc)
+    restart(capsys)
+    (row,) = cli_json(capsys, "verdicts")[1]["verdicts"]
+    assert row["status"] == "active"
+    assert cli_json(capsys, "status")[1]["counts"]["verdicts"] == 1
+
+
+def test_verdicts_list_shows_an_expired_stale_verdict_as_expired(capsys, gh):
+    doc = start(capsys)
+    dismiss_one_stale(capsys, doc)
+    cli(capsys, "finish")
+    start_at(capsys, days_after(120))
+    (row,) = cli_json(capsys, "verdicts")[1]["verdicts"]
+    assert row["status"] == "expired"
+    assert cli_json(capsys, "status")[1]["counts"]["verdicts"] == 0
+
+
+def test_verdicts_list_without_a_held_run_says_unchecked_rather_than_in_force(capsys, gh):
+    doc = start(capsys)
+    dismiss_one_stale(capsys, doc)
+    cli(capsys, "finish")
+    code, listing, err = cli_json(capsys, "verdicts")
+    assert code == 0, err
+    assert [r["status"] for r in listing["verdicts"]] == ["unchecked"]
+    assert "unchecked" in cli(capsys, "verdicts")[1]

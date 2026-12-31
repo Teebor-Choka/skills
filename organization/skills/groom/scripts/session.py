@@ -662,7 +662,9 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if unknown:
         run.warnings.append(f"{unknown} item(s) without a readable state: treated as open")
     check_nodes = mirrors.pair_mirrors(_check_nodes(items), manifest).items
-    memory = _verdict_effects(run, items, closed, now)
+    store = verdicts.load(_verdict_dir(run))
+    run.warnings.extend(store.warnings)
+    memory = _verdict_effects(run, store, items, closed, now)
     flags = checks.check_items(_with_stale_floor(check_nodes, memory.stale_floor), manifest, now)
     if run.profile["name"] in PARENT_UNREAD:
         flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
@@ -696,6 +698,8 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if blind:
         run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
                             "idempotency and revert from the comment degrade to the local log only")
+    # the clusters decide which dismissed findings the run still makes: only those verdicts still apply
+    memory = _verdict_effects(run, store, items, closed, now, live=_live_fingerprints(built))
     snap = _snapshot(run, check_nodes, docs, closed, _verdict_notes(memory))
     analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred,
                 "closed": sorted(closed),
@@ -723,14 +727,27 @@ def _verdict_dir(run: Run) -> Path:
     return run.workspace / SNAPSHOT_DIR
 
 
-def _verdict_effects(run: Run, items: Sequence[Mapping[str, Any]], closed: set[str], now: str) -> verdicts.Effects:
-    """What the human's earlier verdicts do to this run (`verdicts.effects`); a garbled line warns, it is never trusted."""
-    store = verdicts.load(_verdict_dir(run))
-    run.warnings.extend(store.warnings)
+def _verdict_effects(run: Run, store: verdicts.Store, items: Sequence[Mapping[str, Any]], closed: set[str], now: str,
+                     live: Mapping[str, Iterable[str]] | None = None) -> verdicts.Effects:
+    """What the human's earlier verdicts do to this run (`verdicts.effects`). Before the clusters exist (`live`
+    None) a proposal verdict is judged on the item alone, which is what the clustering needs; after, on the
+    findings the run still makes, so a verdict the finding has moved past is lifted, not shown as in force."""
     info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")}
             for i in items if i["node_id"] not in closed}
     days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
-    return verdicts.effects(store.active(), info, now=now, stale_days=days)
+    return verdicts.effects(store.active(), info, now=now, stale_days=days, live=live)
+
+
+def _live_fingerprints(built: Mapping[str, Any]) -> dict[str, set[str]]:
+    """node id -> the proposal fingerprints this run makes (in a cluster) or hides (dismissed). A cluster saved
+    by an older version has none, so none of its proposal verdicts reads as in force."""
+    live: dict[str, set[str]] = {}
+    for cluster in built.get("clusters") or []:
+        for node_id, fingerprint in (cluster.get("fingerprints") or {}).items():
+            live.setdefault(node_id, set()).add(fingerprint)
+    for hidden in built.get("dismissed") or []:
+        live.setdefault(hidden["id"], set()).add(hidden["fingerprint"])
+    return live
 
 
 def _later(a: str | None, b: str) -> str:
@@ -759,14 +776,18 @@ def _verdict_notes(memory: verdicts.Effects) -> dict[str, str]:
     return {k: "; ".join(sorted(v)) for k, v in notes.items()}
 
 
-def verdict_count(run: Run) -> int:
-    """Verdicts in force for the items of this run: the number `summary` and `status` show."""
+def verdict_statuses(run: Run) -> dict[str, str]:
+    """verdict id -> active, lifted, expired or absent, for every verdict not withdrawn, as this run reads them now
+    (a verdict recorded since `start` counts: its finding is in the run's clusters)."""
     items = [i for i in run.state.get("items", {}).values() if i.get("state") != "closed"]
     now = run.now or datetime.now(timezone.utc).isoformat()
-    store = verdicts.load(_verdict_dir(run))
-    info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")} for i in items}
-    days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
-    return verdicts.effects(store.active(), info, now=now, stale_days=days).active
+    live = _live_fingerprints((run.state.get("analysis") or {}).get("clusters") or {})
+    return _verdict_effects(run, verdicts.load(_verdict_dir(run)), items, set(), now, live=live).statuses
+
+
+def verdict_count(run: Run) -> int:
+    """Verdicts in force for the items of this run: the number `summary` and `status` show."""
+    return sum(1 for s in verdict_statuses(run).values() if s == verdicts.ACTIVE)
 
 
 def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str] = frozenset(),

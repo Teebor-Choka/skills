@@ -13,7 +13,10 @@ Two kinds, by the cluster the verdict was given in:
   so it is flagged stale again only after `stale_days` more days. It suppresses nothing else.
 - `proposal`: "not this". The proposal (its fingerprint, computed by `clusters.py`) is not made again while
   the item is unchanged: same content hash and no tracker activity newer than the activity recorded at the
-  verdict. A change lifts it (`Effects.lifted`).
+  verdict, and the run still makes that finding (same fingerprint). A change to either lifts it.
+
+Every verdict has one status, decided in `status`: active, lifted, expired or absent. Only active verdicts
+are counted, noted in the snapshot or applied.
 
 `skip` records nothing; it stays "not now".
 """
@@ -156,11 +159,12 @@ def withdraw(workspace_dir: str | os.PathLike[str], ids: Iterable[str], *, run: 
 @dataclass
 class Effects:
     """`dismissed`: node id -> {fingerprint: record} of proposal verdicts still in force. `stale_floor`:
-    node id -> the latest in-force stale verdict time. `active`: verdicts in force; `lifted`: proposal
-    verdicts ended by a change to the item; `expired`: stale verdicts past `stale_days`."""
+    node id -> the latest in-force stale verdict time. `statuses`: verdict id -> its status, set once per
+    verdict by `status`. `active`, `lifted` and `expired` count those statuses (`absent` is not counted)."""
 
     dismissed: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     stale_floor: dict[str, str] = field(default_factory=dict)
+    statuses: dict[str, str] = field(default_factory=dict)
     active: int = 0
     lifted: int = 0
     expired: int = 0
@@ -182,29 +186,52 @@ def _newer(activity: Any, recorded: Any) -> bool:
     return True if a is None or r is None else a > r
 
 
+ACTIVE, LIFTED, EXPIRED, ABSENT = "active", "lifted", "expired", "absent"
+
+
+def status(rec: Mapping[str, Any], current: Mapping[str, Any] | None, *, now: str, stale_days: int,
+           live: Mapping[str, Iterable[str]] | None = None) -> str:
+    """The one place a verdict's status is decided.
+
+    - `absent`: the item is not in this run (closed, or outside the scope).
+    - `expired`: a stale verdict past `stale_days`, or dated after this run's clock (a future `--now` is no
+      verdict of this moment: it would push the activity floor, and so the next stale flag, into the future).
+    - `lifted`: a proposal verdict the item has moved past: its text changed, it has activity the verdict did
+      not see, or, when `live` is given, the run no longer makes the finding that was dismissed.
+    - `active`: in force.
+
+    `live`: node id -> the fingerprints the run now makes or hides, known only after the clusters are built.
+    Without it the fingerprint is not compared, which is what the clustering itself needs as input."""
+    if current is None:
+        return ABSENT
+    if rec["kind"] == "stale":
+        at, moment = _instant(rec["at"]), _instant(now)
+        if at is None or moment is None or at > moment or moment - at > timedelta(days=stale_days):
+            return EXPIRED
+        return ACTIVE
+    if current.get("content") != rec.get("content") or _newer(current.get("activity"), rec.get("activity")):
+        return LIFTED
+    if live is not None and rec["fingerprint"] not in set(live.get(rec["item"], ())):
+        return LIFTED
+    return ACTIVE
+
+
 def effects(records: Iterable[Mapping[str, Any]], items: Mapping[str, Mapping[str, Any]], *, now: str,
-            stale_days: int) -> Effects:
-    """What the in-force verdicts do to this run. `items`: node id -> `{content, activity}` as read now."""
+            stale_days: int, live: Mapping[str, Iterable[str]] | None = None) -> Effects:
+    """What the in-force verdicts do to this run. `items`: node id -> `{content, activity}` as read now.
+    `live`: see `status`; pass it once the clusters exist, to count only the verdicts that still apply."""
     out = Effects()
-    moment = _instant(now)
     for rec in records:
-        current = items.get(rec["item"])
-        if current is None:
+        out.statuses[rec["id"]] = state = status(rec, items.get(rec["item"]), now=now, stale_days=stale_days, live=live)
+        if state == ABSENT:
+            continue
+        setattr(out, state, getattr(out, state) + 1)
+        if state != ACTIVE:
             continue
         if rec["kind"] == "stale":
-            at = _instant(rec["at"])
-            # a verdict dated after this run's clock (a future `--now`) is no verdict of this moment: it would
-            # push the activity floor, and so the next stale flag, into the future
-            if at is None or moment is None or at > moment or moment - at > timedelta(days=stale_days):
-                out.expired += 1
-                continue
-            out.active += 1
             prior = out.stale_floor.get(rec["item"])
-            if prior is None or at > _instant(prior):
+            if prior is None or _instant(rec["at"]) > _instant(prior):
                 out.stale_floor[rec["item"]] = rec["at"]
-        elif current.get("content") != rec.get("content") or _newer(current.get("activity"), rec.get("activity")):
-            out.lifted += 1
         else:
-            out.active += 1
             out.dismissed.setdefault(rec["item"], {})[rec["fingerprint"]] = dict(rec)
     return out

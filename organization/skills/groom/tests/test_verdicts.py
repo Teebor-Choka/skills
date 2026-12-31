@@ -180,3 +180,49 @@ def test_prepare_checks_every_record_before_anything_is_written(tmp_path):
     with pytest.raises(verdicts.VerdictError):
         verdicts.check([ok, record(run=secret)])
     assert not (tmp_path / verdicts.FILE).exists()
+
+
+# ---- status ---------------------------------------------------------------------------------------------------
+
+
+def test_each_verdict_gets_one_status_and_the_counts_follow_it():
+    stale = record(kind="stale", cluster="stale-batch", flags=["stale"], item=ITEM + "1", decision="d1")
+    old = record(kind="stale", cluster="stale-batch", flags=["stale"], item=ITEM + "2", decision="d2", at="2026-01-01T00:00:00+00:00")
+    changed = record(item=ITEM + "3", decision="d3")
+    kept = record(item=ITEM + "4", decision="d4")
+    items = {ITEM + "1": item(), ITEM + "2": item(), ITEM + "3": item(content="d" * 16), ITEM + "4": item()}
+    effect = verdicts.effects([stale, old, changed, kept], items, now=NOW, stale_days=90)
+    assert effect.statuses == {stale["id"]: "active", old["id"]: "expired", changed["id"]: "lifted", kept["id"]: "active"}
+    assert (effect.active, effect.lifted, effect.expired) == (2, 1, 1)
+
+
+def test_a_verdict_for_an_item_not_in_the_run_has_the_status_absent_and_is_not_counted():
+    rec = record()
+    effect = verdicts.effects([rec], {}, now=NOW, stale_days=90)
+    assert effect.statuses == {rec["id"]: "absent"} and effect.active == effect.lifted == effect.expired == 0
+
+
+def test_a_proposal_verdict_whose_fingerprint_the_run_no_longer_makes_is_lifted_not_active():
+    rec = record()
+    live = {ITEM: {"0" * 16}}  # the item is back in a cluster, with a finding that is not the one dismissed
+    effect = verdicts.effects([rec], {ITEM: item()}, now=NOW, stale_days=90, live=live)
+    assert effect.dismissed == {} and effect.statuses == {rec["id"]: "lifted"}
+    assert (effect.active, effect.lifted) == (0, 1)
+
+
+def test_a_proposal_verdict_whose_fingerprint_the_run_still_makes_stays_active():
+    rec = record()
+    effect = verdicts.effects([rec], {ITEM: item()}, now=NOW, stale_days=90, live={ITEM: {"f" * 16}})
+    assert effect.statuses == {rec["id"]: "active"} and ITEM in effect.dismissed
+
+
+def test_an_item_the_run_makes_no_finding_for_lifts_its_proposal_verdict():
+    rec = record()
+    effect = verdicts.effects([rec], {ITEM: item()}, now=NOW, stale_days=90, live={})
+    assert effect.statuses == {rec["id"]: "lifted"}
+
+
+def test_live_fingerprints_never_touch_a_stale_verdict():
+    rec = record(kind="stale", cluster="stale-batch", flags=["stale"])
+    effect = verdicts.effects([rec], {ITEM: item()}, now=NOW, stale_days=90, live={})
+    assert effect.statuses == {rec["id"]: "active"} and effect.stale_floor == {ITEM: NOW}
