@@ -336,7 +336,7 @@
 
           # The organization plugin's pytest suite (workflow, status + render.test.js, atlas).
           # ssh-keygen signs and verifies owner snapshots, jsonschema validates OWS schemas, and
-          # SKILLS_PUBLIC points at the repo's own ows and policy plugins so vendored validators
+          # SKILLS_PUBLIC points at the repo's own ows, visualization, and policy plugins so vendored validators
           # and per-step policy rendering stay byte-for-byte in sync.
           organization-tests =
             pkgs.runCommand "organization-tests"
@@ -351,6 +351,7 @@
                   pkgs.openssh
                   pkgs.nodejs
                   pkgs.coreutils
+                  pkgs.d2
                 ];
               }
               ''
@@ -358,6 +359,7 @@
                 export SKILLS_PUBLIC=$TMPDIR/skills-public
                 mkdir -p $SKILLS_PUBLIC/engineering/tools $SKILLS_PUBLIC/ai/harness/skills
                 cp -r ${self}/engineering/tools/ows $SKILLS_PUBLIC/engineering/tools/ows
+                cp -r ${self}/engineering/tools/visualization $SKILLS_PUBLIC/engineering/tools/visualization
                 cp -r ${self}/ai/harness/skills/policy $SKILLS_PUBLIC/ai/harness/skills/policy
                 mkdir -p src/.claude-plugin
                 cp ${self}/.claude-plugin/marketplace.json src/.claude-plugin/
@@ -376,11 +378,32 @@
                 python3 -m pytest tests -q -p no:cacheprovider
                 touch $out
               '';
+
+          visualization-sync =
+            pkgs.runCommand "visualization-sync"
+              {
+                nativeBuildInputs = [ pkgs.diffutils ];
+              }
+              ''
+                status=0
+                for f in d2_cli.py d2_viewer.py; do
+                  orig="${self}/engineering/tools/visualization/skills/d2/scripts/$f"
+                  vend="${self}/engineering/design/skills/project-docs/scripts/$f"
+                  if ! cmp -s "$orig" "$vend"; then
+                    echo "ERROR: vendored $f drifted from canonical engineering/tools/visualization/skills/d2/scripts/$f" >&2
+                    status=1
+                  fi
+                done
+                if [ $status -ne 0 ]; then
+                  exit 1
+                fi
+                touch $out
+              '';
         }
         // pkgs.lib.optionalAttrs testsSupportedSystem {
           # Single target for every pytest suite in the repo: it discovers each
           # `tests/` directory and runs them in one invocation. The suites need only
-          # python/pytest/git (plus jq and prettier for a few cases). Organization
+          # python/pytest/git (plus jq, prettier, and d2 for a few cases). Organization
           # has its own check above because it needs openssh, nodejs, and jsonschema.
           tests =
             pkgs.runCommand "tests"
@@ -389,6 +412,7 @@
                   pkgs.git
                   pkgs.jq
                   pkgs.prettier # project-docs AT-18 skips without it
+                  pkgs.d2
                   (python.withPackages (ps: [
                     ps.pytest
                     ps.pytest-cov
@@ -435,6 +459,7 @@
             shfmt
             shellcheck
             jq
+            d2
           ];
         };
       }
