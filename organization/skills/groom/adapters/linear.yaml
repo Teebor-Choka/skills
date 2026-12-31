@@ -1,0 +1,82 @@
+# groom profile for Linear (MCP only). Tool names are PascalCase as the hosted connector shows them.
+# UNVERIFIED for the target server: its live tool list may use other names (snake_case in its docs),
+# and parameter names beyond parent / project / milestone / state / skip are assumed. self_check fails
+# the run on any mismatch. Notes and open items: references/adapters-github-linear.md.
+# Placeholders are quoted on purpose: a bare {item} is a YAML mapping.
+schema: groom-profile/v1
+name: linear
+description: Linear issues through the Linear MCP server. Unverified against a live tool list.
+item_pattern: "^[A-Z][A-Z0-9]*-[0-9]+$"
+capabilities:
+  hierarchy_levels: 5
+  links: true
+  parent: true
+# UpdateIssue sets state, so state is forbidden; so are the fields that end an issue's life.
+forbidden_fields:
+  [
+    state,
+    stateId,
+    status,
+    statusId,
+    completedAt,
+    canceledAt,
+    archivedAt,
+    closed,
+    cancelled,
+    canceled,
+    trashed,
+  ]
+# Description is replaced, not patched, by this template: build it from the read.
+read_before_write: [edit_text]
+transports:
+  - name: mcp
+    allow: [ListIssues, RetrieveEntities, UpdateIssue, PostComment]
+    # Every other tool of the server that is known: deletes, the bulk update (it sets state), create, and
+    # the read and guide tools groom never calls. The server has no per-tool allow-list, so a tool not
+    # named here fails self_check at run start.
+    deny:
+      - DeleteIssue
+      - DeleteComment
+      - DeleteProject
+      - DeleteProjectMilestone
+      - DeleteInitiative
+      - DeleteIssueLabel
+      - DeleteDocument
+      - DeleteCycle
+      - DeleteAttachment
+      - DeleteIssueRelation
+      - BulkUpdateIssue
+      - CreateIssue
+      - SearchEntities
+      - DescribeEntityTypes
+      - ReadSkillGuide
+      - GetCodeWidgetGuide
+    ops:
+      list_items:
+        tool: ListIssues
+        params: { limit: "{limit}", skip: "{cursor}" }
+        paging: { style: offset, page_size: 50, cursor_param: skip }
+      get_item:
+        tool: RetrieveEntities
+        params: { entityType: Issue, id: "{item}" }
+      # parent null clears the parent. The guard accepts null or an object only for a placeholder declared
+      # structured, and still scans any object under it for forbidden fields.
+      set_parent:
+        tool: UpdateIssue
+        params: { id: "{item}", parent: "{parent}" }
+        structured: [parent]
+      comment:
+        tool: PostComment
+        params: { issueId: "{item}", body: "{body}" }
+      # A delta: only the labels to add are sent; there is no remove_label op.
+      add_label:
+        tool: UpdateIssue
+        params: { id: "{item}", addLabels: "{labels}" }
+        structured: [labels]
+      add_link:
+        tool: UpdateIssue
+        params: { id: "{item}", addLinks: "{links}" }
+        structured: [links]
+      edit_text:
+        tool: UpdateIssue
+        params: { id: "{item}", title: "{title}", description: "{description}" }

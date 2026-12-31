@@ -1,0 +1,116 @@
+# GitHub and Linear profiles
+
+Files: `adapters/github.yaml` (`mcp` first, `gh` second), `adapters/linear.yaml` (`mcp` only). Format and
+guard rules: [adapter-contract.md](adapter-contract.md). Tests: `tests/test_profile_github.py`,
+`tests/test_profile_linear.py` (both run the shared `test_contract.py` suite through a wire stub, and
+reuse the guard tables). The stubs are hand-written from the documented tool parameters and the
+installed `gh` help text, not captured from a live server: they prove the profile is consistent with
+itself and with the guard, not that a real server accepts the calls.
+
+## GitHub, `mcp` (github-mcp-server)
+
+| Op           | Tool and fixed params                                   | Notes                                                                                                                                                                                                    |
+| ------------ | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_items` | `list_issues`                                           | cursor paging (`after`, `pageInfo.endCursor`), 100 per page; no `state` param (forbidden); assumed, not verified: the server returns open and closed by default, so MCP and `gh` runs see different sets |
+| `get_item`   | `issue_read` `method: get`                              | other methods (sub-issues, parent) are not ops, so the guard refuses them                                                                                                                                |
+| `comment`    | `add_issue_comment`                                     |                                                                                                                                                                                                          |
+| `add_label`  | `issue_write` `method: update`, `labels`                | labels replace: `read_before_write`, the plan carries old and new labels (`structured: [labels]`)                                                                                                        |
+| `edit_text`  | `issue_write` `method: update`, `title`, `body`         | both are always sent; the one not edited is the value the read saw                                                                                                                                       |
+| `set_parent` | `sub_issue_write` `method: add`, `replace_parent: true` | **unverified, tool in `deny`** (below)                                                                                                                                                                   |
+| `add_link`   | none                                                    | no link tool: no op, the change engine posts a comment                                                                                                                                                   |
+
+`method: update` is a literal, so `issue_write` with `create` is denied. `forbidden_fields`: `state`,
+`state_reason`, `status`, `closed`, `cancelled`, `duplicate_of`, `locked`, `lock_reason`.
+
+### Why `set_parent` ships unverified on both transports
+
+`sub_issue_write` names the child only by internal id (`sub_issue_id`) and the parent by number. The
+guard binds `{item}` to that id, but the hook records a read under the issue number. So either the id
+slot holds a number, which passes the guard after a read of that number and moves whichever issue owns
+that id (`test_guard_cannot_tell_an_internal_id_from_a_number...` shows it), or it holds the real id,
+which no read is ever recorded under, and the call is denied `read-before-write`. Fetching the id first
+works in the test (`test_enabled_mcp_set_parent_fetches_the_internal_id_first`) but the guard cannot
+check it. The op stays `unverified` and `sub_issue_write` stays in `deny` until the guard can bind an id
+to the read issue (for example by recording the response's `id` next to the number). Until then
+`set_parent` through MCP degrades to a suggestion.
+
+`gh`: `gh issue edit {item} --repo {owner}/{repo} --parent {parent}` exists in the help text of gh 2.106.1
+("Set parent issue by number or URL") and names the child by number, so the guard can bind it. It is
+marked `unverified`: it was not run against a scratch issue, so replace-versus-error on an existing
+parent and the first gh version with the flag are unconfirmed. This replaces the `gh api` form the spec
+text expected; the `gh api` path would also need the child's internal id and an integer body field, and
+the guard refuses typed (`-F`) fields. The `{parent}` value is not pattern-checked and `--parent`
+accepts a URL, so a URL for another repo's issue would pass; check it when verifying.
+
+## GitHub, `gh`
+
+Every form carries `--repo {owner}/{repo}` and none carries `--state`. `list` returns open issues only
+(gh's default; `--state all` is a forbidden field), newest first, paged by growing `--limit`.
+`--add-label` only adds. Not allowed: `--remove-label` (no `remove_label` op exists in the contract),
+`issue close`, `delete`, `transfer`, `lock`, `pin`, `reopen`, `pr merge`, `pr close`, `gh api`. The
+`deny` list repeats the destructive forms for the permission deny rules.
+
+## Linear, `mcp`
+
+| Op           | Tool               | Params (assumed unless noted)                                                                  |
+| ------------ | ------------------ | ---------------------------------------------------------------------------------------------- |
+| `list_items` | `ListIssues`       | `limit`, `skip`; 50 per page, no total, so the last page is the short one (named in the brief) |
+| `get_item`   | `RetrieveEntities` | `entityType: Issue`, `id`                                                                      |
+| `set_parent` | `UpdateIssue`      | `id`, `parent` (`structured`: an id, or null to clear) (`parent` named in the brief)           |
+| `comment`    | `PostComment`      | `issueId`, `body`                                                                              |
+| `add_label`  | `UpdateIssue`      | `id`, `addLabels` (a delta, `structured`)                                                      |
+| `add_link`   | `UpdateIssue`      | `id`, `addLinks` (`structured`)                                                                |
+| `edit_text`  | `UpdateIssue`      | `id`, `title`, `description` (replace, so `read_before_write`)                                 |
+
+`project` and `milestone` moves are not abstract ops and are not in the profile. `forbidden_fields`:
+`state`, `stateId`, `status`, `statusId`, `completedAt`, `canceledAt`, `archivedAt`, `closed`,
+`cancelled`, `canceled`, `trashed`.
+
+## Tool lists assumed
+
+No live list was captured for either server. The tests classify these, written from the brief, the hosted
+connector's instructions and memory of the GitHub server's documented tools.
+
+- GitHub MCP: allowed `list_issues`, `issue_read`, `add_issue_comment`, `issue_write`. In `deny`:
+  `sub_issue_write` and the other known tools that write, delete or merge (`delete_file`,
+  `merge_pull_request`, `update_pull_request`, `create_or_update_file`, `push_files`, `label_write`,
+  `projects_write`, `actions_run_trigger` and the rest of the list in the profile). Read-only tools of the
+  other toolsets are not classified: start the server with `--tools` limited to the four allowed tools,
+  or `self_check` fails naming them.
+- Linear: allowed `ListIssues`, `RetrieveEntities`, `UpdateIssue`, `PostComment`. In `deny`: ten
+  `Delete*` tools (`DeleteIssue`, `DeleteComment`, `DeleteProject`, `DeleteProjectMilestone`,
+  `DeleteInitiative`, `DeleteIssueLabel`, `DeleteDocument`, `DeleteCycle`, `DeleteAttachment`,
+  `DeleteIssueRelation`), `BulkUpdateIssue` (it sets state), `CreateIssue`, and the read and guide tools
+  `SearchEntities`, `DescribeEntityTypes`, `ReadSkillGuide`, `GetCodeWidgetGuide`. The server has no
+  per-tool allow-list, so any tool it has that is not named here fails `self_check`: the real list is
+  longer than this one. The profile format has no wildcard, so `Delete*` is spelled out.
+
+## Open items
+
+- One write call can do the work of several ops. The guard accepts the combined params of every op that
+  shares a tool and classifies the call as the first op that matches. One `issue_write` with
+  `labels: []` plus `title` and `body` passes as `add_label` and wipes every label, lifecycle labels
+  from other automation included (INV-15); one Linear `UpdateIssue` can mix a parent move, labels and a
+  text rewrite. The guard cannot keep a rewrite out of an additive batch (INV-5) or check that a new
+  label set contains the old one. Block 8's procedure must enforce both.
+- Running the Linear profile against the real server fails closed: `self_check` names every tool the
+  profile does not classify at run start, until a live list is captured and classified.
+- Linear: unknown whether `UpdateIssue` takes the identifier or only the UUID. If only the UUID, the
+  read recorded under the identifier never unlocks a write (fail closed, every write disabled).
+
+- Linear: re-verify tool names and every parameter name against the target server's live tool list
+  (decision-log open item). A snake_case server fails `self_check` with every allowed tool missing.
+- GitHub MCP: capture the live tool list, the `issue_read` method names, the `issue_write` label
+  semantics (replace is assumed), and whether `get` returns the parent and comment bodies (assumed).
+- `gh`: run `--parent` on a scratch issue, then drop `unverified`.
+- Guard, for blocks 3 and 8: bind a child id to the issue number (above). Also `_classify_mcp` applies
+  the scalar-type check only to the first matching op's placeholders, so an object in `title` or `body`
+  of `issue_write` (second op) or `title`/`description` of `UpdateIssue` is not refused; a forbidden key
+  inside it still is (`test_guard_gap_...`).
+- Neither tracker returns a top-level `version`, so no template has `{version}`: MCP writes get no
+  stale-version check from the guard (the `gh` read-age limit still applies). The change engine's
+  re-read before each write carries INV-8 for both.
+- Read ops of hierarchy (`get_sub_issues`, parent) have no op slot. `get_item` must return the parent
+  itself; `gh issue view --json parent` does, per its help text.
+- An absent optional (the first page's cursor) is dropped from the planned call: a `None` argument is
+  refused by the guard unless the placeholder is `structured`.
