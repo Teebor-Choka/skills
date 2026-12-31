@@ -22,6 +22,8 @@ changes into schematics a human can scan in seconds.
    - Verify width with `scripts/render_view.py --check-width --max-cols 68` when uncertain.
 2. **Offline `/tmp` HTML (randomized per repo and branch)**:
    - Use whenever the picture needs more than 8 boxes, side-by-side containers, or >68 columns.
+   - Defaults to D2 (`--backend d2`, `--layout elk --sketch`) for rich multi-board views and dark mode,
+     falling back to sanitized legacy SVG if `d2` is unavailable.
    - `scripts/render_view.py` creates a fresh private `0700` directory scoped to the current repo
      and branch (`atlas-<repo>-<branch>-<rand>/` under `$TMPDIR` or `/tmp`) so concurrent repos
      and branches never collide.

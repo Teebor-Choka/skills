@@ -7,7 +7,7 @@ description: >
 license: MIT
 compatibility: Python 3.11 or newer (stdlib only); PyYAML optional for reading .agents/atlas/config.yaml
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # atlas: visual-first schematics for high-volume agent changes
@@ -25,7 +25,8 @@ wide horizontal blocks wrap into unreadable text. Pick the smallest tier that st
 2. **Offline `/tmp` HTML (>8 boxes or >68 columns)**: render a self-contained pan/zoom HTML view
    with `scripts/render_view.py` into a randomized per-repo/branch directory under `$TMPDIR` or
    `/tmp` (`atlas-<repo>-<branch>-<rand>/`) and print a compact summary plus the clickable
-   `file://` link.
+   `file://` link. Offline views default to D2 (`--backend d2`, `--layout elk --sketch`) via
+   `visualization:d2`, falling back to sanitized legacy SVG if `d2` is not installed.
 3. **Interactive loopback UI (multi-layer zoom, live OWS ledgers, diffs)**: serve the workspace
    through the `organization:status` loopback runtime.
 
@@ -47,11 +48,12 @@ matrix and skip rules.
 
 ```bash
 python3 scripts/render_view.py --graph input.json --slug infra-diff
-python3 scripts/render_view.py --ir merged-ir.json [--parent infra:host-01] --slug infra-l1
+python3 scripts/render_view.py --ir merged-ir.json [--parent infra:host-01] [--backend d2|d2-clean|svg|mermaid] --slug infra-l1
 python3 scripts/render_view.py --svg existing.svg --slug topology
 python3 scripts/render_view.py --check-width --max-cols 68 < inline.txt
 python3 scripts/atlas_ir.py --validate merged-ir.json --json
-python3 scripts/atlas_build.py --workspace . [--baseline origin/main] [--render]
+python3 scripts/atlas_build.py --workspace . [--baseline origin/main] [--render] [--backend d2]
+python3 scripts/atlas_build.py --workspace . --export-docs docs/diagrams [--name atlas] [--overwrite]
 python3 scripts/atlas_build.py --workspace . [--baseline origin/main] --pr-summary
 python3 scripts/pr_summary.py --ir merged-ir.json --max-nodes 12
 ```
@@ -65,6 +67,15 @@ allowlisted HTTPS mesh (`scripts/mesh_memory.py`) `MemoryProvider` plugins degra
 `render_view.py` uses Python stdlib only, strips unsafe SVG elements and handlers, makes zero
 network requests, writes mode `0600` files inside a randomized per-repo/branch `0700` directory,
 and prints the `file://` URI on stdout.
+
+## Export diagrams to docs (`--export-docs`)
+
+`atlas_build.py --export-docs [DIR] [--name SLUG] [--overwrite]` exports Canonical Atlas Graph IR v1
+into `docs/diagrams/`:
+
+- `docs/diagrams/_generated/<slug>.d2`: generated source refreshed automatically on export.
+- `docs/diagrams/<slug>.d2`: human-curated entry file importing `...@_generated/<slug>.d2`. Created
+  only when absent (or with `--overwrite`), preserving human notes and manual edits.
 
 ## Canonical Graph IR, Adapters, and MemoryProvider
 
