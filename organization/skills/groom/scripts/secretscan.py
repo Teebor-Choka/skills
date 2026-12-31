@@ -76,9 +76,19 @@ def _non_trivial(value: str) -> bool:
     return bool(re.search(r"\d", value) or (re.search(r"[A-Z]", value) and re.search(r"[a-z]", value)))
 
 
+# Not credentials: `scheme://user:placeholder@host` documents a URL shape, and a short bare name
+# (`ssh://builder@host`, `ssh://<user>@host`) is a login, not a secret. Exempt: a known placeholder
+# password, and a bare name under 16 characters. Any other password and any longer bare name stay
+# flagged (a token in the user slot is also caught by the prefix and opaque-run rules).
+_PLACEHOLDER_USERINFO = re.compile(
+    r"://(?:[^/\s@:]+:(?:pw|pass|passwd|password|secret|token|changeme|redacted|x{3,}|\*{3,}|<[^>@/\s]*>)"
+    r"|[A-Za-z0-9_.-]{1,15}|<[^>@/\s]*>)@", re.I)
+
+
 def scan_text(text: str) -> list[str]:
     """Kinds of the secret shapes in `text`, in pattern order; never the matched text."""
-    kinds = [kind for kind, rx in _PATTERNS if rx.search(text)]
+    bare = _PLACEHOLDER_USERINFO.sub("://", text)
+    kinds = [kind for kind, rx in _PATTERNS if rx.search(bare if kind == "url-userinfo" else text)]
     if any(_non_trivial(m.group(1) or m.group(2)) for m in _ASSIGNED.finditer(text)):
         kinds.append("assigned-secret")
     rest = _DIGEST.sub(" ", text)
