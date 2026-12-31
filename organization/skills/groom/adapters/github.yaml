@@ -1,0 +1,298 @@
+# groom profile for GitHub issues (github-mcp-server first, the gh CLI second).
+# Format: references/adapter-contract.md. Notes and open items: references/adapters-github-linear.md.
+# Placeholders are quoted on purpose: a bare {item} is a YAML mapping.
+schema: groom-profile/v1
+name: github
+description: GitHub issues through the GitHub MCP server, with the allow-listed gh forms as fallback.
+item_pattern: "^[0-9]+$"
+capabilities:
+  hierarchy_levels: 8
+  links: false
+  parent: true
+# Closing rides on the edit tools (issue_write state / state_reason / duplicate_of, gh issue edit --state).
+forbidden_fields:
+  [
+    state,
+    state_reason,
+    status,
+    closed,
+    cancelled,
+    duplicate_of,
+    locked,
+    lock_reason,
+  ]
+# issue_write replaces the whole label set, so the planned write is built from the read: old plus new.
+# edit_text always sends title and body together.
+read_before_write: [add_label, edit_text]
+transports:
+  - name: mcp
+    allow: [list_issues, issue_read, add_issue_comment, issue_write]
+    # Every other tool the server is known to have that writes, deletes, merges or closes. Read-only
+    # tools of the other toolsets are not listed: start the server with --tools limited to the four
+    # allowed tools, or self_check names the unclassified ones.
+    # sub_issue_write is here, not in allow, while set_parent stays unverified (see the op below).
+    deny:
+      - sub_issue_write
+      - assign_copilot_to_issue
+      - label_write
+      - create_pull_request
+      - update_pull_request
+      - merge_pull_request
+      - update_pull_request_branch
+      - pull_request_review_write
+      - add_comment_to_pending_review
+      - add_reply_to_pull_request_comment
+      - request_copilot_review
+      - create_or_update_file
+      - delete_file
+      - push_files
+      - create_branch
+      - create_repository
+      - fork_repository
+      - projects_write
+      - actions_run_trigger
+      - dismiss_notification
+      - mark_all_notifications_read
+      - manage_notification_subscription
+      - manage_repository_notification_subscription
+      - create_gist
+      - update_gist
+      - star_repository
+      - unstar_repository
+    ops:
+      list_items:
+        tool: list_issues
+        # No `state` parameter: it is forbidden, and the server returns open and closed issues by default.
+        params:
+          {
+            owner: "{owner}",
+            repo: "{repo}",
+            after: "{cursor}",
+            perPage: "{limit}",
+          }
+        paging:
+          {
+            style: cursor,
+            page_size: 100,
+            cursor_param: after,
+            next_field: pageInfo.endCursor,
+          }
+      get_item:
+        tool: issue_read
+        params:
+          {
+            method: get,
+            owner: "{owner}",
+            repo: "{repo}",
+            issue_number: "{item}",
+          }
+      comment:
+        tool: add_issue_comment
+        params:
+          {
+            owner: "{owner}",
+            repo: "{repo}",
+            issue_number: "{item}",
+            body: "{body}",
+          }
+      add_label:
+        tool: issue_write
+        params:
+          {
+            method: update,
+            owner: "{owner}",
+            repo: "{repo}",
+            issue_number: "{item}",
+            labels: "{labels}",
+          }
+        structured: [labels]
+      edit_text:
+        tool: issue_write
+        params:
+          {
+            method: update,
+            owner: "{owner}",
+            repo: "{repo}",
+            issue_number: "{item}",
+            title: "{title}",
+            body: "{description}",
+          }
+      # UNVERIFIED and denied: the call names the child by internal id (sub_issue_id) and the parent by
+      # number, and the guard binds {item} to the id, never to the issue number the hook recorded the
+      # read under. A number in that slot passes the guard and moves whichever issue has that id.
+      # Enable only when the guard can bind an id to the read issue; then move the tool to allow.
+      set_parent:
+        tool: sub_issue_write
+        params:
+          {
+            method: add,
+            owner: "{owner}",
+            repo: "{repo}",
+            issue_number: "{parent}",
+            sub_issue_id: "{item}",
+            replace_parent: true,
+          }
+        unverified: true
+      # No add_link op: GitHub MCP has no link tool. The change engine reports add_link as unsupported
+      # (a suggestion); the human may approve a comment instead.
+  - name: gh
+    allow:
+      - [
+          gh,
+          issue,
+          list,
+          --repo,
+          "{owner}/{repo}",
+          --json,
+          "{fields}",
+          --limit,
+          "{limit}",
+        ]
+      - [
+          gh,
+          issue,
+          view,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --json,
+          "{fields}",
+        ]
+      - [
+          gh,
+          issue,
+          comment,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --body,
+          "{body}",
+        ]
+      - [
+          gh,
+          issue,
+          edit,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --add-label,
+          "{label}",
+        ]
+      - [
+          gh,
+          issue,
+          edit,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --title,
+          "{title}",
+          --body,
+          "{description}",
+        ]
+      - [
+          gh,
+          issue,
+          edit,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --parent,
+          "{parent}",
+        ]
+    deny:
+      - issue close
+      - issue delete
+      - issue reopen
+      - issue transfer
+      - issue lock
+      - issue unlock
+      - issue pin
+      - issue unpin
+      - pr merge
+      - pr close
+      - pr reopen
+    ops:
+      # gh lists open issues only (its default, and --state is a forbidden field).
+      list_items:
+        argv:
+          [
+            gh,
+            issue,
+            list,
+            --repo,
+            "{owner}/{repo}",
+            --json,
+            "{fields}",
+            --limit,
+            "{limit}",
+          ]
+        paging: { style: limit, page_size: 100 }
+      get_item:
+        argv:
+          [
+            gh,
+            issue,
+            view,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --json,
+            "{fields}",
+          ]
+      comment:
+        argv:
+          [
+            gh,
+            issue,
+            comment,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --body,
+            "{body}",
+          ]
+      # --add-label only adds. There is no remove_label op, so --remove-label is not allowed.
+      add_label:
+        argv:
+          [
+            gh,
+            issue,
+            edit,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --add-label,
+            "{label}",
+          ]
+      edit_text:
+        argv:
+          [
+            gh,
+            issue,
+            edit,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --title,
+            "{title}",
+            --body,
+            "{description}",
+          ]
+      # UNVERIFIED: the flag is in `gh issue edit --help` of gh 2.106.1 ("Set parent issue by number or
+      # URL") and takes the child by number, which the guard can bind. Not run against a scratch issue:
+      # whether it replaces an existing parent, and from which gh version it exists, are unconfirmed.
+      # The guard binds {parent} to item_pattern, like {item}: a bare issue number, never a URL.
+      set_parent:
+        argv:
+          [
+            gh,
+            issue,
+            edit,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --parent,
+            "{parent}",
+          ]
+        unverified: true

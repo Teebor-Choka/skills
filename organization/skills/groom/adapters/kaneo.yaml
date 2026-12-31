@@ -1,0 +1,84 @@
+# Kaneo profile (groom-profile/v1). Notes: references/adapter-kaneo.md.
+# Tool and parameter names beyond create_task_relation and get_task_relations are ASSUMED from the
+# official @kaneo/mcp package and unconfirmed until a live tool list is captured.
+schema: groom-profile/v1
+name: kaneo
+description: Kaneo through the official stdio @kaneo/mcp server. Hierarchy workspace, project, task; an epic is a task carrying the epic label; a parent is a subtask relation from the epic to the task.
+# Task ids are opaque; the real format is unverified, so the pattern is permissive and anchored.
+item_pattern: "^[a-z0-9][a-z0-9_-]{5,63}$"
+capabilities:
+  hierarchy_levels: 3
+  links: false
+  parent: true
+forbidden_fields: [state, status, closed, cancelled, stateId, statusId]
+# update_task is GET, merge, full PUT: the engine reads the task right before it writes.
+read_before_write: [edit_text]
+transports:
+  - name: mcp
+    allow:
+      - list_tasks
+      - get_task
+      - create_task_relation
+      - create_task_comment
+      - attach_label_to_task
+      - update_task
+    # delete_task_relation is classified here, not allowed: the shared contract never allows a tool
+    # with a destructive name, so the delete half of a move is denied until block 3 adds a paired
+    # exception. get_task_relations is left out on purpose: the contract has no class for an extra
+    # read tool, so the startup self-check names it until it does.
+    deny:
+      - delete_task
+      - delete_task_comment
+      - delete_label
+      - delete_task_relation
+      - move_task
+      - update_task_status
+    ops:
+      list_items:
+        tool: list_tasks
+        params: { projectId: "{project}", page: "{cursor}", limit: "{limit}" }
+        paging:
+          {
+            style: cursor,
+            page_size: 100,
+            cursor_param: page,
+            next_field: nextPage,
+          }
+      get_item:
+        tool: get_task
+        params: { taskId: "{item}" }
+      # A move is the sequence below: drop each existing parent relation, then create the new one.
+      # The op's own tool and params are the last step. A later step failing after an earlier one
+      # succeeded leaves the task without a parent: that state is failed-partial.
+      set_parent:
+        tool: create_task_relation
+        params:
+          {
+            sourceTaskId: "{parent}",
+            targetTaskId: "{item}",
+            relationType: subtask,
+          }
+        sequence:
+          - tool: delete_task_relation
+            when: has_parent
+            params: { relationId: "{relation}" }
+          - tool: create_task_relation
+            params:
+              {
+                sourceTaskId: "{parent}",
+                targetTaskId: "{item}",
+                relationType: subtask,
+              }
+        partial_failure: failed-partial
+      comment:
+        tool: create_task_comment
+        params: { taskId: "{item}", comment: "{body}" }
+      # Attaching adds one label (by label id) and keeps the others.
+      add_label:
+        tool: attach_label_to_task
+        params: { taskId: "{item}", labelId: "{label}" }
+      # No add_link: Kaneo has no link write tool, so a link degrades to a comment.
+      edit_text:
+        tool: update_task
+        params:
+          { taskId: "{item}", title: "{title}", description: "{description}" }

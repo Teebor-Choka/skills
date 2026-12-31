@@ -54,6 +54,7 @@ Layout: `<domain>/[<group>/]<plugin>/skills/<skill>`; a domain with one plugin i
 |                | `visualize`         | Turn text, numbers, or processes into diagrams, charts, or images           |
 |                | `consult`           | Check settled decisions before escalating to the stakeholder                |
 |                | `frame-decision`    | Frame one open decision with options, recommendation, and evidence          |
+|                | `groom`             | Clean up an organization's backlog with a human, through the tracker's MCP  |
 | `yubikey`      | `yubikey`           | Hardware-backed keys: offline OpenPGP root, FIDO2 SSH, signing              |
 |                | `offline-ca`        | Offline CA root on Tails: YubiKey PIV (P-384) or post-quantum ML-DSA-87     |
 |                | `sops`              | Post-quantum-safe SOPS: OpenBao, GCP KMS, PQ age, Shamir YubiKey, guards    |

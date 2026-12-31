@@ -1,0 +1,78 @@
+{
+  "$id": "groom-snapshot/v1",
+  "title": "groom snapshot v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "nodes", "edges"],
+  "properties": {
+    "schema": { "const": "groom-snapshot/v1" },
+    "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "edges": { "type": "array", "items": { "$ref": "#/$defs/edge" } }
+  },
+  "$defs": {
+    "uri": { "type": "string", "pattern": "^[a-z][a-z0-9+.-]*:\\S+$" },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "editable",
+        "parent",
+        "source",
+        "mirror_of",
+        "flags",
+        "activity",
+        "refs",
+        "title",
+        "description"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uri" },
+        "kind": {
+          "enum": ["org", "segment", "project", "epic", "item", "doc"]
+        },
+        "editable": { "type": "boolean" },
+        "parent": { "anyOf": [{ "$ref": "#/$defs/uri" }, { "type": "null" }] },
+        "source": { "enum": ["tracker", "local-doc"] },
+        "mirror_of": {
+          "anyOf": [{ "$ref": "#/$defs/uri" }, { "type": "null" }]
+        },
+        "flags": { "type": "array", "items": { "$ref": "#/$defs/flag" } },
+        "activity": { "type": ["string", "null"] },
+        "refs": { "$ref": "#/$defs/refs" },
+        "title": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
+        "closed": { "type": "boolean" }
+      }
+    },
+    "flag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "evidence"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "string", "minLength": 1 }
+      }
+    },
+    "refs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verified", "unverified"],
+      "properties": {
+        "verified": { "type": "array", "items": { "type": "string" } },
+        "unverified": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "relation"],
+      "properties": {
+        "from": { "$ref": "#/$defs/uri" },
+        "to": { "$ref": "#/$defs/uri" },
+        "relation": { "const": "serves" }
+      }
+    }
+  }
+}
