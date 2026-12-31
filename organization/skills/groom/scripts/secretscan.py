@@ -78,16 +78,25 @@ def _non_trivial(value: str) -> bool:
 
 # Not credentials: `scheme://user:placeholder@host` documents a URL shape, and a short bare name
 # (`ssh://builder@host`, `ssh://<user>@host`) is a login, not a secret. Exempt: a known placeholder
-# password, and a bare name under 16 characters. Any other password and any longer bare name stay
-# flagged (a token in the user slot is also caught by the prefix and opaque-run rules).
+# password, and a bare login of at most 15 characters that is not key-shaped: no mixed case and fewer
+# than 3 digits (`git`, `deploy1`, `user_01`). A 12-character key such as `k3Yx9Zq2mP71` or `k3yx9zq2mp71`
+# is key-shaped and stays flagged, like any other password and any longer bare name (a token in the user
+# slot is also caught by the prefix and opaque-run rules).
 _PLACEHOLDER_USERINFO = re.compile(
     r"://(?:[^/\s@:]+:(?:pw|pass|passwd|password|secret|token|changeme|redacted|x{3,}|\*{3,}|<[^>@/\s]*>)"
-    r"|[A-Za-z0-9_.-]{1,15}|<[^>@/\s]*>)@", re.I)
+    r"|<[^>@/\s]*>)@", re.I)
+_BARE_LOGIN = re.compile(r"://([A-Za-z0-9_.-]{1,15})@")
+
+
+def _login_shaped(match: re.Match[str]) -> str:
+    login = match.group(1)
+    key_shaped = (re.search(r"[A-Z]", login) and re.search(r"[a-z]", login)) or len(re.findall(r"\d", login)) >= 3
+    return match.group(0) if key_shaped else "://"
 
 
 def scan_text(text: str) -> list[str]:
     """Kinds of the secret shapes in `text`, in pattern order; never the matched text."""
-    bare = _PLACEHOLDER_USERINFO.sub("://", text)
+    bare = _BARE_LOGIN.sub(_login_shaped, _PLACEHOLDER_USERINFO.sub("://", text))
     kinds = [kind for kind, rx in _PATTERNS if rx.search(bare if kind == "url-userinfo" else text)]
     if any(_non_trivial(m.group(1) or m.group(2)) for m in _ASSIGNED.finditer(text)):
         kinds.append("assigned-secret")
