@@ -853,6 +853,8 @@ def _describe(p: Mapping[str, Any]) -> str:
         return f"comment on {p['item']}: \"{_safe(p['after'])}\""
     if p["op"] == "set_parent":
         return f"set the parent of {_safe(p['item'])} to {_safe(p['after'])}"
+    if p["op"] == "clear_parent":
+        return f"remove the parent of {_safe(p['item'])}"
     if p["op"] == "edit_text":
         return f"rewrite the {p['field']} of {p['item']}"
     return f"{p['op']} on {p['item']}: {_safe(p['after'])}"
@@ -917,9 +919,10 @@ def _proposal(run: Run, cluster_id: str, p: Mapping[str, Any], decision_id: str 
 def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, Any]]) -> None:
     members = {i["id"] for i in cluster.get("items", [])}
     for p in proposals:
-        if p.get("op") not in changes.OP_TIER:
-            raise SessionError(f"an edit may use only the ops {', '.join(changes.OP_TIER)}; never a close or "
-                               "state change (INV-1)", "unknown-op")
+        allowed = [o for o in changes.OP_TIER if o not in changes.REVERT_ONLY]
+        if p.get("op") not in allowed:
+            raise SessionError(f"an edit may use only the ops {', '.join(allowed)}; never a close or "
+                               "state change (INV-1), and clear_parent only comes from a revert", "unknown-op")
         if p.get("item") not in members:
             raise SessionError(f"{nodes.label(p.get('item'))} is not in cluster {cluster['id']}", "outside-cluster")
         if p["op"] == "edit_text" and p.get("field") not in ("title", "description"):

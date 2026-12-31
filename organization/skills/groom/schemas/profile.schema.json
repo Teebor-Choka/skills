@@ -107,6 +107,7 @@
             "list_items": { "$ref": "#/definitions/op" },
             "get_item": { "$ref": "#/definitions/op" },
             "set_parent": { "$ref": "#/definitions/op" },
+            "clear_parent": { "$ref": "#/definitions/op" },
             "comment": { "$ref": "#/definitions/op" },
             "add_label": { "$ref": "#/definitions/op" },
             "add_link": { "$ref": "#/definitions/op" },

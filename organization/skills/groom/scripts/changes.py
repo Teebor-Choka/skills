@@ -34,11 +34,14 @@ import tracker_profile
 
 TIERS = ("additive", "rewrite", "move")
 OP_TIER = {"comment": "additive", "add_label": "additive", "add_link": "additive", "edit_text": "rewrite",
-           "set_parent": "move"}
+           "set_parent": "move", "clear_parent": "move"}
+# `clear_parent` removes a parent (`gh issue edit --remove-parent`). It exists to undo a move that gave an
+# orphan its first parent, so only a revert makes it: no cluster proposes it and an `edit` answer is refused.
+REVERT_ONLY = ("clear_parent",)
 # The field each op may write (the name the normalized item and the change record use). A rewrite never
 # reaches labels or the parent, and a move never records a text field as its before-value.
 FIELDS = {"comment": ("comments",), "add_label": ("labels",), "add_link": ("links",),
-          "edit_text": ("title", "description"), "set_parent": ("parent",)}
+          "edit_text": ("title", "description"), "set_parent": ("parent",), "clear_parent": ("parent",)}
 # Move approval granularity (D4): "cluster" lets one approval cover a cluster's moves, with a per-item
 # record overriding it either way; "item" demands a per-item record for every move. A move whose
 # `cluster` is None (revert moves) is per item whatever this says.
@@ -101,6 +104,8 @@ class Proposal:
         if tier is not None and tier != OP_TIER[op]:
             raise ProposalError(f"op {op} is tier {OP_TIER[op]}, not {tier}")
         tier = OP_TIER[op]
+        if op == "clear_parent" and after is not None:
+            raise ProposalError("clear_parent clears the parent: its after value is None")
         item = str(item)
         pid = cls.content_id(run_id, item, op, field, before, after, tier, cluster)
         return cls(pid, run_id, item, op, field, before, after, tier, reason, tuple(evidence), cluster)
@@ -298,6 +303,8 @@ VALUE_BINDING: dict[tuple[str, str], dict[str, Callable[[Proposal, Mapping[str, 
 def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[str, Any]) -> dict[str, Any]:
     """The render values of `p` against the read `item`. Raises Unsupported when the contract cannot
     express it: no op clears a value, and edit_text needs both text fields from the read."""
+    if p.op == "clear_parent":
+        return {"item": p.item, "version": item.get("version")}
     if p.after is None:
         raise Unsupported("no op clears a value")
     values: dict[str, Any] = {"item": p.item, "version": item.get("version")}

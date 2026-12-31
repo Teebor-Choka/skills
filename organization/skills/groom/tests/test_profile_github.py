@@ -252,6 +252,8 @@ class GitHubGhWire:
                 changes["body"] = flags["--body"]
             if "--parent" in flags:  # semantics assumed: sets the parent, replacing any existing one
                 changes["parent"] = self.store.row(flags["--parent"])["number"]
+            if "--remove-parent" in flags:
+                changes["parent"] = None
             if "--state" in flags:
                 changes["state"] = flags["--state"]
             self.store.touch(row, **changes)
@@ -456,7 +458,7 @@ def enable_set_parent(doc: dict, transport: str) -> dict:
     """What a verified op looks like: the flag off and, for MCP, the tool moved from deny to allow."""
     t = _transport(doc, transport)
     spec = t["ops"]["set_parent"]
-    spec.pop("unverified")
+    spec.pop("unverified", None)
     if transport == "mcp":
         t["deny"].remove(spec["tool"])
         t["allow"].append(spec["tool"])
@@ -543,8 +545,8 @@ def test_labels_are_replace_style_and_declared_read_before_write(profile):
 
 
 @pytest.mark.parametrize("transport,available,unavailable", [
-    ("mcp", ["list_items", "get_item", "comment", "add_label", "edit_text"], ["set_parent", "add_link"]),
-    ("gh", ["list_items", "get_item", "comment", "add_label", "edit_text"], ["set_parent", "add_link"]),
+    ("mcp", ["list_items", "get_item", "comment", "add_label", "edit_text"], ["set_parent", "clear_parent", "add_link"]),
+    ("gh", ["list_items", "get_item", "comment", "add_label", "edit_text", "set_parent", "clear_parent"], ["add_link"]),
 ])
 def test_op_availability(profile, transport, available, unavailable):
     assert [op for op in available if not pf.op_available(profile, transport, op)] == []
@@ -564,7 +566,7 @@ def test_mcp_ops_use_the_documented_tools(profile):
 def test_gh_forms_all_carry_the_repo_flag_and_never_the_state_flag(profile):
     t = _transport(profile, "gh")
     forms = [f for f in t["allow"] if isinstance(f, list)]
-    assert len(forms) == 6
+    assert len(forms) == 7
     for form in forms:
         assert any(a in ("--repo", "-R") and b == "{owner}/{repo}" for a, b in zip(form, form[1:])), form
         assert not any(guard.norm_field(w.lstrip("-")) in {"state", "status"} for w in form)
@@ -604,10 +606,9 @@ def check_gh_paging_collects_every_open_issue_once(t):
 SKIPPED = {"check_add_link_records_target", "check_set_parent_moves_and_bumps_version"}
 MCP_CHECKS = [c for c in tc.CONTRACT_CHECKS if c.__name__ not in SKIPPED] + [
     check_add_link_unavailable_degrades, check_set_parent_unavailable_until_verified]
-GH_CHECKS = [c for c in tc.CONTRACT_CHECKS
-             if c.__name__ not in SKIPPED | {"check_paging_collects_every_item_once"}] + [
-    check_add_link_unavailable_degrades, check_set_parent_unavailable_until_verified,
-    check_gh_paging_collects_every_open_issue_once]
+GH_SKIPPED = {"check_add_link_records_target", "check_paging_collects_every_item_once"}  # set_parent runs on gh
+GH_CHECKS = [c for c in tc.CONTRACT_CHECKS if c.__name__ not in GH_SKIPPED] + [
+    check_add_link_unavailable_degrades, check_gh_paging_collects_every_open_issue_once]
 
 
 @pytest.mark.parametrize("check", MCP_CHECKS, ids=lambda f: f.__name__)
@@ -624,7 +625,7 @@ def test_the_shared_suite_is_covered_except_the_two_named_ops():
     shared = {c.__name__ for c in tc.CONTRACT_CHECKS}
     assert SKIPPED <= shared
     assert shared - SKIPPED <= {c.__name__ for c in MCP_CHECKS}
-    assert shared - SKIPPED - {"check_paging_collects_every_item_once"} <= {c.__name__ for c in GH_CHECKS}
+    assert shared - GH_SKIPPED <= {c.__name__ for c in GH_CHECKS}
 
 
 @pytest.mark.parametrize("transport", ["mcp", "gh"])
@@ -644,7 +645,7 @@ def test_every_available_op_renders_to_an_allowed_call(tmp_path, profile, transp
     wire_item = mcp_wire_item if transport == "mcp" else gh_wire_item
     run = start_run(tmp_path, profile, transport, server=SERVER, scope=SCOPE, reads=["20"], wire_item=wire_item, base=OWN)
     values = {**OWN, "item": "20", "body": "note", "label": "triaged", "labels": ["triaged"], "title": "T",
-              "description": "D", "cursor": "c0", "limit": 20, "fields": GH_FIELDS}
+              "description": "D", "cursor": "c0", "limit": 20, "fields": GH_FIELDS, "parent": "3"}
     for op in pf.OPS:
         if not pf.op_available(profile, transport, op):
             continue
@@ -807,21 +808,108 @@ def test_deny_rules_cover_delete_merge_close_tools_and_gh_forms(profile):
 # ---- rows: Unverified gh form, Parent by number --------------------------------------------------
 
 
-def test_set_parent_is_unverified_on_both_transports(profile):
-    for name in ("mcp", "gh"):
-        assert _transport(profile, name)["ops"]["set_parent"]["unverified"] is True
-        assert pf.op_available(profile, name, "set_parent") is False
-        with pytest.raises(pf.ProfileError):
-            pf.render_call(profile, name, "set_parent", item="23", parent="4", **OWN)
+def test_set_parent_is_unverified_on_mcp_and_usable_through_gh():
+    """gh: `--parent` is in the help text of gh 2.106.1 and names the child by number, so the guard can bind it;
+    it has not been run against a live repo. MCP keeps the id-versus-number gap and stays denied."""
+    profile = load()
+    assert _transport(profile, "mcp")["ops"]["set_parent"]["unverified"] is True
+    assert pf.op_available(profile, "mcp", "set_parent") is False
+    with pytest.raises(pf.ProfileError):
+        pf.render_call(profile, "mcp", "set_parent", item="23", parent="4", **OWN)
+    assert "unverified" not in _transport(profile, "gh")["ops"]["set_parent"]
+    call = pf.render_call(profile, "gh", "set_parent", item="23", parent="4", **OWN)
+    assert call["argv"] == ["gh", "issue", "edit", "23", "--repo", SCOPE, "--parent", "4"]
 
 
-def test_unverified_gh_set_parent_is_denied_by_the_guard_and_available_once_flipped(tmp_path, profile):
+def test_gh_set_parent_passes_the_guard_after_a_read_and_not_before(tmp_path, profile):
     call = gh(f"gh issue edit 20 {REPO_FLAG} --parent 3")
+    unread = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=[], wire_item=gh_wire_item, base=OWN)
+    assert guard.decide(call, profile, unread)["rule"] == "read-before-write"
+    run = start_run(tmp_path / "r", profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    assert guard.decide(call, profile, run)["decision"] == "allow"
+
+
+def test_gh_parent_takes_a_bare_issue_number_never_a_url(tmp_path, profile):
     run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
-    assert guard.decide(call, profile, run)["rule"] == "unlisted-tool"
-    flipped = enable_set_parent(load(), "gh")  # the op is the only thing standing in the way
-    assert pf.op_available(flipped, "gh", "set_parent")
-    assert guard.decide(call, flipped, run)["decision"] == "allow"
+    other_repo = gh(f"gh issue edit 20 {REPO_FLAG} --parent https://github.example/other/repo/issues/3")
+    assert guard.decide(other_repo, profile, run)["decision"] == "deny"
+
+
+def test_clear_parent_is_a_gh_only_op_with_the_one_exact_flag():
+    profile = load()
+    assert "clear_parent" not in _transport(profile, "mcp")["ops"]
+    call = pf.render_call(profile, "gh", "clear_parent", item="23", **OWN)
+    assert call["argv"] == ["gh", "issue", "edit", "23", "--repo", SCOPE, "--remove-parent"]
+    with pytest.raises(pf.ProfileError):
+        pf.render_call(profile, "mcp", "clear_parent", item="23", **OWN)
+
+
+def test_clear_parent_removes_the_parent_through_the_gh_stub():
+    t = gh_backend()
+    t.set_parent("23", "4", version=t.get_item("23")["version"])
+    assert t.get_item("23")["parent"] == "4"
+    call = pf.render_call(t.profile, "gh", "clear_parent", item="23", **OWN)
+    t.wire.send(call)
+    assert t.get_item("23")["parent"] is None
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("gh issue edit 20 {r} --remove-parent", None),
+    ("gh issue edit 20 {r} --remove-parent=false", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-parent=true", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-parent true", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-parent --parent 3", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-parent --add-label x", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label x", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-assignee someone", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-milestone", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-sub-issue 3", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-type", "unlisted-tool"),
+])
+def test_only_the_exact_remove_parent_form_is_allowed(tmp_path, profile, command, rule):
+    run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    verdict = guard.decide(gh(command.format(r=REPO_FLAG)), profile, run)
+    assert (verdict["decision"], verdict["rule"]) == (("allow", None) if rule is None else ("deny", rule))
+
+
+def _with_form(op: str, argv: list[str]) -> dict:
+    """The shipped profile with `op`'s gh form replaced (and the allow-list entry with it)."""
+    doc = load()
+    t = _transport(doc, "gh")
+    old = t["ops"][op]["argv"]
+    t["ops"][op]["argv"] = argv
+    t["allow"] = [argv if f == old else f for f in t["allow"]]
+    return doc
+
+
+EDIT = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}"]
+
+
+def test_the_shipped_profile_validates_with_remove_parent_in_clear_parent():
+    assert pf.validate_profile(load())
+    assert _transport(load(), "gh")["ops"]["clear_parent"]["argv"] == EDIT + ["--remove-parent"]
+
+
+@pytest.mark.parametrize("op, tail", [
+    ("add_label", ["--add-label", "{label}", "--remove-parent"]),
+    ("set_parent", ["--parent", "{parent}", "--remove-parent"]),
+    ("edit_text", ["--title", "{title}", "--body", "{description}", "--remove-parent"]),
+])
+def test_remove_parent_is_refused_in_any_op_but_clear_parent(op, tail):
+    with pytest.raises(pf.ProfileError, match="remove"):
+        pf.validate_profile(_with_form(op, EDIT + tail))
+
+
+@pytest.mark.parametrize("tail", [
+    ["--remove-label", "{label}"],
+    ["--remove-assignee", "{label}"],
+    ["--remove-parent=false"],
+    ["--remove-parent", "--remove-label", "{label}"],
+    ["--remove-parent", "--parent", "{parent}"],
+])
+def test_clear_parent_takes_the_one_exact_flag_and_nothing_else(tail):
+    with pytest.raises(pf.ProfileError, match="remove|never allowed|only"):
+        pf.validate_profile(_with_form("clear_parent", EDIT + tail))
 
 
 def test_gh_set_parent_form_is_by_number_and_the_old_api_form_is_gone(profile):
@@ -852,9 +940,8 @@ def test_enabled_mcp_set_parent_fetches_the_internal_id_first():
     assert args["issue_number"] == "4" and args["replace_parent"] is True and args["method"] == "add"
 
 
-def test_enabled_gh_set_parent_works_through_the_stub():
-    t = gh_backend(enable_set_parent(load(), "gh"))
-    tc.check_set_parent_moves_and_bumps_version(t)
+def test_gh_set_parent_works_through_the_stub():
+    tc.check_set_parent_moves_and_bumps_version(gh_backend())
 
 
 def test_guard_cannot_tell_an_internal_id_from_a_number_so_the_mcp_op_stays_unverified(tmp_path, profile):
@@ -919,7 +1006,6 @@ GH_FORBIDDEN = [
     ("edit-state-flag", gh(f"gh issue edit 20 {REPO_FLAG} --state closed"), "forbidden-field"),
     ("list-state-all", gh(f"gh issue list {REPO_FLAG} --json number --state all --limit 30"), "forbidden-field"),
     ("remove-label", gh(f"gh issue edit 20 {REPO_FLAG} --remove-label x"), "unlisted-tool"),
-    ("parent-unverified", gh(f"gh issue edit 20 {REPO_FLAG} --parent 3"), "unlisted-tool"),
     ("no-repo", gh("gh issue comment 20 --body x"), "unlisted-tool"),
     ("other-repo", gh(f"gh issue comment 20 --repo {OWNER}/other-repo --body x"), "scope-mismatch"),
     ("mirror", gh(f"gh issue comment 40 {REPO_FLAG} --body x"), "mirror-readonly"),
@@ -1039,7 +1125,7 @@ def test_transport_pick_is_mcp_first_then_gh(profile):
 
 
 def _verified_gh_set_parent() -> dict:
-    """The profile as it will be once the gh parent form is verified: `unverified` dropped."""
+    """The profile as shipped for gh (the form is enabled); kept so the URL and bare-number tests read as before."""
     doc = copy.deepcopy(pf.load_profile(PROFILE_PATH))
     gh = guard.transport_of(doc, "gh")
     gh["ops"]["set_parent"].pop("unverified", None)
@@ -1061,5 +1147,8 @@ def test_a_bare_parent_number_classifies_as_set_parent():
     assert verdict is None and op == "set_parent" and bound["parent"] == "7"
 
 
-def test_the_shipped_gh_parent_form_stays_unverified():
-    assert guard.transport_of(pf.load_profile(PROFILE_PATH), "gh")["ops"]["set_parent"]["unverified"] is True
+def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_they_never_ran_live():
+    gh_ops = guard.transport_of(pf.load_profile(PROFILE_PATH), "gh")["ops"]
+    assert "unverified" not in gh_ops["set_parent"] and "unverified" not in gh_ops["clear_parent"]
+    text = PROFILE_PATH.read_text(encoding="utf-8")
+    assert "NOT run against a live repo" in text  # INV-13: what is not verified is said so

@@ -130,3 +130,42 @@ def test_a_group_can_be_dismissed_for_one_member_and_comes_back_when_it_changes(
     gh.edit(a, body=clean_body(int(b)) + "\nMore detail added.", updatedAt="2026-11-30T00:00:00Z")
     later = start(capsys)
     assert node(a) in [i for c in later["clusters"] for i in c["items"]]
+
+
+def test_the_moves_apply_through_gh_and_a_rerun_after_apply_proposes_nothing(capsys, gh):
+    a, b, epic = open_keys(capsys, 3)
+    orphan(gh, a, b)
+    orphan(gh, b)
+    gh.edit(epic, title="Epic export", body=clean_body(int(a), int(b)), labels=[{"name": "epic"}], parent=None,
+            updatedAt=RECENT)
+    doc = start(capsys, "--write")
+    (moves,) = by_type(doc, "orphans")
+    assert cli(capsys, "decide", moves["n"], "accept")[0] == 0
+    summary = cli_json(capsys, "summary")[1]
+    code, out, err = cli(capsys, "apply", "--approve", summary["hash"])
+    assert code == 0, err
+    assert gh.issue(a)["parent"] == {"number": int(epic)} and gh.issue(b)["parent"] == {"number": int(epic)}
+    assert "2 applied" in out
+    run_id = doc["run_id"]
+    again = restart(capsys, "--write")
+    assert not [c for c in again["clusters"] if c["type"] in ("orphans", "needs-epic", "needs-epic-single")
+                and {node(a), node(b)} & set(c["items"])]
+    writes_before = len([v for v in gh.verbs() if v not in ("issue list", "issue view")])
+    again2 = restart(capsys, "--write")
+    assert [c["id"] for c in again2["clusters"]] == [c["id"] for c in again["clusters"]]
+    assert len([v for v in gh.verbs() if v not in ("issue list", "issue view")]) == writes_before  # INV-14
+    # the revert gives the adopted orphans their old state: no parent
+    code, out, err = cli(capsys, "revert", run_id)
+    assert code == 0, err
+    assert "clear_parent" in out and "by hand: nothing" in out
+    summary = cli_json(capsys, "summary")[1]
+    assert f"{a}: parent {epic} -> (none)" in summary["text"]
+    code, out, err = cli(capsys, "apply", "--approve", summary["hash"])
+    assert code == 0, err
+    assert gh.issue(a)["parent"] is None and gh.issue(b)["parent"] is None
+    cli(capsys, "finish")
+
+
+def restart(capsys, *extra):
+    assert cli(capsys, "finish")[0] == 0
+    return start(capsys, *extra)

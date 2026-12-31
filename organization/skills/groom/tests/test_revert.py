@@ -161,16 +161,30 @@ def test_changed_items_from_the_log(tmp_path):
     assert sorted(revert.changed_items("run-a", state_dir=env.sd), key=int) == list(KEYS)
 
 
-def test_revert_of_an_orphan_adoption_goes_to_manual(tmp_path):
-    """The inverse would clear the parent, which no contract op can do: listed, never proposed."""
+def test_revert_of_an_orphan_adoption_plans_clear_parent(tmp_path):
+    """The inverse of a first parent removes it: the one op that clears a value, made by a revert only."""
     env = Env(tmp_path)
     p = env.proposal("23", "set_parent", "parent", "3", cluster="c")
     env.apply([p], [changes.approve_cluster("c", [p], "d")])
     assert env.item("23")["parent"] == "3"
     plan = revert.plan_revert("run-a", {"23": env.item("23")}, revert_run_id="run-rev", state_dir=env.sd)
-    assert plan.proposals == []
-    (manual,) = plan.manual
-    assert (manual["item"], manual["op"], manual["proposal"]) == ("23", "set_parent", p.id)
+    assert plan.manual == []
+    (inverse,) = plan.proposals
+    assert (inverse.item, inverse.op, inverse.field, inverse.before, inverse.after, inverse.tier, inverse.cluster) == (
+        "23", "clear_parent", "parent", "3", None, "move", None)
+    assert inverse.intact()
+
+
+def test_applying_a_clear_parent_where_the_profile_has_none_is_a_suggestion_not_a_write(tmp_path):
+    """The fake profile declares no clear_parent form: the engine degrades it to `unsupported` and writes nothing."""
+    env = Env(tmp_path)
+    p = env.proposal("23", "set_parent", "parent", "3", cluster="c")
+    env.apply([p], [changes.approve_cluster("c", [p], "d")])
+    env.next_run("run-rev")
+    plan = revert.plan_revert("run-a", {"23": env.item("23")}, revert_run_id="run-rev", state_dir=env.sd)
+    result = env.apply(plan.proposals, approve_all(plan))
+    assert [(o["status"], o["rule"]) for o in result.outcomes] == [("denied", "unsupported")]
+    assert env.item("23")["parent"] == "3"
 
 
 # ---- review fixes: trust order (B4), silent skip (S4), isolated kills (S9) -----------------------------

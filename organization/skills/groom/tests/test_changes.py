@@ -959,7 +959,8 @@ def test_real_profile_mixed_row_never_raises_and_records_what_it_applied(real):
     st = {o["op"]: (o["status"], o["rule"]) for o in result.outcomes}
     assert st["edit_text"] == ("applied", None) and st["add_label"] == ("applied", None)
     expect_link = ("applied", None) if real.name == "linear" else ("denied", "unsupported")
-    expect_move = ("applied", None) if real.name == "linear" else ("denied", "unsupported")
+    # linear moves through UpdateIssue; GitHub moves through gh (`--parent`); GitHub MCP keeps set_parent unverified
+    expect_move = ("denied", "unsupported") if (real.name, real.transport) == ("github", "mcp") else ("applied", None)
     assert st["add_link"] == expect_link and st["set_parent"] == expect_move
     item = real.item(10)
     (block,) = [b for b in changelog.parse_blocks(item["comments"]) if b["run_id"] == "run-a"]

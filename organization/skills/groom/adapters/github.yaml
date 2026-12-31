@@ -200,6 +200,7 @@ transports:
           --parent,
           "{parent}",
         ]
+      - [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
     deny:
       - issue close
       - issue delete
@@ -279,10 +280,12 @@ transports:
             --body,
             "{description}",
           ]
-      # UNVERIFIED: the flag is in `gh issue edit --help` of gh 2.106.1 ("Set parent issue by number or
-      # URL") and takes the child by number, which the guard can bind. Not run against a scratch issue:
-      # whether it replaces an existing parent, and from which gh version it exists, are unconfirmed.
-      # The guard binds {parent} to item_pattern, like {item}: a bare issue number, never a URL.
+      # Confirmed from `gh issue edit --help` of gh 2.106.1 only ("Set the parent issue by number or URL"),
+      # NOT run against a live repo: whether it replaces an existing parent is unconfirmed, and so is the
+      # first gh version with the flag. It names the child by number, which the guard binds. The guard binds
+      # {parent} to item_pattern, like {item}: a bare issue number, never a URL. Groom proposes it for an
+      # item that has no parent, so a replace is not what it relies on. The first live move belongs on a
+      # scratch issue (references/adapters-github-linear.md, open items).
       set_parent:
         argv:
           [
@@ -295,4 +298,8 @@ transports:
             --parent,
             "{parent}",
           ]
-        unverified: true
+      # Only a revert makes this: it undoes a move that gave an orphan its first parent. `--remove-parent` is
+      # the one `--remove-*` flag the profile allows (tracker_profile.py checks the form exactly).
+      clear_parent:
+        argv:
+          [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
