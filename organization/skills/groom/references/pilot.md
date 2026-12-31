@@ -9,18 +9,18 @@ scratch workspace for the run (the snapshot lands in `<ws>/.agents/groom/`). Run
 
 ## Targets
 
-None yet. Each number below is OPEN: the owner sets a target after the first read-only pilot. Until then
-the pilot records them and gates nothing on them.
+The owner set these targets after the first pilots. They gate nothing but the pilot's own pass line. A row
+marked OPEN has no target yet.
 
-| Measure                        | How                                                                                                                 | Target |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ------ |
-| Duplicate-flag precision       | pairs the human confirms as the same work / pairs listed in `duplicate-set` clusters                                | OPEN   |
-| Stale-flag false-positive rate | stale items the human dismisses as still active (`decide N dismiss --item`) / items in `stale-batch` clusters       | OPEN   |
-| Orphans with an epic reachable | orphans in `orphans` clusters with a proposal / orphans in `orphans`, `needs-epic` and `needs-epic-single` clusters | OPEN   |
-| Minutes per run                | wall time of `start`, and of the cluster dialog, per run                                                            | OPEN   |
-| Items per run                  | `counts.items`, `counts.pages`, `counts.truncated` from `start`                                                     | OPEN   |
-| Minutes per 100 items          | start minutes / items x 100                                                                                         | OPEN   |
-| Kaneo relation-read cost       | tracker calls and seconds per item to read parents and relations                                                    | OPEN   |
+| Measure                        | How                                                                                                                 | Target                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Duplicate-flag precision       | pairs the human confirms as the same work / pairs listed in `duplicate-set` clusters                                | at least 80% (unmeasured until a corpus lists duplicate sets) |
+| Stale-flag false-positive rate | stale items the human dismisses as still active (`decide N dismiss --item`) / items in `stale-batch` clusters       | at most 20%                                                   |
+| Orphans with an epic reachable | orphans in `orphans` clusters with a proposal / orphans in `orphans`, `needs-epic` and `needs-epic-single` clusters | OPEN                                                          |
+| Minutes per run                | wall time of `start`, and of the cluster dialog, per run                                                            | human dialog at most 15 minutes                               |
+| Items per run                  | `counts.items`, `counts.pages`, `counts.truncated` from `start`                                                     | OPEN                                                          |
+| Minutes per 100 items          | start minutes / items x 100                                                                                         | under 1 (start only)                                          |
+| Kaneo relation-read cost       | tracker calls and seconds per item to read parents and relations                                                    | OPEN                                                          |
 
 ## Preconditions
 
