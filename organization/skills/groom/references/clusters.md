@@ -1,0 +1,121 @@
+# Clusters and queue
+
+How flagged nodes become units a human can decide on (D7). Code: `scripts/clusters.py`. Pure: no network,
+no tracker call, no clock; the input is never mutated and its order never matters, so the same nodes give
+byte-identical output. Flag names and evidence come from `references/clean-criteria.md`.
+
+## API
+
+`build_clusters(nodes, *, page_size=25, deferred_ids=(), pairs=None, parent_hints=None) -> dict`
+
+| Argument       | Meaning                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nodes`        | node dicts or `Node` objects: `id`, `kind`, `parent`, `flags [{name, evidence}]`, `mirror_of`, optional `title`, `source`                        |
+| `page_size`    | integer of 1 or more: the most items on a page; anything else raises `ValueError`                                                                |
+| `deferred_ids` | ask-later ids for this run (below)                                                                                                               |
+| `pairs`        | the `{a, b, score}` list from `checks.duplicate_candidates`: the authoritative duplicate edges. Without it the edges are read from flag evidence |
+| `parent_hints` | `{orphan id: parent id}`; turns a valid hint into a move proposal                                                                                |
+
+Result keys, always all present:
+
+| Key             | Content                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `status`        | `ok` or `nothing_to_groom` (no cluster and no queue entry: not an error)                                              |
+| `message`       | one plain sentence for the conversation                                                                               |
+| `page_size`     | as given                                                                                                              |
+| `clusters`      | actionable clusters, ordered by item count descending, ties by id                                                     |
+| `pages`         | list of pages, each a list of cluster ids, filled in cluster order up to `page_size` items                            |
+| `queue`         | flagged nodes that fit no cluster, sorted by id, each with `reason` and `proposals: []`                               |
+| `deferred`      | flagged nodes named in `deferred_ids`, sorted by id                                                                   |
+| `informational` | `[]` or one `mirror-pairs` cluster (`actionable: false`, no proposals), outside paging and outside `nothing_to_groom` |
+
+Cluster: `id`, `type`, `title`, `actionable`, `items`, `proposals`, plus `epic` (epic-children),
+`candidates` (orphans), `part: {index, of}` (a split cluster). Item entry: `id`, `kind`, `title`, `flags`
+(all of the node's flags, in the order `checks.FLAG_NAMES` gives, so a flag that did not place the item stays
+visible), and `evidence`, the evidence line of the flags that placed it. Ids are stable: the type, plus the
+epic id (epic-children) or the smallest member id (duplicate-set), plus `:part-N` when split.
+
+## Placement precedence
+
+The first matching row decides. Every flagged node has exactly one home.
+
+| #   | Condition                                                                                                           | Home                           |
+| --- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| 1   | flagged and in `deferred_ids`                                                                                       | `deferred`                     |
+| 2   | `mirror_of` set (a paired mirror, flags or not)                                                                     | `mirror-pairs` (informational) |
+| 3   | kind is not `item` or `epic` (doc, org, segment, project)                                                           | queue                          |
+| 4   | `unmatched-mirror`                                                                                                  | queue ("link the mirror")      |
+| 5   | `duplicate-candidate` and in a component of 2 or more                                                               | `duplicate-set`                |
+| 6   | `stale` (with or without `unverified-ref`)                                                                          | `stale-batch`                  |
+| 7   | `no-problem-statement`, `no-acceptance` or `no-owner`, and the parent is an epic in the input                       | `epic-children`, one per epic  |
+| 8   | `no-problem-statement` or `no-acceptance`                                                                           | `unclear`                      |
+| 9   | `no-parent`                                                                                                         | `orphans`                      |
+| 10  | anything else (`no-owner` alone, `unverified-ref` alone, a duplicate flag with no partner left, unknown flag names) | queue                          |
+
+Review of the rules written in `clean-criteria.md`:
+
+- Rule 3 (duplicate outranks the rewrite flags) is confirmed, and extended: a duplicate also outranks
+  `stale` and `no-parent`, because a merge-or-keep decision settles those first.
+- Rule 4 (stale and `unverified-ref` are one "likely abandoned" cluster) is confirmed, and made explicit
+  where it was silent: `stale` also outranks the rewrite flags and `no-parent`, since rewriting or moving an
+  item that may be abandoned is wasted work. A duplicate flag whose partners are all deferred or absent
+  forms no set, and the item falls through to the next row. `unverified-ref` alone goes to the queue.
+- Rules 1, 2, 5 and 6 are implemented as written. Rule 5 (a `no-parent` item is a move) holds for the
+  orphans cluster, which is the only home that proposes a move.
+- Added by this block: `unclear` ranks above `orphans`, because what an item is has to be clear before its
+  parent can be chosen. `no-owner` joins `epic-children` only; elsewhere an owner is a human decision and
+  the item is queued.
+
+Duplicate sets are the connected components of the candidate pairs, so a ring A-B, B-C, C-A is one set of
+three. Only non-mirror, non-deferred nodes that carry the flag can be members. Evidence parsing lists at
+most five ids per item, so it can miss edges: pass `pairs` whenever they are at hand.
+
+## Proposals
+
+Plain dicts, in the shape `changes.py` (block 8) completes with `id`, `run_id` and `before`:
+
+```
+{op, item, field, after, tier, reason, evidence}
+```
+
+| Cluster                    | Proposal                                        | `op`         | `field`   | `tier`     |
+| -------------------------- | ----------------------------------------------- | ------------ | --------- | ---------- |
+| duplicate-set              | comment on each member naming the other members | `comment`    | `comment` | `additive` |
+| stale-batch                | comment asking whether the item is still needed | `comment`    | `comment` | `additive` |
+| epic-children, unclear     | comment naming the missing fields               | `comment`    | `comment` | `additive` |
+| orphans, with a valid hint | set the parent to the hinted candidate          | `set_parent` | `parent`  | `move`     |
+
+`op` uses the profile contract's op names. This block emits no `rewrite` proposal: the text of a rewrite
+is drafted in the dialog (block 9), and a proposal without its `after` value would not be complete. It
+never proposes a close, delete, merge, state or status write, or a label removal, and never touches a
+lifecycle label (INV-1, INV-15). Item text is never copied into a comment body.
+
+Proposals target editable nodes only: a tracker `item` with no `mirror_of` (INV-4). Epics are placed and
+shown but get no proposal, and mirrors and docs get none and never join an actionable cluster.
+
+Moves stay inside one tracker scope. The scope of `tracker:<scope>/<key>` is its id without the last
+segment. The orphans cluster lists, per editable orphan, `candidates`: the epics and projects in the input
+that sit in the same scope (or are the project named by that scope), never itself, never a mirror or a doc.
+A hint outside that list produces no proposal.
+
+## Paging
+
+Pages fill in cluster order up to `page_size` items. A cluster larger than `page_size` is split into parts
+of at most that many items (`stale-batch:part-1`, `:part-2`, ...; items sorted by id; the parts are then
+ordered like any cluster), so 40 stale items at page size 10 give four pages and no item twice. A
+duplicate set is never split, because splitting it would hide a member of the decision; it takes a page of
+its own when it exceeds the page size. The queue is not paged.
+
+## Ask-later (`deferred_ids`)
+
+D7's ask-later writes a marker comment on the item (block 9); no flag or node field carries it. Until
+block 9 reads those markers, the caller passes the marked ids as `deferred_ids`. A flagged node in the set
+is listed under `deferred` and kept out of every cluster, the queue and every duplicate set. An id that is
+unknown or not flagged is ignored. Deferral is for this call only; the item reappears when the id is no
+longer passed.
+
+## Mirrors
+
+Paired mirrors (`mirror_of` set) have no flags in practice and appear once, in the informational
+`mirror-pairs` cluster, so the human sees the pairing and acts on the primary. An unpaired mirror
+(`unmatched-mirror`) is queued with no proposal.

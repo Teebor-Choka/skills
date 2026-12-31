@@ -119,4 +119,7 @@ Block 7 turns flags into clusters. These rules decide overlaps:
 4. `stale` combines with `unverified-ref` as one "likely abandoned" cluster. A stale item with no other
    flag is surfaced for the human to decide. Groom sends no close or state change (INV-1).
 5. `no-parent` is a move. The others are additive or rewrite changes (INV-5).
+   Block 7 extends rules 3 and 4: a duplicate also outranks `stale` and `no-parent`, and `stale`
+   also outranks the rewrite flags and `no-parent`. `unclear` (no problem statement or acceptance)
+   ranks above `orphans`, and `no-owner` alone joins only an epic's children cluster.
 6. Within one rule the order is the id order the checks already use, so the queue is deterministic.
