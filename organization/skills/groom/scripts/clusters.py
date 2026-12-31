@@ -405,15 +405,30 @@ def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs
             singles += group
             continue
         everyone = sorted(i for i, r in root_of.items() if r == root)  # once per group, not per orphan
-        top = min(everyone, key=lambda i: (-cited[i], i))
+        by_repo = Counter(_scope(n) for n in group)
+        best = max(by_repo.values())
+        winners = {repo for repo, count in by_repo.items() if count == best}
+        # the epic is created for the group, in the repo that holds most of it; a tie lets every tied repo
+        # offer its items, and the most cited one (then the lowest id) names the epic
+        top = min((i for i in everyone if _scope(i) in winners), key=lambda i: (-cited[i], i))
         foreign = any(n in plan.notes and "another scope" in plan.notes[n] for n in group)
         home = (NEEDS_EPIC, min(group))
         plan.homes[home] = sorted(group)
         plan.groups[home] = {"related": [i for i in everyone if i not in group and recs[i]["parent"]],
                              "suggested_epic": {"from": top, "title": recs[top]["title"]},
-                             "note": NEEDS_EPIC_NOTE + (OTHER_SCOPE_NOTE if foreign else "")}
+                             "note": NEEDS_EPIC_NOTE + (OTHER_SCOPE_NOTE if foreign else "")
+                             + _span_note(by_repo, _scope(top), len(group))}
     plan.homes = {k: v for k, v in plan.homes.items() if v}
     return plan
+
+
+def _span_note(by_repo: Mapping[str, int], chosen: str, total: int) -> str:
+    """One sentence when a group's members sit in more than one repo; empty when they share one."""
+    if len(by_repo) < 2:
+        return ""
+    spread = ", ".join(f"{repo} ({count})" for repo, count in sorted(by_repo.items(), key=lambda e: (-e[1], e[0])))
+    return (f" The members span repos: {spread}. The suggestion comes from {chosen}, which holds "
+            f"{by_repo.get(chosen, 0)} of {total}; create the epic in the repo of the items it should hold.")
 
 
 def _queue_reason(names: set[str]) -> str:
