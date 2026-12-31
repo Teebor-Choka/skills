@@ -12,6 +12,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -452,7 +453,8 @@ def test_the_state_file_lives_under_the_guard_state_dir(capsys, gh, sd):
 
 def test_the_script_is_executable_and_runs_as_a_subprocess(tmp_path, gh):
     assert os.access(SCRIPT, os.X_OK)
-    assert SCRIPT.read_text(encoding="utf-8").splitlines()[0] == "#!/usr/bin/env python3"
+    shebang = SCRIPT.read_text(encoding="utf-8").splitlines()[0]
+    assert shebang == "#!/usr/bin/env python3" or re.fullmatch(r"#!/nix/store/\S+/bin/python3", shebang)  # nix patches it
     proc = subprocess.run([sys.executable, str(SCRIPT), "status"], capture_output=True, text=True, timeout=60,
                           env=dict(os.environ))
     assert proc.returncode == 1 and "no active run" in proc.stderr
