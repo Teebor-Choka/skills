@@ -365,3 +365,106 @@ def test_50_node_synthetic_ir_compile_latency(tmp_path: Path) -> None:
     t_comp = time.perf_counter() - t1
     assert t_comp < 4.0  # Confirms sub-linear/fast compilation (<3s nominal, 4s budget for CI/VM load)
     assert len(bundle.boards) >= 1
+
+
+def test_d2_variable_interpolation_escaped(tmp_path: Path) -> None:
+    ir = _sample_ir()
+    ir["nodes"][0]["label"] = "Node with ${SECRET_VAR}"
+    ir["nodes"][0]["summary"] = "Summary with ${LEAK_ME} and $PLAIN_VAR"
+    d2_code = ir_to_d2.project_ir_to_d2(ir)
+
+    # Emitted D2 escapes \$
+    assert r"\${SECRET_VAR}" in d2_code
+    assert r"\${LEAK_ME}" in d2_code
+    assert r"\$PLAIN_VAR" in d2_code
+
+    if _HAS_VIZ_D2:
+        # Prepend vars block defining SECRET_VAR and LEAK_ME
+        wrapped_d2 = (
+            'vars: {\n  SECRET_VAR: "LEAKED_VALUE_123"\n  LEAK_ME: "LEAKED_VALUE_456"\n}\n'
+            + d2_code
+        )
+        bundle = _D2_CLI.compile_boards(
+            wrapped_d2,
+            tmp_path,
+            options=_D2_CLI.CompileOptions(layout="elk", sketch=False),
+        )
+        all_svg = "".join(b.svg for b in bundle.boards)
+        assert "LEAKED_VALUE_123" not in all_svg
+        assert "LEAKED_VALUE_456" not in all_svg
+        assert "${SECRET_VAR}" in all_svg
+    elif _HAS_D2_BIN:
+        wrapped_d2 = (
+            'vars: {\n  SECRET_VAR: "LEAKED_VALUE_123"\n  LEAK_ME: "LEAKED_VALUE_456"\n}\n'
+            + d2_code
+        )
+        d2_file = tmp_path / "test_var.d2"
+        d2_file.write_text(wrapped_d2, encoding="utf-8")
+        out_dir = tmp_path / "out_var"
+        out_dir.mkdir(exist_ok=True)
+        subprocess.run(["d2", str(d2_file), str(out_dir)], check=True, capture_output=True)
+        all_svg = "".join(f.read_text(encoding="utf-8") for f in out_dir.glob("*.svg"))
+        assert "LEAKED_VALUE_123" not in all_svg
+        assert "LEAKED_VALUE_456" not in all_svg
+        assert "${SECRET_VAR}" in all_svg
+
+
+def test_d2_id_newlines_and_control_chars_escaped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # 1. Direct test of escape_d2_id
+    raw_id = "service:node\nwith\rnewline\r\nand$dollar\x00\x08\x1f\x7f"
+    escaped_id = ir_to_d2.escape_d2_id(raw_id)
+    assert "\n" not in escaped_id
+    assert "\r" not in escaped_id
+    assert "\x00" not in escaped_id
+    assert "\x08" not in escaped_id
+    assert "\x1f" not in escaped_id
+    assert "\x7f" not in escaped_id
+    assert escaped_id == r'"service:node\nwith\rnewline\r\nand\$dollar"'
+
+    # 2. Projection test: node ID with newlines / carriage returns safely projected onto one line
+    ir = _sample_ir()
+    ir["nodes"][0]["id"] = "infra:cluster\n01\rnode"
+    ir["nodes"][1]["parent"] = "infra:cluster\n01\rnode"
+    ir["edges"][0]["source"] = "infra:host-01"
+
+    monkeypatch.setattr(atlas_ir, "validate_ir", lambda doc: [])
+    d2_code = ir_to_d2.project_ir_to_d2(ir)
+
+    # Node header is safely emitted on one line
+    assert r'"infra:cluster\n01\rnode": {' in d2_code
+    for line in d2_code.splitlines():
+        if "infra:cluster" in line:
+            assert line.endswith("{") or "->" in line or line.strip().startswith('"infra:cluster')
+
+    if _HAS_VIZ_D2:
+        bundle = _D2_CLI.compile_boards(
+            d2_code,
+            tmp_path,
+            options=_D2_CLI.CompileOptions(layout="elk", sketch=False),
+        )
+        assert len(bundle.boards) >= 1
+    elif _HAS_D2_BIN:
+        d2_file = tmp_path / "test_id.d2"
+        d2_file.write_text(d2_code, encoding="utf-8")
+        out_dir = tmp_path / "out_id"
+        out_dir.mkdir(exist_ok=True)
+        proc = subprocess.run(["d2", str(d2_file), str(out_dir)], capture_output=True)
+        assert proc.returncode == 0
+
+
+def test_export_docs_rejects_intermediate_symlink(tmp_path: Path) -> None:
+    ir = _sample_ir()
+
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    symlink_parent = tmp_path / "symlink_parent"
+    symlink_parent.symlink_to(real_parent)
+
+    target_docs_dir = symlink_parent / "diagrams"
+
+    with pytest.raises(ir_to_d2.SafetyError, match="symlink"):
+        ir_to_d2.export_docs(ir, target_docs_dir, slug="atlas")
+
+    # Nothing should be created or written inside real_parent
+    assert list(real_parent.iterdir()) == []
+

@@ -60,16 +60,44 @@ def load_d2_modules() -> tuple[Any, Any]:
         return None, None
 
 
+SYSTEM_SYMLINK_ALLOWLIST = frozenset({Path("/tmp"), Path("/var")})
+
+
+def _check_no_symlink_components(path: Path | str) -> None:
+    """Walk every path component using non-dereferencing abspath and reject symlinks."""
+    abs_p = Path(os.path.abspath(str(path)))
+    for comp in list(reversed(abs_p.parents)) + [abs_p]:
+        if comp in SYSTEM_SYMLINK_ALLOWLIST:
+            continue
+        if comp.is_symlink():
+            raise SafetyError(f"symlink path component detected: {comp}")
+
+
 def escape_d2_id(raw_id: str) -> str:
     """Escape and double-quote a D2 node identifier."""
-    escaped = str(raw_id).replace("\\", "\\\\").replace('"', '\\"')
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(raw_id))
+    escaped = (
+        cleaned.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
     return f'"{escaped}"'
 
 
 def escape_d2_str(text: str) -> str:
     """Scrub credentials and escape a string literal for D2."""
     scrubbed = atlas_ir.scrub_secrets(str(text))
-    escaped = scrubbed.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", scrubbed)
+    escaped = (
+        cleaned.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
     return f'"{escaped}"'
 
 
@@ -428,9 +456,11 @@ ir_to_d2 = project_ir_to_d2
 
 def _atomic_write_file(path: Path, content: str, mode: int = 0o644) -> None:
     """Atomically write content to path, refusing symlinks."""
+    _check_no_symlink_components(path)
     if path.is_symlink():
         raise SafetyError(f"refusing to overwrite symlink: {path}")
     parent_dir = path.parent
+    _check_no_symlink_components(parent_dir)
     if parent_dir.is_symlink():
         raise SafetyError(f"refusing symlink directory: {parent_dir}")
     parent_dir.mkdir(parents=True, exist_ok=True)
@@ -463,34 +493,46 @@ def export_docs(
         raise ValueError(f"invalid slug: {slug!r}")
 
     raw_dir = Path(docs_dir)
-    if raw_dir.is_symlink():
-        raise SafetyError(f"docs_dir is a symlink: {raw_dir}")
+    _check_no_symlink_components(raw_dir)
+
+    gen_dir = raw_dir / "_generated"
+    _check_no_symlink_components(gen_dir)
+
+    gen_file = gen_dir / f"{slug}.d2"
+    curated_file = raw_dir / f"{slug}.d2"
+    _check_no_symlink_components(gen_file)
+    _check_no_symlink_components(curated_file)
+
     d_dir = raw_dir.resolve()
     if d_dir.is_symlink():
         raise SafetyError(f"docs_dir is a symlink: {d_dir}")
+    _check_no_symlink_components(d_dir)
 
-    gen_dir = d_dir / "_generated"
-    if gen_dir.is_symlink():
-        raise SafetyError(f"generated dir is a symlink: {gen_dir}")
+    d_gen_dir = d_dir / "_generated"
+    if d_gen_dir.is_symlink():
+        raise SafetyError(f"generated dir is a symlink: {d_gen_dir}")
+    _check_no_symlink_components(d_gen_dir)
 
-    gen_file = gen_dir / f"{slug}.d2"
-    curated_file = d_dir / f"{slug}.d2"
+    d_gen_file = d_gen_dir / f"{slug}.d2"
+    d_curated_file = d_dir / f"{slug}.d2"
 
-    if gen_file.is_symlink():
-        raise SafetyError(f"target generated file is a symlink: {gen_file}")
-    if curated_file.is_symlink():
-        raise SafetyError(f"target curated file is a symlink: {curated_file}")
+    if d_gen_file.is_symlink():
+        raise SafetyError(f"target generated file is a symlink: {d_gen_file}")
+    if d_curated_file.is_symlink():
+        raise SafetyError(f"target curated file is a symlink: {d_curated_file}")
+    _check_no_symlink_components(d_gen_file)
+    _check_no_symlink_components(d_curated_file)
 
     d2_source = project_ir_to_d2(ir_doc)
-    _atomic_write_file(gen_file, d2_source)
+    _atomic_write_file(d_gen_file, d2_source)
 
-    if not curated_file.exists() or overwrite:
+    if not d_curated_file.exists() or overwrite:
         curated_template = f"""# Curated diagram: {slug}
 # Generated nodes and edges are imported below.
 # Add human curation, manual annotations, notes, and custom styling in this file.
 
 ...@_generated/{slug}.d2
 """
-        _atomic_write_file(curated_file, curated_template)
+        _atomic_write_file(d_curated_file, curated_template)
 
-    return gen_file, curated_file
+    return d_gen_file, d_curated_file
