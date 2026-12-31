@@ -11,6 +11,8 @@ skill_loaded(payload, skill, aliases, state_dir) -> True | False | None
 
 A load is accepted only in a shape the harness writes, found by parsing each transcript line as JSON:
   - an assistant `tool_use` named Skill whose input `skill` is the skill or an alias (optional `plugin:` prefix)
+  - an assistant `tool_use` named Read whose input `file_path` is the skill's SKILL.md (same path shapes as below);
+    agents without a Skill tool, such as model:builder, can only load a skill this way
   - a user message whose own text (a string, or a text block, never a tool_result) starts with
     `<command-message>skill</command-message>` (the slash-command tag)
   - an Antigravity transcript row from the model whose `tool_calls` hold a `read_file` of the skill's SKILL.md:
@@ -78,9 +80,14 @@ def _is_load(entry, call, tag, skill_file):
     if entry.get("type") == "assistant":
         content = message.get("content")
         for block in content if isinstance(content, list) else ():
-            if (isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Skill"
-                    and isinstance((block.get("input") or {}).get("skill"), str)
-                    and call.fullmatch(block["input"]["skill"])):
+            if not (isinstance(block, dict) and block.get("type") == "tool_use"):
+                continue
+            args = block.get("input") if isinstance(block.get("input"), dict) else {}
+            if block.get("name") == "Skill" and isinstance(args.get("skill"), str) \
+                    and call.fullmatch(args["skill"]):
+                return True
+            if block.get("name") == "Read" and isinstance(args.get("file_path"), str) \
+                    and skill_file.search(args["file_path"]):
                 return True
     elif entry.get("type") == "user":
         for text in _user_texts(message):

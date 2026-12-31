@@ -217,5 +217,39 @@ class AntigravitySkillLoad(unittest.TestCase):
                 self.assertFalse(self.check(self.write("t.jsonl", row), sid=str(calls)))
 
 
+def read_call(path, name="Read", key="file_path"):
+    """A Claude Code Read tool call. Subagents such as model:builder have no Skill tool, so they read SKILL.md."""
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": name, "input": {key: path}}]}}
+
+
+class ReadToolSkillLoad(unittest.TestCase):
+    """A Read of the skill's SKILL.md counts as a load, for agents whose tool list lacks Skill."""
+    setUp, write, check = SkillLoaded.setUp, SkillLoaded.write, SkillLoaded.check
+
+    def test_read_of_the_plugin_skill_file_is_a_load(self):
+        path = "/Users/u/.config/agents/skills-src/public/engineering/tools/git/skills/workflow/SKILL.md"
+        self.assertTrue(self.check(self.write("t.jsonl", read_call(path)), sid="r1"))
+
+    def test_read_of_the_installed_plugin_dir_is_a_load(self):
+        path = "/Users/u/.claude/plugin-dirs/git/skills/workflow/SKILL.md"
+        self.assertTrue(self.check(self.write("t.jsonl", read_call(path)), sid="r2"))
+
+    def test_other_files_and_tools_are_not_a_load(self):
+        rows = {
+            "other plugin": read_call("/h/plugin-dirs/organization/skills/workflow/SKILL.md"),
+            "other skill": read_call("/h/plugin-dirs/git/skills/other/SKILL.md"),
+            "reference file": read_call("/h/plugin-dirs/git/skills/workflow/references/x.md"),
+            "backup file": read_call("/h/plugin-dirs/git/skills/workflow/SKILL.md.bak"),
+            "edit": read_call("/h/plugin-dirs/git/skills/workflow/SKILL.md", name="Edit"),
+            "write": read_call("/h/plugin-dirs/git/skills/workflow/SKILL.md", name="Write"),
+            "non-string path": read_call(3),
+            "bash cat": bash_call("cat /h/plugin-dirs/git/skills/workflow/SKILL.md"),
+        }
+        for label, row in rows.items():
+            with self.subTest(label=label):
+                self.assertFalse(self.check(self.write("t.jsonl", row), sid=label))
+
+
 if __name__ == "__main__":
     unittest.main()
