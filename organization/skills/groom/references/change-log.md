@@ -80,7 +80,7 @@ Per item, in input order, per proposal:
    line, the write happened before a crash, so only the record is posted (`applied`).
 9. The field no longer holds `before`: `stale`, back to the queue.
 10. Bind the values (`write_values`) and render with `render_call`. `denied` (`unsupported`) when the
-    contract cannot express the call (no op clears a value; edit_text needs both text fields from the
+    contract cannot express the call (no op clears a value except `clear_parent`, which a revert makes; edit_text needs both text fields from the
     read; a replace-style label write needs the label list) or the render fails. Guard denial:
     `denied` with the guard's rule; the rest of the batch continues.
 11. The record must be renderable (raw and serialized secret scan): else `refused`, before any write.
@@ -175,8 +175,11 @@ changes. So does a missing log with no block anywhere, and an item with a write 
 `pending` (the run died mid-write): `reconcile` settles it first. Inverse proposals take the revert run's id and
 the original tier; revert moves have `cluster=None`, so each needs its own per-item approval (a
 cluster approval never covers one). Labels, links and comments have no inverse op in the contract.
-They are listed in `manual` for a human to undo, never reported as reverted. So is a move whose
-inverse clears the parent (an adopted orphan): no op clears a value.
+They are listed in `manual` for a human to undo, never reported as reverted. A move whose inverse removes the
+parent (an adopted orphan) is planned as `clear_parent` (`before` the parent, `after` None),
+per-item approval like any revert move; through GitHub it is `gh issue edit --remove-parent`. A transport with no such
+form (the fake profile, MCP) reports it `denied` (`unsupported`): a suggestion. Reverting a `clear_parent` plans a
+`set_parent` back to the recorded parent.
 
 "Restores byte for byte" holds for the item content: a write always bumps `version` and
 `updated_at`, and the revert records itself in a new block (INV-6). The tests compare

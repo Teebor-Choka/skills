@@ -6,7 +6,7 @@ byte-identical output. Flag names and evidence come from `references/clean-crite
 
 ## API
 
-`build_clusters(nodes, *, page_size=25, deferred_ids=(), pairs=None, parent_hints=None) -> dict`
+`build_clusters(nodes, *, page_size=25, deferred_ids=(), pairs=None, parent_hints=None, stale_carried=(), dismissed=None, refs=None) -> dict`
 
 | Argument       | Meaning                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -15,22 +15,25 @@ byte-identical output. Flag names and evidence come from `references/clean-crite
 | `deferred_ids` | ask-later ids for this run (below)                                                                                                                               |
 | `pairs`        | the `{a, b, score}` list from `checks.duplicate_candidates`: the authoritative duplicate edges. Without it the edges are read from flag evidence                 |
 | `parent_hints` | `{orphan id: parent id}`; turns a valid hint into a move proposal                                                                                                |
+| `dismissed`    | `{node id: fingerprints}` of proposals a human dismissed (`verdicts.py`): such an item leaves its cluster and is listed under `dismissed`                        |
+| `refs`         | `{node id: node ids its description cites}` from `issue_refs.py`: the edges orphans are grouped by (see Orphans and epics). Citing is never parenting            |
 
 Result keys, always all present:
 
-| Key             | Content                                                                                                               |
-| --------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `status`        | `ok` or `nothing_to_groom` (no cluster and no queue entry: not an error)                                              |
-| `message`       | one plain sentence for the conversation                                                                               |
-| `page_size`     | as given                                                                                                              |
-| `clusters`      | actionable clusters, ordered by item count descending, ties by id                                                     |
-| `pages`         | list of pages, each a list of cluster ids, filled in cluster order up to `page_size` items                            |
-| `queue`         | flagged nodes that fit no cluster, sorted by id, each with `reason` and `proposals: []`                               |
-| `deferred`      | flagged nodes named in `deferred_ids`, sorted by id                                                                   |
-| `informational` | `[]` or one `mirror-pairs` cluster (`actionable: false`, no proposals), outside paging and outside `nothing_to_groom` |
+| Key             | Content                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `status`        | `ok` or `nothing_to_groom` (no cluster and no queue entry: not an error)                                                                         |
+| `message`       | one plain sentence for the conversation                                                                                                          |
+| `page_size`     | as given                                                                                                                                         |
+| `clusters`      | actionable clusters, ordered by item count descending, ties by id                                                                                |
+| `pages`         | list of pages, each a list of cluster ids, filled in cluster order up to `page_size` items                                                       |
+| `queue`         | flagged nodes that fit no cluster, sorted by id, each with `reason` and `proposals: []`                                                          |
+| `deferred`      | flagged nodes named in `deferred_ids`, sorted by id                                                                                              |
+| `dismissed`     | items a human dismissed for exactly the proposal they would get, sorted by id, each with `cluster` and `fingerprint`; nothing is hidden silently |
+| `informational` | `[]` or one `mirror-pairs` cluster (`actionable: false`, no proposals), outside paging and outside `nothing_to_groom`                            |
 
 Cluster: `id`, `type`, `title`, `actionable`, `items`, `proposals`, plus `epic` (epic-children),
-`candidates` (orphans), `part: {index, of}` (a split cluster). Item entry: `id`, `kind`, `title`, `flags`
+`candidates` (the three orphan types), `fingerprints` (`{item id: 16-hex}`, what a dismissal is matched on), `part: {index, of}` (a split cluster), and for `needs-epic` groups `suggested_epic`, `related` and `note`. Item entry: `id`, `kind`, `title`, `flags`
 (all of the node's flags, in the order `checks.FLAG_NAMES` gives, so a flag that did not place the item stays
 visible), and `evidence`, the evidence line of the flags that placed it. Ids are stable: the type, plus the
 epic id (epic-children) or the smallest member id (duplicate-set), plus `:part-N` when split.
@@ -39,18 +42,18 @@ epic id (epic-children) or the smallest member id (duplicate-set), plus `:part-N
 
 The first matching row decides. Every flagged node has exactly one home.
 
-| #   | Condition                                                                                                           | Home                           |
-| --- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| 1   | flagged and in `deferred_ids`                                                                                       | `deferred`                     |
-| 2   | `mirror_of` set (a paired mirror, flags or not)                                                                     | `mirror-pairs` (informational) |
-| 3   | kind is not `item` or `epic` (doc, org, segment, project)                                                           | queue                          |
-| 4   | `unmatched-mirror`                                                                                                  | queue ("link the mirror")      |
-| 5   | `duplicate-candidate` and in a component of 2 or more                                                               | `duplicate-set`                |
-| 6   | `stale` (with or without `unverified-ref`)                                                                          | `stale-batch`                  |
-| 7   | `no-problem-statement`, `no-acceptance` or `no-owner`, and the parent is an epic in the input                       | `epic-children`, one per epic  |
-| 8   | `no-problem-statement` or `no-acceptance`                                                                           | `unclear`                      |
-| 9   | `no-parent`                                                                                                         | `orphans`                      |
-| 10  | anything else (`no-owner` alone, `unverified-ref` alone, a duplicate flag with no partner left, unknown flag names) | queue                          |
+| #   | Condition                                                                                                           | Home                                                   |
+| --- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 1   | flagged and in `deferred_ids`                                                                                       | `deferred`                                             |
+| 2   | `mirror_of` set (a paired mirror, flags or not)                                                                     | `mirror-pairs` (informational)                         |
+| 3   | kind is not `item` or `epic` (doc, org, segment, project)                                                           | queue                                                  |
+| 4   | `unmatched-mirror`                                                                                                  | queue ("link the mirror")                              |
+| 5   | `duplicate-candidate` and in a component of 2 or more                                                               | `duplicate-set`                                        |
+| 6   | `stale` (with or without `unverified-ref`)                                                                          | `stale-batch`                                          |
+| 7   | `no-problem-statement`, `no-acceptance` or `no-owner`, and the parent is an epic in the input                       | `epic-children`, one per epic                          |
+| 8   | `no-problem-statement` or `no-acceptance`                                                                           | `unclear`                                              |
+| 9   | `no-parent`                                                                                                         | `orphans`, `needs-epic` or `needs-epic-single` (below) |
+| 10  | anything else (`no-owner` alone, `unverified-ref` alone, a duplicate flag with no partner left, unknown flag names) | queue                                                  |
 
 Review of the rules written in `clean-criteria.md`:
 
@@ -80,12 +83,12 @@ cluster id, then `id` and `run_id`. `field` is the name `changes.FIELDS` pins fo
 {op, item, field, after, tier, reason, evidence}
 ```
 
-| Cluster                    | Proposal                                        | `op`         | `field`    | `tier`     |
-| -------------------------- | ----------------------------------------------- | ------------ | ---------- | ---------- |
-| duplicate-set              | comment on each member naming the other members | `comment`    | `comments` | `additive` |
-| stale-batch                | comment asking whether the item is still needed | `comment`    | `comments` | `additive` |
-| epic-children, unclear     | comment naming the missing fields               | `comment`    | `comments` | `additive` |
-| orphans, with a valid hint | set the parent to the hinted candidate          | `set_parent` | `parent`   | `move`     |
+| Cluster                                        | Proposal                                        | `op`         | `field`    | `tier`     |
+| ---------------------------------------------- | ----------------------------------------------- | ------------ | ---------- | ---------- |
+| duplicate-set                                  | comment on each member naming the other members | `comment`    | `comments` | `additive` |
+| stale-batch                                    | comment asking whether the item is still needed | `comment`    | `comments` | `additive` |
+| epic-children, unclear                         | comment naming the missing fields               | `comment`    | `comments` | `additive` |
+| orphans, with a valid hint or one epic reached | set the parent to that candidate or epic        | `set_parent` | `parent`   | `move`     |
 
 `op` uses the profile contract's op names. This block emits no `rewrite` proposal: the text of a rewrite
 is drafted in the dialog (block 9), and a proposal without its `after` value would not be complete. It
@@ -105,7 +108,7 @@ A hint outside that list produces no proposal.
 Pages fill in cluster order up to `page_size` items. A cluster larger than `page_size` is split into parts
 of at most that many items (`stale-batch:part-1`, `:part-2`, ...; items sorted by id; the parts are then
 ordered like any cluster), so 40 stale items at page size 10 give four pages and no item twice. A
-duplicate set is never split, because splitting it would hide a member of the decision; it takes a page of
+duplicate set and a `needs-epic` group are never split, because splitting one would hide a member of the decision; it takes a page of
 its own when it exceeds the page size. The queue is not paged.
 
 ## Ask-later (`deferred_ids`)
@@ -121,3 +124,36 @@ longer passed.
 Paired mirrors (`mirror_of` set) have no flags in practice and appear once, in the informational
 `mirror-pairs` cluster, so the human sees the pairing and acts on the primary. An unpaired mirror
 (`unmatched-mirror`) is queued with no proposal.
+
+## Orphans and epics
+
+Every item belongs under an epic, even a lone issue, and an epic aggregates items that solve the same feature.
+Groom cannot create items, so it can move an orphan under an epic that exists and cannot make one.
+
+Orphans (row 9) are grouped by the issue references their descriptions cite: `#N` (same repo) and
+`owner/repo#N`, read by `issue_refs.py` and passed in as `refs`. A description that cites an issue is not a
+parent link: "Deferred #361" and "Found in #896 review" only connect the two items. The graph holds every open,
+non-mirror item and epic of the run, flagged or not, so a parented item can bridge two orphans (shown under
+`related`); closed items and numbers nothing in the run has connect nothing. Epics are the nodes of kind `epic`
+(the manifest's `vocabulary.epic` labels); an epic is a target, never a member.
+
+| Component of an orphan                          | Home and proposal                                                                                                                                                                                       |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| holds one epic in the orphan's scope            | `orphans`: `set_parent` under that epic, tier `move` (per cluster, per-item override as before)                                                                                                         |
+| holds several epics in the orphan's scope       | `orphans`, no proposal; the evidence names the epics: choose one with `edit`                                                                                                                            |
+| holds no epic, or only an epic of another scope | `needs-epic:<smallest member id>`: no proposal; `suggested_epic` is the most cited item's title (ties: smallest id), `note` says creating the epic is a human action; another scope is said in the note |
+| is the orphan alone                             | `needs-epic-single`, one cluster for all of them, each item its own group of one, no proposal                                                                                                           |
+
+A `parent_hints` entry inside the item's candidates still wins and stays in `orphans`. After the human
+creates the epic and labels it, and the epic's description cites the items (or they cite it), the next run
+proposes the moves. A `needs-epic` group is not split; `needs-epic-single` and `orphans` are, by page size.
+After the moves are applied the items have a parent, so a rerun proposes nothing (INV-14).
+
+## Dismissed
+
+`dismissed` (argument) comes from `verdicts.effects`: the human's `decide N dismiss` verdicts that still hold. The
+fingerprint of an item is a hash of its cluster type, the flags that placed it and the proposals made for it (op,
+field, after), so it is the same on every run until the finding itself changes, and a new duplicate partner or a
+new epic is a new finding. The item is removed before the cluster is split and paged, so pages are cut from what
+is left. A duplicate set is still computed whole: dismissing one member does not break up the set. Stale
+dismissals work upstream (the activity clock, `dialog.md`), not here.

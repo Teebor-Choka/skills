@@ -75,8 +75,7 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
 - `gh`: `allow` lists argv forms (arrays starting with `gh`) and `{"api": {method, path, fields}}`
   forms. Each must be the form of an op. Words 1 and 2 of an argv form (`issue comment`) are literal,
   not placeholders or flags, and carry no destructive word (`item-delete` counts); `issue develop`
-  and `pr review` are refused too. No argv form carries `--delete-last`, `--edit-last`, any
-  `--remove-*` or any `--state*` flag. Every argv form names its repo exactly once, as
+  and `pr review` are refused too. No argv form carries `--delete-last`, `--edit-last`, any `--remove-*` (but see `clear_parent` below) or any `--state*` flag. Every argv form names its repo exactly once, as
   `--repo {owner}/{repo}` (or `-R`), every api path holds `{owner}/{repo}`: without it `gh` takes the
   repo from the working directory, and a second repo flag would override it. `deny` lists command prefixes such as
   `issue close` for the deny rules. `api` methods are `GET`, `POST`, `PATCH`, `PUT`; `DELETE` cannot
@@ -92,7 +91,10 @@ that may bind an object or a list. In a `gh` form, `{item}` and `{parent}` bind 
 write op needs an `{item}` placeholder; a `{version}`
 placeholder is compared with the version the read saw. `{owner}` and `{repo}` are bound to the run's
 scope. A template may not name a forbidden field, nor a key named like a removal (`remove*`,
-`removed*`, any spelling): no op removes anything.
+`removed*`, any spelling): no op removes anything, with one exception: the gh-only op `clear_parent`
+is exactly `gh issue edit {item} --repo {owner}/{repo} --remove-parent` and the validator refuses it in any
+other shape (`--remove-parent=false`, extra flags, another `--remove-*`). Only `revert.plan_revert` makes it,
+to undo a move that gave an orphan its first parent; no cluster proposes it and an `edit` answer is refused.
 
 How an op's values bind to the placeholders is the change engine's `changes.write_values`, keyed by
 (profile name, transport) in `changes.VALUE_BINDING` next to the session's response normalization:
@@ -108,7 +110,7 @@ degrades to a suggestion (`op_available()` is false, `render_call()` raises).
 
 ```python
 SCHEMA_ID = "groom-profile/v1"
-OPS = ("list_items", "get_item", "set_parent", "comment", "add_label", "add_link", "edit_text")
+OPS = ("list_items", "get_item", "set_parent", "clear_parent", "comment", "add_label", "add_link", "edit_text")
 class ProfileError(ValueError)            # .errors: list[str]
 load_profile(path) -> dict                # YAML or JSON, validated
 validate_profile(doc) -> dict             # deep copy; raises ProfileError listing every problem

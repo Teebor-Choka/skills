@@ -35,16 +35,17 @@ at a time. Never present the next cluster before the human answered the current 
 refusal exits 1 with one line on stderr, a usage error exits 2. The run is kept on disk under the guard
 state directory between commands, so a command line never names that directory or a run file.
 
-| Command                                                            | Steps                                                                    |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `start --manifest M --workspace W [--write]`                       | 1 to 7; prints the run id, mode, counts, numbered clusters, the snapshot |
-| `cluster N` (or the cluster id)                                    | 8                                                                        |
-| `decide N accept`, `skip` or `ask-later`; `decide N edit --json -` | 9; `edit` reads a JSON list of `{op, item, field, after}` on stdin       |
-| `summary [--full]`                                                 | 10; prints the batch, then its approval hash; `--full` shows it uncut    |
-| `apply --approve HASH`                                             | 11 to 15, write mode only, and only for the hash of the summary shown    |
-| `status`                                                           | none; where the run stands                                               |
-| `revert RUN_ID [--groom-author LOGIN]`                             | plans a revert as one more decision; then `summary` and `apply`          |
-| `finish [--force-other-session]`                                   | 16; also clears an unreadable state and ends its guard run               |
+| Command                                                                                                | Steps                                                                                                               |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `start --manifest M --workspace W [--write]`                                                           | 1 to 7; prints the run id, mode, counts, numbered clusters, the snapshot                                            |
+| `cluster N` (or the cluster id)                                                                        | 8                                                                                                                   |
+| `decide N accept`, `skip` or `ask-later`; `decide N edit --json -`; `decide N dismiss [--item ID ...]` | 9; `edit` reads a JSON list of `{op, item, field, after}` on stdin                                                  |
+| `summary [--full]`                                                                                     | 10; prints the batch, then its approval hash; `--full` shows it uncut                                               |
+| `apply --approve HASH`                                                                                 | 11 to 15, write mode only, and only for the hash of the summary shown                                               |
+| `status`                                                                                               | none; where the run stands                                                                                          |
+| `verdicts [list]`, `verdicts withdraw ID`                                                              | none; the local verdicts of the workspace, no run needed (`--workspace W`); a withdrawal acts from the next `start` |
+| `revert RUN_ID [--groom-author LOGIN]`                                                                 | plans a revert as one more decision; then `summary` and `apply`                                                     |
+| `finish [--force-other-session]`                                                                       | 16; also clears an unreadable state and ends its guard run                                                          |
 
 `start` options: `--connected-server NAME` (repeat) names the MCP servers connected in this session;
 none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` is the login groom
@@ -98,12 +99,13 @@ changes it.
 
 ## Answers
 
-| Answer      | Effect                                                                                                                                                                                                                                                                                         |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `accept`    | the cluster's recommended proposals, as shown                                                                                                                                                                                                                                                  |
-| `edit`      | `edit([{op, item, field, after}, ...])` replaces the recommendation: other comments, a rewrite of a title or description (`edit_text`), a move (`set_parent`). Items must belong to the cluster and be editable; ops are the contract's only, never a close or state change                    |
-| `skip`      | nothing to write                                                                                                                                                                                                                                                                               |
-| `ask-later` | an additive marker comment on each editable item of the cluster, `groom ask-later marker` then `run: <run id>`. Once written, the next `analyze` lists the item under `deferred`, outside every cluster. Only a comment that is exactly that marker counts; the text quoted elsewhere does not |
+| Answer      | Effect                                                                                                                                                                                                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `accept`    | the cluster's recommended proposals, as shown                                                                                                                                                                                                                                                                                  |
+| `edit`      | `edit([{op, item, field, after}, ...])` replaces the recommendation: other comments, a rewrite of a title or description (`edit_text`), a move (`set_parent`). Items must belong to the cluster and be editable; ops are the contract's only, never a close or state change, and never `clear_parent` (only a revert makes it) |
+| `skip`      | nothing to write                                                                                                                                                                                                                                                                                                               |
+| `ask-later` | an additive marker comment on each editable item of the cluster, `groom ask-later marker` then `run: <run id>`. Once written, the next `analyze` lists the item under `deferred`, outside every cluster. Only a comment that is exactly that marker counts; the text quoted elsewhere does not                                 |
+| `dismiss`   | a local verdict per item of the cluster, or per `--item ID ...` (a node id or a key such as `24` or `#24`): nothing is written to the tracker, in read-only runs too. See Verdicts. `skip` still means "not now" and remembers nothing                                                                                         |
 
 A proposal already in place (the comment exists, the field already holds the value) is dropped, so a
 rerun on unchanged state proposes nothing (INV-14). groom's own comments (change blocks, ask-later
@@ -196,10 +198,34 @@ site stays loopback only and groom adds no route.
   to `gh` (`adapter-contract.md`, Limits).
 - Response normalization is a table in `session.py` per profile and transport until the profile format
   carries a response mapping.
-- Open items: the GitHub parent form (`set_parent` is unverified on both transports, so moves are
-  suggestions), Linear tool names on the target server, Kaneo (no project id in the manifest for
+- Open items: the GitHub parent form (`gh issue edit --parent`, and `--remove-parent` for a revert, are enabled but
+  confirmed from the CLI help only, never run against a live repo; MCP `set_parent` is unverified, so through MCP a move is a
+  suggestion), Linear tool names on the target server, Kaneo (no project id in the manifest for
   `list_tasks`, parents are relations no profile op reads, no comments in the task reply, so every
   write on it refuses `no-comments`), whether the GitHub MCP `issue_read get` reply carries comments
   (if not, the same refusal until the profile gets a comments read).
 - groom's own activity is told apart by comment time: a reply whose comments carry no time
   (`createdAt`, `created_at`, `at`) leaves the tracker's update time as the activity.
+
+## Verdicts
+
+`decide N dismiss` is the human saying no, and groom remembers it so the next run does not ask again. One
+verdict per item is appended to `<workspace>/.agents/groom/verdicts.jsonl`, next to the snapshot (an
+append-only local file; a withdrawal is a tombstone line). A record holds ids, a fingerprint, a content hash,
+the item's activity as read, the run, the decision and a time; no item text, and every line passes the secret
+scan before it is written (INV-9). Nothing is sent to the tracker (INV-1 is not touched), and `revert` does not
+see verdicts. Answering the cluster again withdraws the verdicts of the answer it replaces.
+
+- A `stale-batch` dismissal means "still active". The item's activity becomes the later of its tracker activity
+  and the verdict time (`--now` if given), so it is flagged stale again only after `stale_days` more days. The
+  snapshot keeps the real activity. The item is no longer stale, so its other flags place it in another cluster
+  (unclear, orphans): nothing is hidden.
+- A dismissal in any other cluster means "not this": the item is not proposed that again while it is unchanged,
+  that is, while its title, description and parent hash the same and its tracker activity is no newer than the
+  activity recorded at the verdict. Any change lifts it. A changed finding (a new duplicate partner, a new epic to
+  move under) has a new fingerprint and is proposed anew.
+- An item with a verdict stays in the snapshot with a `verdict` flag saying what was decided, and
+  `analysis["clusters"]["dismissed"]` lists the items kept out of clusters. `start` counts them (`counts.dismissed`),
+  and `summary` and `status` show the verdicts in force (`counts.verdicts`).
+- A verdict line that cannot be read is skipped with a warning; it never counts.
+- `verdicts` lists the workspace's verdicts and `verdicts withdraw ID` ends one (local only).

@@ -48,7 +48,9 @@ unowned`, or `owner: "unowned"` in the field. The word inside a sentence is not 
 
 Stale. The boundary is strict: with `stale_days: 90`, exactly 90 days old is ok, 90 days and one second is
 stale. A timestamp without a zone is read as UTC. A future timestamp is ok. A missing or invalid timestamp
-raises `stale` with the reason, because freshness then cannot be verified.
+raises `stale` with the reason, because freshness then cannot be verified. A human verdict `dismiss` on a stale
+item ("still active") moves its activity to the verdict time for this check only, so the item is flagged again after
+`stale_days` more days (`dialog.md`, Verdicts).
 
 ## Reference verification
 
@@ -118,7 +120,8 @@ Block 7 turns flags into clusters. These rules decide overlaps:
    is about to be merged is wasted work. Both stay on the item and the cluster block orders them.
 4. `stale` combines with `unverified-ref` as one "likely abandoned" cluster. A stale item with no other
    flag is surfaced for the human to decide. Groom sends no close or state change (INV-1).
-5. `no-parent` is a move. The others are additive or rewrite changes (INV-5).
+5. `no-parent` is a move, when an epic can be reached through the item's references; otherwise a group that needs an
+   epic (`clusters.md`, Orphans and epics). The others are additive or rewrite changes (INV-5).
    Block 7 extends rules 3 and 4: a duplicate also outranks `stale` and `no-parent`, and `stale`
    also outranks the rewrite flags and `no-parent`. `unclear` (no problem statement or acceptance)
    ranks above `orphans`, and `no-owner` alone joins only an epic's children cluster.
