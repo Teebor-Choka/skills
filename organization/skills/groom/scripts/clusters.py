@@ -40,8 +40,15 @@ MISSING_WORDS = {
     "no-acceptance": "acceptance criteria",
     "no-owner": "an owner",
 }
-SPLITTABLE = ("stale-batch", "epic-children", "unclear", "orphans")  # a duplicate set is never split
+SPLITTABLE = ("stale-batch", "epic-children", "unclear", "orphans", "needs-epic-single")  # a set or a group is never split
 _SCORED_ID = re.compile(r"(\S+) \(score ")
+NEEDS_EPIC = "needs-epic"
+NEEDS_EPIC_SINGLE = "needs-epic-single"
+NEEDS_EPIC_NOTE = ("Every item belongs under an epic, and groom cannot create items: creating the epic is a human "
+                   "action. Create one (its description may list these items), label it as an epic, then run groom "
+                   "again and it proposes the moves.")
+OTHER_SCOPE_NOTE = (" A move stays inside one tracker scope, and the epic this group reaches sits in another scope: "
+                    "create an epic in the items' own scope.")
 
 
 # ---- input ------------------------------------------------------------------------------------------
@@ -191,6 +198,7 @@ def build_clusters(
     parent_hints: Mapping[str, str] | None = None,
     stale_carried: Iterable[str] = (),
     dismissed: Mapping[str, Iterable[str]] | None = None,
+    refs: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, Any]:
     """Cluster the flagged nodes.
 
@@ -202,6 +210,10 @@ def build_clusters(
     `parent_hints`: `{orphan id: parent id}`; a hint inside the item's candidates becomes a move proposal.
     `dismissed`: `{node id: fingerprints}` of proposals a human dismissed (`verdicts.py`); an item whose
     fingerprint is listed leaves its cluster and shows under `dismissed`, so nothing is hidden silently.
+    `refs`: `{node id: node ids its description cites}` (`issue_refs.py`). Orphans are grouped into the connected
+    components of these references over every open, non-mirror item and epic; a component that holds an epic in
+    the orphan's scope moves its orphans under it, one without an epic is a `needs-epic` group, a lone orphan
+    goes to `needs-epic-single`. Citing is not parenting: a description never makes its target a parent.
     """
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
         raise ValueError("page_size must be an integer of at least 1")
@@ -254,10 +266,14 @@ def build_clusters(
             continue
         groups.setdefault(home, []).append(node_id)
 
+    plan = _orphan_plan(groups.pop(("orphans", ""), []), recs, refs or {}, hints)
+    for home, members in plan.homes.items():
+        groups[home] = members
+
     built: list[dict[str, Any]] = []
     hidden: list[dict[str, Any]] = []
     for (ctype, key), members in sorted(groups.items()):
-        whole = _cluster(ctype, key, sorted(members), recs, dup_of, hints)
+        whole = _cluster(ctype, key, sorted(members), recs, dup_of, hints, plan)
         built += _split(_without_dismissed(whole, said_no, hidden), page_size)
     built.sort(key=lambda c: (-len(c["items"]), c["id"]))
     pages = _paginate(built, page_size)
@@ -280,6 +296,94 @@ def build_clusters(
         "dismissed": sorted(hidden, key=lambda e: e["id"]),
         "informational": [_mirror_cluster(mirrors)] if mirrors else [],
     }
+
+
+class _OrphanPlan:
+    """Where each orphan goes: `homes` (cluster home -> members), `targets` (item -> the epic to move it under),
+    `notes` (item -> a sentence for its evidence line) and `groups` (needs-epic home -> its facts)."""
+
+    def __init__(self) -> None:
+        self.homes: dict[tuple[str, str], list[str]] = {}
+        self.targets: dict[str, str] = {}
+        self.notes: dict[str, str] = {}
+        self.groups: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _candidates(rec: Mapping[str, Any], recs: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    return sorted(
+        r["id"] for r in recs.values()
+        if r["kind"] in ("epic", "project") and not r["mirror_of"] and r["id"] != rec["id"] and _same_scope(r["id"], rec["id"])
+    )
+
+
+def _components(recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterable[str]]) -> tuple[dict[str, str], Counter]:
+    """Connected components over the references, between open, non-mirror items and epics (flagged or not).
+    Returns node id -> component root, and how many distinct items cite each node."""
+    graph = {i for i, r in recs.items() if r["kind"] in ("item", "epic") and not r["mirror_of"]}
+    parent = {i: i for i in graph}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    cited: Counter = Counter()
+    for src in sorted(refs):
+        for dst in sorted(set(refs[src])):
+            if src in graph and dst in graph and src != dst:
+                parent[find(src)] = find(dst)
+                cited[dst] += 1
+    return {i: find(i) for i in graph}, cited
+
+
+def _orphan_plan(members: list[str], recs: Mapping[str, Mapping[str, Any]], refs: Mapping[str, Iterable[str]],
+                 hints: Mapping[str, str]) -> _OrphanPlan:
+    plan = _OrphanPlan()
+    root_of, cited = _components(recs, refs)
+    size = Counter(root_of.values())
+    epics_of: dict[str, list[str]] = {}
+    for i in sorted(root_of):
+        if recs[i]["kind"] == "epic":
+            epics_of.setdefault(root_of[i], []).append(i)
+    movable = plan.homes.setdefault(("orphans", ""), [])
+    pending: dict[str, list[str]] = {}  # component root -> orphans that need an epic
+    for node_id in sorted(members):
+        rec = recs[node_id]
+        if not rec["editable"] or node_id not in root_of:
+            movable.append(node_id)  # an epic or other read-only node: shown, never proposed
+            continue
+        if hints.get(node_id) in _candidates(rec, recs):
+            movable.append(node_id)
+            continue
+        comp = epics_of.get(root_of[node_id], [])
+        valid = [e for e in comp if _same_scope(e, node_id)]
+        if len(valid) == 1:
+            plan.targets[node_id] = valid[0]
+            plan.notes[node_id] = f"references reach epic {valid[0]}"
+            movable.append(node_id)
+        elif len(valid) > 1:
+            plan.notes[node_id] = f"references reach several epics ({', '.join(valid)}): no automatic move, choose one by hand"
+            movable.append(node_id)
+        else:
+            if comp:
+                plan.notes[node_id] = "the epic its references reach sits in another scope"
+            pending.setdefault(root_of[node_id], []).append(node_id)
+    singles = plan.homes.setdefault((NEEDS_EPIC_SINGLE, ""), [])
+    for root, group in sorted(pending.items()):
+        if size[root] == 1:
+            singles += group
+            continue
+        everyone = sorted(i for i, r in root_of.items() if r == root)  # once per group, not per orphan
+        top = min(everyone, key=lambda i: (-cited[i], i))
+        foreign = any(n in plan.notes and "another scope" in plan.notes[n] for n in group)
+        home = (NEEDS_EPIC, min(group))
+        plan.homes[home] = sorted(group)
+        plan.groups[home] = {"related": [i for i in everyone if i not in group],
+                             "suggested_epic": {"from": top, "title": recs[top]["title"]},
+                             "note": NEEDS_EPIC_NOTE + (OTHER_SCOPE_NOTE if foreign else "")}
+    plan.homes = {k: v for k, v in plan.homes.items() if v}
+    return plan
 
 
 def _queue_reason(names: set[str]) -> str:
@@ -312,6 +416,7 @@ def _cluster(
     recs: Mapping[str, Mapping[str, Any]],
     dup_of: Mapping[str, tuple[str, ...]],
     hints: Mapping[str, str],
+    plan: _OrphanPlan,
 ) -> dict[str, Any]:
     cluster: dict[str, Any] = {"id": f"{ctype}:{key}" if key else ctype, "type": ctype, "actionable": True}
     items, proposals = [], []
@@ -334,26 +439,32 @@ def _cluster(
             placed = set(wanted)
             evidence = _evidence(rec, wanted)
             made = [_comment(node_id, _missing_comment(names & set(wanted)), "missing fields", evidence)]
-        else:  # orphans
+        else:  # orphans, needs-epic, needs-epic-single
             placed = {NO_PARENT}
             evidence = _evidence(rec, placed)
+            if node_id in plan.notes:
+                evidence += f"; {plan.notes[node_id]}"
             made = []
             if rec["editable"]:
-                candidates[node_id] = sorted(
-                    r["id"] for r in recs.values()
-                    if r["kind"] in ("epic", "project") and not r["mirror_of"] and r["id"] != node_id and _same_scope(r["id"], node_id)
-                )
+                candidates[node_id] = _candidates(rec, recs)
                 hint = hints.get(node_id)
-                if hint is not None and hint in candidates[node_id]:
-                    made = [_proposal("set_parent", node_id, "parent", hint, "move", "no parent: attach to a parent in the same scope", evidence)]
+                target = hint if hint is not None and hint in candidates[node_id] else plan.targets.get(node_id)
+                if target is not None and ctype == "orphans":
+                    why = ("no parent: attach to a parent in the same scope" if target == hint
+                           else "no parent: the items it references belong under an epic in the same scope")
+                    made = [_proposal("set_parent", node_id, "parent", target, "move", why, evidence)]
         items.append(_entry(rec, evidence))
         mine = made if rec["editable"] else []
         proposals += mine
         fingerprints[node_id] = _fingerprint(ctype, names & placed, mine)
     if ctype == "epic-children":
         cluster["epic"] = key
-    if ctype == "orphans":
+    if ctype in ("orphans", NEEDS_EPIC, NEEDS_EPIC_SINGLE):
         cluster["candidates"] = candidates
+    if ctype == NEEDS_EPIC_SINGLE:
+        cluster["note"] = NEEDS_EPIC_NOTE
+    elif ctype == NEEDS_EPIC:
+        cluster.update(plan.groups[(ctype, key)])
     cluster.update(items=items, proposals=proposals, fingerprints=fingerprints)
     return cluster
 
@@ -381,6 +492,10 @@ def _title(cluster: Mapping[str, Any], total: int) -> str:
         return f"Possible duplicates: {total} items describe the same work"
     if ctype == "stale-batch":
         return f"Likely abandoned: {total} stale items"
+    if ctype == NEEDS_EPIC:
+        return f"{total} item(s) cite each other and need an epic"
+    if ctype == NEEDS_EPIC_SINGLE:
+        return f"{total} item(s) with no parent and no references: each needs an epic"
     if ctype == "epic-children":
         return f"{total} item(s) of epic {cluster['epic']} missing fields"
     if ctype == "unclear":

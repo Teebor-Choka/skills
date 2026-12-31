@@ -53,6 +53,7 @@ import changes
 import checks
 import clusters as clusters_mod
 import guard
+import issue_refs
 import manifest as manifest_mod
 import mirrors
 import nodes
@@ -678,7 +679,7 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     carried = [i["node_id"] for i in items if any(isinstance(c, Mapping) and c.get("body") == clusters_mod.STALE_COMMENT
                                                     for c in i.get("comments") or [])]
     built = clusters_mod.build_clusters([n for n in check_nodes if n["id"] not in closed], deferred_ids=deferred,
-                                        pairs=pairs, stale_carried=carried,
+                                        pairs=pairs, stale_carried=carried, refs=_references(items, closed),
                                         dismissed={k: set(v) for k, v in memory.dismissed.items()})
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
@@ -703,6 +704,19 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
                              "stale_reset": sorted(memory.stale_floor)}}
     run.state["analysis"] = analysis
     return analysis
+
+
+def _references(items: Sequence[Mapping[str, Any]], closed: set[str]) -> dict[str, list[str]]:
+    """`{node id: node ids its description cites}` among the open items of the run, for grouping orphans. Only
+    items the run holds count, so a closed item or a number nothing has connects nothing."""
+    open_items = [i for i in items if i["node_id"] not in closed]
+    known = {(i["scope"].casefold(), i["id"]): i["node_id"] for i in open_items}
+    out = {}
+    for i in open_items:
+        cited = issue_refs.cited(i.get("description"), scope=i["scope"], own=i["node_id"], known=known)
+        if cited:
+            out[i["node_id"]] = cited
+    return out
 
 
 def _verdict_dir(run: Run) -> Path:
@@ -855,6 +869,13 @@ def present(run: Run, cluster: Mapping[str, Any]) -> str:
         lines.append(f"- {entry['id']} \"{_safe(entry.get('title'))}\" [{names}]")
         if entry.get("evidence"):
             lines.append(f"  evidence: {_safe(entry['evidence'])}")
+    if cluster.get("suggested_epic"):
+        pick = cluster["suggested_epic"]
+        lines.append(f"Suggested epic title, from the most cited item {pick['from']}: \"{_safe(pick['title'])}\"")
+    if cluster.get("related"):
+        lines.append("Connected items that already have a parent: " + ", ".join(_safe(r) for r in cluster["related"]))
+    if cluster.get("note"):
+        lines.append(_safe(cluster["note"], cap=None))
     by_tier: dict[str, list] = {}
     for p in cluster.get("proposals", []):
         by_tier.setdefault(p.get("tier") or changes.OP_TIER.get(p["op"], "?"), []).append(p)
@@ -1060,7 +1081,7 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
                         + _diff_lines(_current_text(run, p), p.after, full, cut))
             return [f"  {_safe(p.item)} {_safe(p.field)}:"] + _diff_lines(p.before, p.after, full, cut)
         if p.tier == "move":
-            return [f"  [{_safe(p.cluster)}] {_safe(p.item)}: parent {_safe(p.before)} -> {_safe(p.after)}"]
+            return [f"  [{_safe(p.cluster)}] {_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
         if p.op == "comment":
             return ([f"  comment on {_safe(p.item)}:"]
                     + [f"    > {_summary_line(line, full, cut)}" for line in str(p.after).split("\n")])
