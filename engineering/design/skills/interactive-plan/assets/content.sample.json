@@ -1,0 +1,195 @@
+{
+  "schema": "interactive-plan/content/1",
+  "title": "Example rollout plan",
+  "subtitle": "Sample content for the interactive-plan template. Replace every section with the real plan; keep the section ids stable so notes stay anchored.",
+  "status": { "label": "PLAN ONLY · nothing implemented", "tone": "warn" },
+  "sections": [
+    {
+      "id": "overview",
+      "title": "Overview and decisions",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "State the goal in two sentences. Put what is decided and what is still open next to each other, so the reader sees the gap at once."
+        },
+        {
+          "type": "callout",
+          "kind": "decided",
+          "title": "Decided",
+          "items": [
+            "Access is enforced in a gateway, not in each client.",
+            "Workers never receive a credential for the tracker."
+          ]
+        },
+        {
+          "type": "callout",
+          "kind": "open",
+          "title": "Still open",
+          "items": [
+            "Who sets the worker cap, and to what value? See **Open questions**."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tiers",
+      "title": "Three tiers",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Each tier gets one color. The same color marks that tier in the diagram, the cards and the tables."
+        },
+        {
+          "type": "diagram",
+          "label": "Tier a and tier b reach the service through the gateway. Tier c has no route.",
+          "caption": "Tiers a and b reach the service only through the gateway. Tier c has no route and no token.",
+          "svg": "<svg viewBox=\"0 0 700 300\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path class=\"ahead\" d=\"M0 0 L10 5 L0 10 z\"/></marker></defs><rect class=\"box t1\" x=\"20\" y=\"30\" width=\"170\" height=\"64\" rx=\"8\"/><text x=\"36\" y=\"58\" style=\"font-weight:600\">Tier a</text><text class=\"sm\" x=\"36\" y=\"76\">full access</text><rect class=\"box t2\" x=\"20\" y=\"120\" width=\"170\" height=\"64\" rx=\"8\"/><text x=\"36\" y=\"148\" style=\"font-weight:600\">Tier b</text><text class=\"sm\" x=\"36\" y=\"166\">one task only</text><rect class=\"box t3\" x=\"20\" y=\"210\" width=\"170\" height=\"64\" rx=\"8\"/><text x=\"36\" y=\"238\" style=\"font-weight:600\">Tier c</text><text class=\"sm\" x=\"36\" y=\"256\">no access</text><rect class=\"box core\" x=\"290\" y=\"100\" width=\"150\" height=\"104\" rx=\"8\"/><text x=\"306\" y=\"136\" style=\"font-weight:600\">Gateway</text><text class=\"sm\" x=\"306\" y=\"156\">checks the token</text><text class=\"sm\" x=\"306\" y=\"172\">allows or denies</text><rect class=\"box\" x=\"540\" y=\"100\" width=\"130\" height=\"104\" rx=\"8\"/><text x=\"558\" y=\"156\" style=\"font-weight:600\">Service</text><path class=\"ln t1\" d=\"M190 62 C 240 62 240 130 288 130\" marker-end=\"url(#arr)\"/><text class=\"lab sm\" x=\"200\" y=\"54\">token a</text><path class=\"ln t2\" d=\"M190 152 L288 152\" marker-end=\"url(#arr)\"/><text class=\"lab sm\" x=\"200\" y=\"144\">token b</text><path class=\"ln deny\" d=\"M190 242 C 240 242 240 190 270 184\"/><text class=\"deny-t\" x=\"262\" y=\"206\" style=\"font-size:16px\">&#x2715;</text><path class=\"ln\" d=\"M440 152 L538 152\" marker-end=\"url(#arr)\"/><text class=\"lab sm\" x=\"452\" y=\"144\">own key</text></svg>"
+        },
+        {
+          "type": "cards",
+          "items": [
+            {
+              "title": "Tier a",
+              "subtitle": "operators",
+              "tone": "t1",
+              "bullets": [
+                "Read and write everything",
+                "Credential stays on the operator's machine"
+              ]
+            },
+            {
+              "title": "Tier b",
+              "subtitle": "task lead",
+              "tone": "t2",
+              "bullets": [
+                "Read and comment on one item",
+                "Can ask for workers, up to the cap"
+              ]
+            },
+            {
+              "title": "Tier c",
+              "subtitle": "workers",
+              "tone": "t3",
+              "bullets": [
+                "Execute the handed-down task",
+                "No credential, no route"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "title": "How it works",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Describe the mechanism, not its name. Use `inline code` for identifiers and **bold** for the one thing the reader must not miss."
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "The operator launches the lead with a task-length token.",
+            "The lead calls the gateway with that token.",
+            "The gateway checks the token and calls the service with its own key."
+          ]
+        },
+        {
+          "type": "note",
+          "tone": "warn",
+          "text": "Use a note for a correction or a caveat that changes how the plan is read."
+        }
+      ]
+    },
+    {
+      "id": "tests",
+      "title": "Acceptance tests",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Written before the code. Each row guards one failure. Use the filter chips to narrow by group."
+        },
+        {
+          "type": "table",
+          "columns": ["ID", "Test", "Expected"],
+          "idColumn": 0,
+          "groups": { "A": "Config", "G": "Gateway", "R": "Regression" },
+          "rows": [
+            {
+              "group": "A",
+              "cells": [
+                "A1",
+                "Evaluate the worker config",
+                "No credential variable is set"
+              ]
+            },
+            {
+              "group": "A",
+              "cells": [
+                "A2",
+                "Evaluate the lead config",
+                "Token read from the environment by name only"
+              ]
+            },
+            {
+              "group": "G",
+              "cells": ["G1", "Lead reads its own item", "Allowed"]
+            },
+            {
+              "group": "G",
+              "cells": ["G2", "Lead deletes an item", "Refused"]
+            },
+            {
+              "group": "G",
+              "cells": ["G3", "Lead reads another item", "Refused"]
+            },
+            {
+              "group": "R",
+              "cells": ["R1", "Run the repository test suite", "Passes"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "risks",
+      "title": "Adversarial pass",
+      "blocks": [
+        {
+          "type": "table",
+          "columns": ["Attack", "Mitigation"],
+          "rows": [
+            {
+              "cells": [
+                "Prompt injection through item text",
+                "The lead sees only its own item."
+              ]
+            },
+            {
+              "cells": [
+                "Token leak",
+                "Short lifetime, bound to one item, revocable."
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "open",
+      "title": "Open questions",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "**Worker cap.** Proposed 4 at once and 16 per task. Confirm or change.",
+            "**Hosting.** Where does the service run, and who owns its keys?"
+          ]
+        }
+      ]
+    }
+  ]
+}
