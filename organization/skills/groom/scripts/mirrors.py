@@ -68,7 +68,8 @@ def pair_mirrors(items: Sequence[Mapping[str, Any]], manifest: Any) -> MirrorRes
         return MirrorResult(copies, {}, {})
 
     ids = {i["id"] for i in copies}
-    member = {i["id"]: mirror_rule(i, rules) for i in copies}
+    # Only an item can be a mirror: the snapshot rejects mirror_of on any other kind.
+    member = {i["id"]: (mirror_rule(i, rules) if i.get("kind") == "item" else None) for i in copies}
     primaries: dict[str, list[str]] = {}  # key -> ids: one key can name several items across repos
     for i in sorted(copies, key=lambda i: i["id"]):
         if i.get("kind") in _PRIMARY_KINDS and member[i["id"]] is None and not i.get("mirror_of"):

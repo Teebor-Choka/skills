@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import sys
 from pathlib import Path
 
@@ -24,9 +25,16 @@ SCHEMA_PATH = GROOM_DIR / "schemas" / "manifest.schema.json"
 DOC_PATH = GROOM_DIR / "references" / "manifest.md"
 OWN_FILES = [
     GROOM_DIR / "scripts" / "manifest.py",
+    GROOM_DIR / "scripts" / "secretscan.py",
+    GROOM_DIR / "scripts" / "nodes.py",
+    GROOM_DIR / "scripts" / "snapshot.py",
     SCHEMA_PATH,
+    GROOM_DIR / "schemas" / "snapshot.schema.json",
     Path(__file__),
+    GROOM_DIR / "tests" / "test_snapshot.py",
+    GROOM_DIR / "tests" / "test_secretscan.py",
     DOC_PATH,
+    GROOM_DIR / "references" / "node-model.md",
 ]
 
 # Built at runtime so no secret-shaped literal sits in the repo.
@@ -52,9 +60,11 @@ def load(tmp_path: Path, doc: dict | str) -> mf.Manifest:
 
 
 def reject(tmp_path: Path, doc: dict | str) -> str:
+    """The joined error list. Never `str(exc)`: that holds the tmp path, which holds the test name."""
     with pytest.raises(mf.ManifestError) as exc:
         load(tmp_path, doc)
-    return str(exc.value)
+    assert exc.value.errors
+    return "\n".join(exc.value.errors)
 
 
 # ---- Verification (positive) -------------------------------------------------------------------
@@ -244,10 +254,10 @@ def test_duplicate_tracker_key_rejected(tmp_path):
          "segments[0].match.labels[1]"),
         (lambda d: d["tracker"].update(password="not-a-real-value"), "password"),
         (lambda d: d.update(org="Bearer " + "a" * 30), "org"),
-        (lambda d: d.update(org="-----BEGIN PRIVATE KEY-----"), "org"),
+        (lambda d: d.update(org="-----BEGIN " + "PRIVATE KEY" + "-----"), "org"),
         (lambda d: d.update(org="lin_api_" + "b" * 30), "org"),
         (lambda d: d.update(org="x" * 12 + "AKIA" + "Q" * 16), "org"),
-        (lambda d: d["repos"].update(roots=["https" + "://user:hunter2hunter2@example.com/r"]), "repos.roots[0]"),
+        (lambda d: d["repos"].update(roots=["https" + "://user:" + "hunter2hunter2" + "@example.com/r"]), "repos.roots[0]"),
     ],
 )
 def test_credential_rejected_names_key_never_value(tmp_path, mutate, key):
@@ -256,8 +266,8 @@ def test_credential_rejected_names_key_never_value(tmp_path, mutate, key):
     path = write(tmp_path, doc)
     with pytest.raises(mf.ManifestError) as exc:
         mf.load_manifest(path)
+    assert any(e.split(": ", 1)[0].endswith(key) for e in exc.value.errors), exc.value.errors
     msg = str(exc.value)
-    assert key in msg
     for leaked in (SECRET, "hunter2hunter2", "not-a-real-value", "PRIVATE KEY", "lin_api_b"):
         assert leaked not in msg
 
@@ -305,7 +315,7 @@ def test_missing_refs_file_is_warning(tmp_path):
 def test_missing_manifest_file(tmp_path):
     with pytest.raises(mf.ManifestError) as exc:
         mf.load_manifest(tmp_path / "absent.yaml")
-    assert "absent.yaml" in str(exc.value)
+    assert any("absent.yaml" in e for e in exc.value.errors)
 
 
 @pytest.mark.parametrize("text", ["", "- a\n- b\n", "just a string\n"])
@@ -417,3 +427,146 @@ def test_files_are_neutral():
         text = path.read_text(encoding="utf-8")
         for rx in banned:
             assert not rx.search(text), f"{path.name}: {rx.pattern}"
+
+
+# ---- review fixes ---------------------------------------------------------------------------------
+
+URL = "https" + "://"
+OPAQUE = "Zq8Xv2Lm9Pt4Rk7W" + "n3Yb6Hc1Jd5Fg0Qs" + "8Tu2Va"
+
+
+def errors_of(tmp_path: Path, doc: dict | str) -> list[str]:
+    with pytest.raises(mf.ManifestError) as exc:
+        load(tmp_path, doc)
+    return exc.value.errors
+
+
+def test_scanner_is_the_shared_module():
+    import secretscan
+
+    assert mf.secretscan is secretscan
+
+
+@pytest.mark.parametrize(
+    "root",
+    [URL + OPAQUE + "@example.com/r", URL + "u:pa/ss@example.com/r", URL + "example.com/r", "ssh" + "://host/r"],
+    ids=["token-only-userinfo", "slash-in-password", "plain-url", "ssh-url"],
+)
+def test_url_shaped_repo_root_rejected_without_echo(tmp_path, root):
+    doc = minimal() | {"repos": {"roots": [root]}}
+    path = write(tmp_path, doc)
+    with pytest.raises(mf.ManifestError) as exc:
+        mf.load_manifest(path)
+    assert any(e.startswith("repos.roots[0]:") for e in exc.value.errors), exc.value.errors
+    assert root not in str(exc.value) and OPAQUE not in str(exc.value) and "pa/ss" not in str(exc.value)
+
+
+def test_credential_in_yaml_comment_rejected(tmp_path):
+    text = yaml.safe_dump(minimal(), sort_keys=False) + "# api_key: " + SECRET + "\n"
+    errors = errors_of(tmp_path, text)
+    assert errors and all("line" in e for e in errors)
+    assert SECRET not in "\n".join(errors)
+
+
+def test_credential_on_any_line_of_a_multiline_scalar_rejected(tmp_path):
+    text = yaml.safe_dump(minimal(), sort_keys=False) + "sources:\n  - |\n    notes\n    " + OPAQUE + "77\n"
+    errors = errors_of(tmp_path, text)
+    assert any(e.startswith("sources[0]:") and "credential" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "profile, scope",
+    [
+        ("linear", ["team-a", "team-b"]),
+        ("linear", ["team-a"]),
+        ("kaneo", ["a", "b"]),
+        ("github", ["owner-a/x", "owner-b/y"]),
+        ("github", ["owner-a/x", "owner-a"]),
+        ("github", ["owner-a/x", "owner-a/y/z"]),
+    ],
+)
+def test_scope_names_one_scope(tmp_path, profile, scope):
+    doc = minimal()
+    doc["tracker"].update(profile=profile, scope=scope, transports=["mcp"])
+    errors = errors_of(tmp_path, doc)
+    assert any(e.startswith("tracker.scope:") for e in errors), errors
+
+
+def test_github_scope_list_of_one_owner_loads(tmp_path):
+    doc = minimal()
+    doc["tracker"]["scope"] = ["example-owner/repo-a", "Example-Owner/repo-b"]
+    assert load(tmp_path, doc).data["tracker"]["scope"] == ["example-owner/repo-a", "Example-Owner/repo-b"]
+
+
+def test_pattern_is_matched_in_full(tmp_path):
+    doc = minimal() | {"segments": [{"id": "abc\n", "name": "S", "match": {"repos": ["a"]}}]}
+    assert any(e.startswith("segments[0].id:") for e in errors_of(tmp_path, doc))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(segments=[{"id": "s", "name": "S", "match": {"labels": ["good-first-issue-for-new-contributors-only"]}}]),
+        lambda d: d["repos"].update(default_branch="release-candidate-branch-for-version-two-x"),
+        lambda d: d["repos"].update(default_branch="0123456789abcdef" * 2 + "01234567"),
+        lambda d: d["repos"].update(default_branch="AbstractSingletonProxyFactoryBean2Handler"),
+    ],
+    ids=["long-label", "long-branch", "sha-branch", "camel-branch"],
+)
+def test_ordinary_long_values_load(tmp_path, mutate):
+    doc = minimal()
+    mutate(doc)
+    load(tmp_path, doc)
+
+
+def test_item_labels_must_be_a_list(tmp_path):
+    m = load(tmp_path, minimal() | {"segments": [{"id": "s", "name": "S", "match": {"labels": ["b"]}}]})
+    with pytest.raises(ValueError, match="labels"):
+        mf.assign_segments(m, [{"id": "i", "labels": "bug"}])
+
+
+def test_repo_tail_matches_only_inside_the_tracker_scope(tmp_path):
+    m = load(tmp_path, minimal() | {"segments": [{"id": "s", "name": "S", "match": {"repos": ["api"]}}]})
+    assignment, _ = mf.assign_segments(
+        m, [{"id": "in", "repo": "example-owner/api"}, {"id": "out", "repo": "stranger/api"}, {"id": "bare", "repo": "api"}]
+    )
+    assert assignment == {"in": "s", "out": "unassigned", "bare": "s"}
+
+
+def test_duplicate_keys_compare_type_and_value(tmp_path):
+    base = yaml.safe_dump(minimal(), sort_keys=False)
+    errors = errors_of(tmp_path, base + "budget: {1: a, true: b}\n")
+    assert not any("duplicate" in e for e in errors), errors
+    errors = errors_of(tmp_path, base + "budget: {null: a, ~: b}\n")
+    assert any("duplicate" in e for e in errors), errors
+
+
+def test_oversized_manifest_rejected(tmp_path):
+    text = yaml.safe_dump(minimal(), sort_keys=False) + ("# padding line\n" * 80000)
+    errors = errors_of(tmp_path, text)
+    assert errors == ["manifest file is larger than 1 MiB"]
+
+
+def test_alias_expansion_is_capped(tmp_path):
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    lines += [f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 10) + "]" for i in range(1, 7)]
+    text = yaml.safe_dump(minimal(), sort_keys=False) + "\n".join(lines) + "\n"
+    start = time.perf_counter()
+    errors = errors_of(tmp_path, text)
+    assert time.perf_counter() - start < 2
+    assert any("alias" in e for e in errors), errors
+
+
+def test_small_aliases_still_load(tmp_path):
+    text = yaml.safe_dump(minimal(), sort_keys=False) + (
+        "segments:\n  - {id: s1, name: S, match: &m {labels: [x]}}\n  - {id: s2, name: S, match: *m}\n"
+    )
+    assert load(tmp_path, text).data["segments"][1]["match"] == {"labels": ["x"]}
+
+
+def test_merge_keys_are_not_supported(tmp_path):
+    text = yaml.safe_dump(minimal(), sort_keys=False) + (
+        "segments:\n  - &a {id: s1, name: S, match: {labels: [x]}}\n  - {<<: *a, id: s2}\n"
+    )
+    errors = errors_of(tmp_path, text)
+    assert any("merge key" in e for e in errors), errors

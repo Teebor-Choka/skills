@@ -1,11 +1,13 @@
 """Load and validate a groom manifest (`groom-manifest/v1`).
 
-`load_manifest(path)` parses the YAML (or JSON) file, rejects credential-shaped keys and values, checks
-the document against `schemas/manifest.schema.json` with a small validator, applies the schema defaults,
-resolves relative paths against the manifest's directory and returns a `Manifest`.
+`load_manifest(path)` parses the YAML (or JSON) file, rejects credential-shaped keys and values (the
+shared `secretscan` module, over the parsed document and then every raw line, comments included),
+checks the document against `schemas/manifest.schema.json` with a small validator, applies the schema
+defaults, resolves relative paths against the manifest's directory and returns a `Manifest`.
 
-No error or warning ever contains a value from the file: errors name the key path only (INV-9). A
-missing repo root or ref file is a warning, not an error. Stdlib plus PyYAML only.
+Errors name the key path or line only, never a value from the file (INV-9). A missing repo root or ref
+file is a warning, not an error; a warning may quote such a file path from the manifest, which has
+passed the credential scan by then (and a repo root is never URL-shaped). Stdlib plus PyYAML only.
 """
 
 from __future__ import annotations
@@ -20,9 +22,15 @@ from typing import Any
 
 import yaml
 
+import secretscan
+
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "manifest.schema.json"
 UNASSIGNED = "unassigned"
 DEFAULT_TRANSPORTS = {"github": ["mcp", "gh"]}  # any other profile: ["mcp"]; `gh` is GitHub only (INV-2)
+MAX_BYTES = 1024 * 1024
+MAX_NODES = 100_000  # YAML nodes after alias expansion; stops a billion-laughs document before it is walked
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+_URL_SHAPED = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 # Keywords the validator implements; a test fails when the schema file uses any other.
 SUPPORTED_KEYWORDS = frozenset(
@@ -54,27 +62,6 @@ class Manifest:
 
 # ---- credential scan -------------------------------------------------------------------------------
 
-_KEY_RE = re.compile(r"api[_-]?key|secret|passw(?:or)?d|token|credential|private[_-]?key|authorization|bearer", re.I)
-_VALUE_RES = [
-    re.compile(p)
-    for p in (
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
-        r"\blin_(?:api|oauth)_[A-Za-z0-9]{20,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-        r"\bsk-[A-Za-z0-9_-]{20,}",
-        r"(?:AKIA|ASIA)[A-Z0-9]{16}",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*",
-        r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}",
-        r"://[^/\s:@]+:[^/\s@]+@",  # userinfo in a URL
-        r"^[A-Za-z0-9_-]{40,}$",  # one long opaque token
-    )
-]
-
-
-def _secret_shaped(text: str) -> bool:
-    return any(rx.search(text) for rx in _VALUE_RES)
-
 
 def _join(path: str, key: Any) -> str:
     return f"{path}.{key}" if path else str(key)
@@ -82,22 +69,20 @@ def _join(path: str, key: Any) -> str:
 
 def _key_label(key: Any) -> str:
     """A key as it may appear in an error: a secret-shaped key is never echoed."""
-    return "<redacted key>" if isinstance(key, str) and _secret_shaped(key) else str(key)
+    return secretscan.key_label(key)
 
 
-def _scan_credentials(node: Any, path: str, errors: list[str]) -> None:
-    if isinstance(node, dict):
-        for key, val in node.items():
-            here = _join(path, _key_label(key))
-            if isinstance(key, str) and (_KEY_RE.search(key) or _secret_shaped(key)):
-                errors.append(f"{here}: credential-shaped key (credentials never belong in a manifest)")
-            else:
-                _scan_credentials(val, here, errors)
-    elif isinstance(node, list):
-        for i, val in enumerate(node):
-            _scan_credentials(val, f"{path}[{i}]", errors)
-    elif isinstance(node, str) and _secret_shaped(node):
-        errors.append(f"{path or '<root>'}: credential-shaped value (credentials never belong in a manifest)")
+def _scan_credentials(doc: Any, text: str) -> list[str]:
+    """Findings over the parsed document (key paths), else over each raw line (comments included)."""
+    errors = []
+    for finding in secretscan.scan_mapping(doc, strict_keys=True):
+        what = "key" if finding.kind == "credential-key" or finding.path.endswith(secretscan.REDACTED_KEY) else "value"
+        errors.append(f"{finding.path or '<root>'}: credential-shaped {what} (credentials never belong in a manifest)")
+    if not errors:
+        for number, line in enumerate(text.splitlines(), 1):
+            if secretscan.scan_text(line):
+                errors.append(f"line {number}: credential-shaped text (credentials never belong in a manifest)")
+    return list(dict.fromkeys(errors))  # one line per place, however many patterns matched
 
 
 # ---- YAML ------------------------------------------------------------------------------------------
@@ -114,24 +99,68 @@ class _Loader(yaml.SafeLoader):
 def _construct_mapping(loader: _Loader, node: yaml.MappingNode, deep: bool = False) -> dict:
     seen: set = set()
     for key_node, _ in node.value:
+        line = key_node.start_mark.line + 1
+        if key_node.tag == _MERGE_TAG:
+            raise _DuplicateKey(f"YAML merge key (<<) at line {line} is not supported")
         key = loader.construct_object(key_node, deep=True)
-        if isinstance(key, (str, int)) and key in seen:
-            raise _DuplicateKey(f"duplicate key '{_key_label(key)}' at line {key_node.start_mark.line + 1}")
-        if isinstance(key, (str, int)):
-            seen.add(key)
+        try:
+            marker = (type(key), key)  # True and 1 are different keys
+            if marker in seen:
+                raise _DuplicateKey(f"duplicate key '{_key_label(key)}' at line {line}")
+            seen.add(marker)
+        except TypeError:  # unhashable key: construct_mapping reports it
+            pass
     return loader.construct_mapping(node, deep=deep)
 
 
 _Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 
 
-def _parse(path: Path) -> Any:
+def _expanded_size(node: yaml.Node, sizes: dict[int, int], open_nodes: set[int]) -> int:
+    """Node count with every alias expanded; memoized, so a billion-laughs document costs its own size."""
+    key = id(node)
+    if key in sizes:
+        return sizes[key]
+    if key in open_nodes:
+        raise _DuplicateKey(f"recursive YAML alias at line {node.start_mark.line + 1}")
+    open_nodes.add(key)
+    children: list = []
+    if isinstance(node, yaml.SequenceNode):
+        children = node.value
+    elif isinstance(node, yaml.MappingNode):
+        children = [n for pair in node.value for n in pair]
+    total = 1
+    for child in children:
+        total += _expanded_size(child, sizes, open_nodes)
+        if total > MAX_NODES:
+            break
+    open_nodes.discard(key)
+    sizes[key] = total
+    return total
+
+
+def _load_yaml(text: str) -> Any:
+    loader = _Loader(text)
     try:
+        root = loader.get_single_node()
+        if root is None:
+            return None
+        if _expanded_size(root, {}, set()) > MAX_NODES:
+            raise _DuplicateKey(f"YAML alias expansion exceeds {MAX_NODES} nodes")
+        return loader.construct_document(root)
+    finally:
+        loader.dispose()
+
+
+def _parse(path: Path) -> tuple[Any, str]:
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            raise ManifestError(path, ["manifest file is larger than 1 MiB"])
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         raise ManifestError(path, [f"manifest file not readable: {path}"]) from None
     try:
-        return yaml.load(text, Loader=_Loader)  # noqa: S506 - SafeLoader subclass
+        return _load_yaml(text), text
     except _DuplicateKey as exc:
         raise ManifestError(path, [str(exc)]) from None
     except yaml.YAMLError as exc:
@@ -195,7 +224,7 @@ def _check(value: Any, schema: dict, path: str, errors: list[str], root: dict) -
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{where}: must not be empty")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not re.fullmatch(schema["pattern"], value):
             errors.append(f"{where}: does not match pattern {schema['pattern']}")
     elif isinstance(value, int) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
@@ -250,9 +279,32 @@ def _effective_transports(tracker: dict) -> list[str]:
     return list(tracker.get("transports") or DEFAULT_TRANSPORTS.get(tracker["profile"], ["mcp"]))
 
 
+def _scope_owners(tracker: dict) -> set[str]:
+    scopes = tracker["scope"] if isinstance(tracker["scope"], list) else [tracker["scope"]]
+    return {s.split("/", 1)[0].lower() for s in scopes}
+
+
+def _scope_errors(tracker: dict) -> list[str]:
+    """A scope is one workspace or owner (INV-3): a string, or for github `owner/repo` entries of one owner."""
+    scope = tracker["scope"]
+    if not isinstance(scope, list):
+        return []
+    if tracker["profile"] != "github":
+        return ["tracker.scope: must be one string for this profile; a list names several scopes (INV-3)"]
+    if not all(re.fullmatch(r"[^/\s]+/[^/\s]+", s) for s in scope):
+        return ["tracker.scope: a github scope list holds owner/repo entries only"]
+    if len(_scope_owners(tracker)) > 1:
+        return ["tracker.scope: the repos belong to more than one owner; a run addresses one scope (INV-3)"]
+    return []
+
+
 def _semantic_errors(doc: dict) -> list[str]:
     errors: list[str] = []
     tracker = doc["tracker"]
+    errors += _scope_errors(tracker)
+    for i, root in enumerate(doc["repos"]["roots"]):
+        if _URL_SHAPED.match(root):
+            errors.append(f"repos.roots[{i}]: must be a local path, not a URL")
     transports = _effective_transports(tracker)
     if "gh" in transports and tracker["profile"] != "github":
         errors.append("tracker.transports: 'gh' is only valid for the github profile")
@@ -302,11 +354,10 @@ def _layout_candidates(path: str, warnings: list[str]) -> list[dict[str, str]]:
 
 def load_manifest(path: str | os.PathLike) -> Manifest:
     path = Path(path)
-    doc = _parse(path)
+    doc, text = _parse(path)
     if not isinstance(doc, dict):
         raise ManifestError(path, ["manifest must be a mapping at the top level"])
-    errors: list[str] = []
-    _scan_credentials(doc, "", errors)
+    errors = _scan_credentials(doc, text)
     if errors:  # before anything else, so the credential error is the one the user sees
         raise ManifestError(path, errors)
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -339,12 +390,14 @@ def _tail(repo: str) -> str:
     return repo.rsplit("/", 1)[-1]
 
 
-def _segment_for(segments: list[dict], item: dict) -> str:
+def _segment_for(segments: list[dict], item: dict, owners: set[str]) -> str:
     repo, project, labels = item.get("repo"), item.get("project"), set(item.get("labels") or ())
+    # The tail of `owner/name` counts only for an owner inside the tracker scope.
+    tail = _tail(repo) if isinstance(repo, str) and "/" in repo and repo.split("/", 1)[0].lower() in owners else None
     for seg in segments:
         match = seg["match"]
         if (
-            (isinstance(repo, str) and any(repo == r or _tail(repo) == r for r in match.get("repos", ())))
+            (isinstance(repo, str) and any(repo == r or tail == r for r in match.get("repos", ())))
             or (project in match.get("projects", ()) and project is not None)
             or labels & set(match.get("labels", ()))
         ):
@@ -356,14 +409,19 @@ def assign_segments(manifest: Manifest, items: list[dict]) -> tuple[dict[str, st
     """Map item id to segment id. Items are dicts with `id` and optional `repo`, `project`, `labels`.
 
     A segment matches when any of its repos, projects or labels matches; the first declared segment
-    wins. A repo entry matches the item's repo exactly or, for an `owner/name` item repo, by `name`.
-    Items matching no segment go to `unassigned`, and each one is reported in the warnings.
+    wins. A repo entry matches the item's repo exactly or, for an `owner/name` item repo whose owner is
+    in `tracker.scope`, by `name`. `labels` must be a list. Items matching no segment go to
+    `unassigned`, and each one is reported in the warnings.
     """
     segments = manifest.data.get("segments", [])
+    owners = _scope_owners(manifest.data["tracker"])
     assignment: dict[str, str] = {}
     warnings: list[str] = []
-    for item in items:
-        assignment[item["id"]] = _segment_for(segments, item)
+    for index, item in enumerate(items):
+        labels = item.get("labels")
+        if labels is not None and not (isinstance(labels, (list, tuple)) and all(isinstance(x, str) for x in labels)):
+            raise ValueError(f"item #{index}: labels must be a list of strings")
+        assignment[item["id"]] = _segment_for(segments, item, owners)
         if assignment[item["id"]] == UNASSIGNED:
             warnings.append(f"item {item['id']} matches no segment, assigned to {UNASSIGNED}")
     return assignment, warnings

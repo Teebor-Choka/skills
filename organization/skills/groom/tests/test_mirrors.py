@@ -195,3 +195,11 @@ def test_one_key_naming_two_primaries_is_ambiguous_in_any_input_order():
     assert forward.pairs == {} and set(forward.unmatched) == {GH}
     assert repo_a["id"] in forward.unmatched[GH] and repo_b["id"] in forward.unmatched[GH]
     assert forward.pairs == backward.pairs and forward.unmatched == backward.unmatched
+
+
+def test_only_an_item_can_be_a_mirror():
+    """The snapshot lets only an item carry mirror_of, so an epic in a mirror scope stays unpaired."""
+    epic_copy = {"id": GH, "kind": "epic", "parent": EPIC, "source": "tracker", "title": "Plan for ENG-12"}
+    result = mirrors.pair_mirrors([item(PRIMARY, title="Primary"), epic_copy], MANIFEST)
+    assert "mirror_of" not in next(i for i in result.items if i["id"] == GH)
+    assert GH not in result.pairs

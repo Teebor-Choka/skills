@@ -12,6 +12,7 @@ import json
 import random
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -198,7 +199,7 @@ SECRETS = {
     "slack": "xoxb-" + "1234567890-abcdefghij",
     "openai-style": "sk-" + "Ab1Cd2Ef3Gh4" * 3,
     "aws": "AKIA" + "ABCDEFGH12345678",
-    "private-key": "-----BEGIN RSA PRIVATE KEY-----",
+    "private-key": "-----BEGIN " + "RSA PRIVATE KEY" + "-----",
     "hex-run": "0123456789abcdef" * 4,
     "base64-run": "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 2 + "Zm9v0",
 }
@@ -283,7 +284,8 @@ def test_oversize():
     items = fixture_items()  # 6 nodes
     with pytest.raises(snapshot.SnapshotError) as err:
         snapshot.build_snapshot(items, budget=5)
-    assert "6" in str(err.value) and "5" in str(err.value)
+    assert re.search(r"\bnode count 6\b", str(err.value))
+    assert re.search(r"\bbudget of 5\b", str(err.value))
     assert len(snapshot.build_snapshot(items, budget=6)["nodes"]) == 6
 
 
@@ -343,3 +345,262 @@ def test_edge_to_missing_or_doc_target_rejected():
         snapshot.build_snapshot(chain(), [strategy_doc(serves=["tracker:example-org/NOPE-1"])])
     with pytest.raises(snapshot.SnapshotError):
         snapshot.build_snapshot(chain(), [strategy_doc(serves=[DOC])])
+
+
+# --- review fixes: INV-9 leaks, false positives, graph integrity -------------------------------
+
+TOKEN = "ghp_" + "a1B2c3D4e5" * 4
+SECRET_ID = "tracker:example-org/" + TOKEN
+
+
+def _with_secret_key(items, docs):
+    items[-1][TOKEN] = "x"
+
+
+def _with_secret_flag_key(items, docs):
+    items[-1]["flags"] = [{"name": "n", "evidence": "e", TOKEN: 1}]
+
+
+def _with_secret_refs_key(items, docs):
+    items[-1]["refs"] = {TOKEN: ["docs/a.md"]}
+
+
+def _with_secret_parent(items, docs):
+    items[-1]["parent"] = SECRET_ID
+
+
+def _with_secret_mirror_of(items, docs):
+    items[-1]["mirror_of"] = SECRET_ID
+
+
+def _with_secret_id(items, docs):
+    items[-1]["id"] = SECRET_ID
+
+
+def _with_secret_serves(items, docs):
+    docs[0]["serves"] = [EPIC, SECRET_ID]
+
+
+SECRET_PLACEMENTS = {
+    "key": _with_secret_key,
+    "flag-key": _with_secret_flag_key,
+    "refs-key": _with_secret_refs_key,
+    "parent": _with_secret_parent,
+    "mirror_of": _with_secret_mirror_of,
+    "id": _with_secret_id,
+    "serves-target": _with_secret_serves,
+}
+
+
+@pytest.mark.parametrize("place", SECRET_PLACEMENTS.values(), ids=SECRET_PLACEMENTS.keys())
+def test_secret_never_reaches_error_or_output(place, tmp_path, capsys):
+    items, docs = chain(), [strategy_doc()]
+    place(items, docs)
+    with pytest.raises(nodes.NodeError) as err:
+        snapshot.build_snapshot(items, docs)
+    assert TOKEN not in str(err.value)
+    assert "secret-shaped" in str(err.value)
+
+    src = tmp_path / "in.json"
+    src.write_text(json.dumps({"items": items, "docs": docs}), encoding="utf-8")
+    out = tmp_path / "out"
+    assert snapshot.main(["--input", str(src), "--out-dir", str(out)]) != 0
+    captured = capsys.readouterr()
+    assert TOKEN not in captured.out + captured.err
+    assert not out.exists() or not any(out.iterdir())
+
+
+URL = "https" + "://"
+HEX40 = "0123456789abcdef" * 2 + "01234567"
+HEX64 = "9f86d081884c7d65" + "9a2feaa0c55ad015" + "a3bf4f1b2b0b822c" + "d15d6c15b0f00a08"
+ORDINARY = {
+    "commit-url": "see " + URL + "example.com/ExampleOrg/project2/commit/" + HEX40,
+    "java-path": "src/main/java/com/Example/Service2/HandlerFactory.java",
+    "nix-sri": 'hash = "sha256-' + "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=" + '";',
+    "sha256-checksum": "checksum " + HEX64,
+    "docker-digest": "image@sha256:" + HEX64,
+    "git-sha": "fix " + HEX40,
+}
+
+
+@pytest.mark.parametrize("text", ORDINARY.values(), ids=ORDINARY.keys())
+def test_ordinary_backlog_text_builds(text):
+    items = chain()
+    items[-1]["description"] = text
+    snapshot.build_snapshot(items)
+
+
+MORE_SECRETS = {
+    "url-userinfo": "db at postgres" + "://app:" + "Hunter2Hunter2" + "@db.internal/app",
+    "linear": "lin_api_" + "abcdefghij" * 4,
+    "jwt": "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + ".dozjgNryP4J3jVmNHl0w5N",
+    "bearer": "Authorization: Bearer " + "abcdefghijklmnopqrstuvwxyz0123",
+    "aws-asia": "ASIA" + "ABCDEFGH12345678",
+}
+
+
+@pytest.mark.parametrize("secret", MORE_SECRETS.values(), ids=MORE_SECRETS.keys())
+def test_more_secret_shapes_rejected(secret):
+    items = chain()
+    items[-1]["description"] = secret
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.build_snapshot(items)
+
+
+def test_scanner_is_shared_with_the_manifest():
+    import manifest
+    import secretscan
+
+    assert snapshot.secretscan is secretscan and manifest.secretscan is secretscan
+
+
+def _linear(n):
+    return [node(f"tracker:x/{i}", "item", f"tracker:x/{i - 1}" if i else None) for i in range(n)]
+
+
+def test_long_chain_builds_in_linear_time():
+    start = time.perf_counter()
+    assert len(snapshot.build_snapshot(_linear(20000))["nodes"]) == 20000
+    assert time.perf_counter() - start < 2
+
+
+def test_long_cycle_detected_in_linear_time():
+    items = _linear(20000)
+    items[0]["parent"] = "tracker:x/19999"
+    start = time.perf_counter()
+    with pytest.raises(snapshot.SnapshotError, match="cycle"):
+        snapshot.build_snapshot(items)
+    assert time.perf_counter() - start < 2
+
+
+def test_node_constructor_validates():
+    with pytest.raises(nodes.NodeError):
+        nodes.Node(id="doc:x/y.md", kind="item", parent=None, source="tracker")
+    with pytest.raises(nodes.NodeError):
+        nodes.Node(id="tracker:x/1", kind="widget", parent=None, source="tracker")
+    with pytest.raises(nodes.NodeError):
+        nodes.Node(id="not a uri", kind="item", parent=None, source="tracker")
+
+
+def test_assert_editable_requires_every_deciding_field():
+    full = {"id": ITEM, "kind": "item", "source": "tracker", "mirror_of": None, "editable": True}
+    nodes.assert_editable(full)
+    for key in ("editable", "kind", "source", "mirror_of"):
+        partial = {k: v for k, v in full.items() if k != key}
+        with pytest.raises(nodes.NodeError):
+            nodes.assert_editable(partial)
+
+
+@pytest.mark.parametrize("bad_id", ["my_tracker:x/1", "trackér:x/1", "a/b:x", "tracker:x/1\n"])
+def test_node_id_must_match_the_schema_uri(bad_id):
+    with pytest.raises(nodes.NodeError):
+        snapshot.build_snapshot([node(bad_id, "item", None)])
+
+
+def _err(items, docs=()):
+    with pytest.raises(nodes.NodeError) as err:
+        snapshot.build_snapshot(items, docs)
+    return str(err.value)
+
+
+def test_mirror_of_must_resolve_and_not_be_self():
+    lone = "tracker:x/i"
+    assert "mirror_of" in _err([node(lone, "item", None, mirror_of="tracker:x/nope")])
+    assert "tracker:x/nope" not in _err([node(lone, "item", None, mirror_of="tracker:x/nope")])
+    assert "mirror_of" in _err([node(lone, "item", None, mirror_of=lone)])
+
+
+def test_only_an_item_carries_mirror_of():
+    items = chain()
+    items[3]["mirror_of"] = ITEM  # the epic
+    assert "mirror_of" in _err(items)
+
+
+def test_child_never_ranks_above_its_parent():
+    msg = _err([node("tracker:x/i", "item", None), node("tracker:x/o", "org", "tracker:x/i")])
+    assert "tracker:x/o" in msg and "rank" in msg
+    items = chain()
+    items[1]["parent"] = PROJ  # segment under project
+    items[2]["parent"] = ORG
+    assert "rank" in _err(items)
+
+
+def test_sub_items_and_nested_epics_are_allowed():
+    items = chain() + [
+        node("tracker:example-org/API-3", "item", ITEM),
+        node("tracker:example-org/API-4", "epic", EPIC),
+    ]
+    snapshot.build_snapshot(items)
+
+
+def test_no_doc_is_a_parent():
+    msg = _err([node("tracker:x/i", "item", DOC)], [node(DOC, "doc", None)])
+    assert "tracker:x/i" in msg and "doc" in msg and "parent" in msg
+
+
+def test_doc_parent_is_null_or_structure():
+    def doc(parent):
+        return dict(strategy_doc(), parent=parent)
+
+    snapshot.build_snapshot(chain(), [doc(None)])
+    snapshot.build_snapshot(chain(), [doc(EPIC)])
+    assert "parent" in _err(chain(), [doc(ITEM)])
+
+
+@pytest.mark.parametrize("target", [ORG, SEG, PROJ])
+def test_serves_targets_an_epic_or_item(target):
+    msg = _err(chain(), [strategy_doc(serves=[target])])
+    assert "serves" in msg and target not in msg
+
+
+def test_serves_on_a_non_doc_is_rejected():
+    items = chain()
+    items[-1]["serves"] = [EPIC]
+    assert "serves" in _err(items)
+
+
+@pytest.mark.parametrize("target", [{"x": 1}, ["a"], 5])
+def test_serves_target_must_be_a_string(target, tmp_path, capsys):
+    assert "serves" in _err(chain(), [strategy_doc(serves=[target])])
+    src = tmp_path / "in.json"
+    src.write_text(json.dumps({"items": chain(), "docs": [strategy_doc(serves=[target])]}), encoding="utf-8")
+    assert snapshot.main(["--input", str(src), "--out-dir", str(tmp_path / "o")]) == 2
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-01T10:00:00", "2026-12-01", "yesterday"])
+def test_activity_needs_a_full_timestamp_with_offset(stamp):
+    items = chain()
+    items[-1]["activity"] = stamp
+    assert "activity" in _err(items)
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-01T10:00:00Z", "2026-12-01T10:00:00+02:00", "2026-12-01T10:00:00.500z"])
+def test_activity_with_offset_is_kept_verbatim(stamp):
+    items = chain()
+    items[-1]["activity"] = stamp
+    assert by_id(snapshot.build_snapshot(items))[ITEM]["activity"] == stamp
+
+
+def test_z_suffix_parses_without_relying_on_fromisoformat(monkeypatch):
+    """Python 3.9 `fromisoformat` rejects a trailing Z; the parser must not hand it one."""
+    seen = []
+    real = nodes.datetime
+
+    class Spy(real):
+        @classmethod
+        def fromisoformat(cls, text):
+            seen.append(text)
+            return real.fromisoformat(text)
+
+    monkeypatch.setattr(nodes, "datetime", Spy)
+    nodes.Node.from_dict({"id": ITEM, "kind": "item", "parent": None, "activity": "2026-12-01T10:00:00Z"})
+    assert seen and not any(s.endswith(("Z", "z")) for s in seen)
+
+
+def test_write_fsyncs_before_replace(tmp_path, monkeypatch):
+    calls = []
+    real_fsync, real_replace = snapshot.os.fsync, snapshot.os.replace
+    monkeypatch.setattr(snapshot.os, "fsync", lambda fd: (calls.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(snapshot.os, "replace", lambda a, b: (calls.append("replace"), real_replace(a, b))[1])
+    snapshot.write_snapshot(snapshot.build_snapshot(chain()), tmp_path)
+    assert calls[:2] == ["fsync", "replace"]
