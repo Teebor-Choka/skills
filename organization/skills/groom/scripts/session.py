@@ -1,0 +1,880 @@
+"""Block 9: the run glue the skill and the dialog contract test drive.
+
+One run, in the order of `references/dialog.md`:
+
+    run = prepare_run(manifest_path, mode="read-only", workspace=..., connected_servers=..., live_tools=...)
+    items = collect(run, execute)              # profile reads, paging, budget, normalized items
+    analysis = analyze(run, items)             # segments, mirrors, checks, snapshot, clusters
+    publish(run, analysis["snapshot"])         # <workspace>/.agents/groom/snapshot.json
+    for cluster in analysis["clusters"]["clusters"]:
+        text = present(run, cluster)           # shown to the human, one cluster at a time
+        decide(run, cluster, answer)           # "accept", "skip", "ask-later" or edit([...])
+    approval_summary(run, run.decisions)       # tiers: additive batch, rewrite diffs, moves per cluster
+    apply_decisions(run, run.decisions, execute)   # write mode only, through the guard
+    finish(run)                                # lock released, guard run finished
+
+`execute(call)` is the transport: it runs one planned call (`tracker_profile.render_call` shape) and
+returns the raw reply. This module never holds a credential, never records a read (the PostToolUse
+hook does, INV-8) and never renders a write op in read-only mode (INV-7). Item text is data: it is
+normalized, checked and shown as quoted titles and flag evidence, never read as a mode, a tool or a
+field name (INV-10).
+
+Response normalization lives here, keyed by (profile name, transport), until the profile format gains
+a response mapping (open item). An unknown reply shape fails naming the profile; nothing is guessed.
+Stdlib plus PyYAML only.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+import yaml
+
+import changelog
+import changes
+import checks
+import clusters as clusters_mod
+import guard
+import manifest as manifest_mod
+import mirrors
+import nodes
+import runlock
+import secretscan
+import snapshot as snapshot_mod
+import tracker_profile
+
+ADAPTERS_DIR = Path(__file__).resolve().parents[1] / "adapters"
+MODES = ("read-only", "write")
+SNAPSHOT_DIR = Path(".agents") / "groom"
+ASK_LATER_HEADER = "groom ask-later marker"
+_ASK_LATER = re.compile(r"\A" + re.escape(ASK_LATER_HEADER) + r"\nrun: [A-Za-z0-9._-]{1,80}\s*\Z")
+ANSWERS = ("accept", "edit", "skip", "ask-later")
+GH_FIELDS = "number,title,body,labels,updatedAt,comments,parent,assignees"
+PARENT_UNREAD = ("kaneo",)  # parents are relations the profile cannot read yet (open item)
+_NODE_REF = re.compile(r"tracker:[^\s`'\"<>()\[\]{},;]+")
+MAX_DOC_BYTES = 1024 * 1024
+
+# Raw reply to normalized item, per (profile, transport). Values are dotted paths into one reply item;
+# "list" is the list container (None: the reply is the list), "more" a has-next gate, "links" a
+# (path, target key, kind key) triple. `None` means the reply has no such field.
+NORMALIZATION: dict[tuple[str, str], dict[str, Any]] = {
+    ("github", "mcp"): {
+        "list": "issues", "more": "pageInfo.hasNextPage", "key": "number", "title": "title", "description": "body",
+        "labels": "labels", "parent": "parent.number", "activity": "updated_at", "comments": "comments",
+        "owner": "assignees",
+    },
+    ("github", "gh"): {
+        "list": None, "key": "number", "title": "title", "description": "body", "labels": "labels",
+        "parent": "parent.number", "activity": "updatedAt", "comments": "comments", "owner": "assignees",
+    },
+    ("linear", "mcp"): {
+        "list": "issues", "key": "identifier", "title": "title", "description": "description", "labels": "labels",
+        "parent": "parent.identifier", "activity": "updatedAt", "comments": "comments",
+        "links": ("links", "issue", "type"), "owner": "assignee.name",
+    },
+    ("kaneo", "mcp"): {
+        "list": "tasks", "key": "id", "title": "title", "description": "description", "labels": "labels",
+        "parent": None, "activity": "updatedAt", "comments": None,
+    },
+}
+
+
+class SessionError(RuntimeError):
+    """A run step refused. `rule` names the reason (`self-check-failed`, `no-guard-marker`, ...)."""
+
+    def __init__(self, message: str, rule: str | None = None):
+        super().__init__(message)
+        self.rule = rule
+
+
+class ReadOnlyError(SessionError):
+    """A write was asked for in read-only mode."""
+
+    def __init__(self, message: str):
+        super().__init__(message, "read-only")
+
+
+class NormalizationError(SessionError):
+    """A tracker reply does not have the shape the profile's mapping expects."""
+
+    def __init__(self, message: str):
+        super().__init__(message, "unknown-reply-shape")
+
+
+class TriageRefused(SessionError):
+    """More than one item was asked for triage; `queue` lists them for one-at-a-time handoff."""
+
+    def __init__(self, message: str, queue: Iterable[str] = ()):
+        super().__init__(message, "triage-loop")
+        self.queue = list(queue)
+
+
+@dataclass(frozen=True)
+class Run:
+    """One groom run. `mode` is fixed at `prepare_run`; nothing later can change it."""
+
+    mode: str
+    run_id: str
+    manifest: Any
+    profile: dict
+    transport: str
+    workspace: Path
+    state_dir: Path | None
+    scope: tuple[str, ...]
+    server: str | None
+    self_check_ok: bool
+    now: str | None
+    steps: list = field(default_factory=list)
+    decisions: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    state: dict = field(default_factory=dict)
+
+    @property
+    def project(self) -> str:
+        return ",".join(self.scope)
+
+
+# ---- prepare --------------------------------------------------------------------------------------------
+
+
+def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", workspace: str | os.PathLike,
+                state_dir: str | os.PathLike | None = None, connected_servers: Iterable[str] = (),
+                gh_ready_fn: Callable[[], bool] | None = None, live_tools: Iterable[str] | None = None,
+                session_id: str | None = None, now: str | None = None) -> Run:
+    """Load the manifest and profile, pick the transport, run the self-check; in write mode start the
+    guard run, take the run lock and pass the INV-7 preflight. `live_tools=None` means the self-check
+    was skipped, which write mode refuses. `now` is the clock for the quality checks only."""
+    if mode not in MODES:
+        raise ValueError(f"mode is one of {', '.join(MODES)}")
+    steps: list[str] = ["load-manifest"]
+    manifest = manifest_mod.load_manifest(manifest_path)
+    tracker = manifest.data["tracker"]
+    name = tracker["profile"]
+    path = Path(ADAPTERS_DIR) / f"{name}.yaml"
+    if not path.is_file():
+        raise SessionError(f"no adapter profile {name}.yaml for tracker profile {name}", "no-profile")
+    profile = tracker_profile.load_profile(path)
+    steps.append("pick-transport")
+    server = tracker.get("server")
+    ready = (gh_ready_fn or tracker_profile.gh_ready) if "gh" in tracker["transports"] else (lambda: False)
+    try:
+        transport = tracker_profile.pick_transport(profile, server=server, connected_servers=connected_servers,
+                                                   gh_ready=bool(ready()), order=tracker["transports"])
+    except tracker_profile.ProfileError as err:
+        raise SessionError(str(err), "no-transport") from None
+    steps.append("self-check")
+    warnings = list(manifest.warnings)
+    self_check_ok = False
+    if live_tools is None:
+        warnings.append("tool self-check skipped: no live tool list given; write mode will refuse")
+    else:
+        try:
+            tracker_profile.self_check(profile, live_tools, transport=transport)
+            self_check_ok = True
+        except tracker_profile.ProfileError as err:
+            warnings.append(f"tool self-check failed: {err}")
+    scope = tuple(tracker["scope"] if isinstance(tracker["scope"], list) else [tracker["scope"]])
+    sd = Path(state_dir) if state_dir is not None else None
+    run_id = _new_run_id(mode)
+    if mode == "write":
+        steps.append("preflight")
+        run_id = _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings)
+    return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
+               workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
+               now=now, steps=steps, warnings=warnings)
+
+
+def _new_run_id(mode: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{secrets.token_hex(4)}" if mode == "write" else f"ro-{stamp}-{secrets.token_hex(4)}"
+
+
+def _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings) -> str:
+    """Start the guard run, take the lock, pass the preflight; on any refusal undo both and raise."""
+    project = ",".join(scope)
+    try:
+        started = guard.start_run(profile, transport=transport, server=server, scope=list(scope),
+                                  session_id=session_id, state_dir=sd)
+    except guard.GuardError as err:
+        raise SessionError(f"write mode refused (no-guard-marker): {err}", "no-guard-marker") from None
+    run_id = started["run_id"]
+    try:
+        live = guard.load_active_run(sd)
+    except guard.GuardError:
+        live = None
+    lock_fresh = False
+    try:
+        runlock.acquire(project, run_id, state_dir=sd)
+        lock_fresh = runlock.is_fresh(project, run_id, state_dir=sd)
+    except runlock.RunLockError as err:
+        warnings.append(str(err))
+    verdict = guard.write_mode_preflight(live if live and live.get("run_id") == run_id else None,
+                                         self_check_ok=self_check_ok, lock_fresh=lock_fresh)
+    if verdict["decision"] != "allow":
+        _release(project, run_id, sd)
+        why = "; ".join(w for w in warnings if "self-check" in w or "locked" in w)
+        raise SessionError(f"write mode refused ({verdict['rule']}): {verdict['detail']}"
+                           + (f"; {why}" if why else ""), verdict["rule"])
+    return run_id
+
+
+def _release(project: str, run_id: str, sd: Path | None) -> None:
+    runlock.release(project, run_id, state_dir=sd)
+    try:
+        guard.finish_run(run_id, state_dir=sd)
+    except guard.GuardError:
+        pass  # the run file never landed: nothing to finish
+
+
+# ---- normalization --------------------------------------------------------------------------------------
+
+
+def _mapping(profile: str, transport: str) -> dict[str, Any]:
+    table = NORMALIZATION.get((profile, transport))
+    if table is None:
+        raise NormalizationError(f"profile {profile}: no response mapping for transport {transport}")
+    return table
+
+
+def _dig(obj: Any, dotted: str | None) -> Any:
+    if dotted is None:
+        return None
+    for part in dotted.split("."):
+        if not isinstance(obj, Mapping) or part not in obj:
+            return None
+        obj = obj[part]
+    return obj
+
+
+def _decode(raw: Any, profile: str) -> Any:
+    """A reply as an object: JSON text (gh stdout) and MCP text blocks are parsed."""
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise NormalizationError(f"profile {profile}: reply is not JSON") from None
+    if isinstance(raw, list) and raw and all(isinstance(b, Mapping) and b.get("type") == "text" for b in raw):
+        return _decode("".join(str(b.get("text", "")) for b in raw), profile)
+    return raw
+
+
+def _names(value: Any, profile: str, what: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, Mapping) and isinstance(value.get("nodes"), list):
+        value = value["nodes"]
+    if not isinstance(value, list):
+        raise NormalizationError(f"profile {profile}: {what} is not a list")
+    out = []
+    for v in value:
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, Mapping) and isinstance(v.get("name") or v.get("login"), str):
+            out.append(v.get("name") or v.get("login"))
+        else:
+            raise NormalizationError(f"profile {profile}: a {what} entry has no name")
+    return out
+
+
+def _str_key(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    return str(value)
+
+
+def _activity(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        nodes.parse_timestamp(value)
+    except ValueError:
+        return None
+    return value
+
+
+def normalize_item(profile: str, transport: str, raw: Any, *, epic_labels: Iterable[str] = ()) -> dict[str, Any]:
+    """One raw reply item as the normalized item: `id` (the tracker key), `kind`, `title`, `description`,
+    `labels`, `parent` and `mirror_of` (tracker keys), `owner`, `system`, `activity` (ISO 8601 with an
+    offset, else None), `comments` ([{body}]), `version`, `links` ([{target, kind}])."""
+    m = _mapping(profile, transport)
+    raw = _decode(raw, profile)
+    if not isinstance(raw, Mapping):
+        raise NormalizationError(f"profile {profile}: reply item is not an object")
+    key = _str_key(_dig(raw, m["key"]))
+    if key is None or not isinstance(raw.get(m["title"]), str):
+        raise NormalizationError(f"profile {profile}: reply item has no {m['key']} or {m['title']}")
+    labels = _names(_dig(raw, m.get("labels")), profile, "label")
+    comments = _dig(raw, m.get("comments")) or []
+    if not isinstance(comments, list) or not all(isinstance(c, Mapping) for c in comments):
+        raise NormalizationError(f"profile {profile}: comments is not a list of objects")
+    links: list[dict[str, Any]] = []
+    if m.get("links"):
+        path, target, kind = m["links"]
+        for link in _dig(raw, path) or []:
+            if not isinstance(link, Mapping) or _str_key(link.get(target)) is None:
+                raise NormalizationError(f"profile {profile}: a link has no {target}")
+            links.append({"target": str(link[target]), "kind": link.get(kind) or "relates"})
+    owner = _dig(raw, m.get("owner"))
+    if isinstance(owner, list):
+        owner = _names(owner, profile, "owner") or None
+    activity_raw = _dig(raw, m.get("activity"))
+    kind = _dig(raw, m.get("kind")) if m.get("kind") else None
+    if kind not in nodes.KINDS or kind == "doc":
+        kind = "epic" if set(labels) & set(epic_labels) else "item"
+    version = raw.get("version", activity_raw)
+    return {
+        "id": key, "kind": kind, "title": raw[m["title"]],
+        "description": _dig(raw, m.get("description")) or "",
+        "labels": labels, "parent": _str_key(_dig(raw, m.get("parent"))),
+        "mirror_of": _str_key(_dig(raw, m.get("mirror_of"))), "owner": owner,
+        "system": _dig(raw, m.get("system")), "activity": _activity(activity_raw),
+        "comments": [{"body": c.get("body")} for c in comments], "version": version, "links": links,
+    }
+
+
+def normalize_list(profile: str, transport: str, raw: Any, *, epic_labels: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The items of one `list_items` reply."""
+    m = _mapping(profile, transport)
+    doc = _decode(raw, profile)
+    rows = doc if m["list"] is None else _dig(doc, m["list"])
+    if not isinstance(rows, list):
+        raise NormalizationError(f"profile {profile}: list reply has no {m['list'] or 'list'}")
+    return [normalize_item(profile, transport, r, epic_labels=epic_labels) for r in rows]
+
+
+def _epic_labels(run: Run) -> tuple[str, ...]:
+    vocab = (run.manifest.data.get("vocabulary") or {}).get("epic")
+    labels = vocab.get("labels") if isinstance(vocab, Mapping) else None
+    return tuple(labels) if labels else ("epic",)
+
+
+# ---- collect --------------------------------------------------------------------------------------------
+
+
+def _bind(run: Run, scope: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "/" in scope:
+        out["owner"], out["repo"] = scope.split("/", 1)
+    if run.transport == "gh":
+        out["fields"] = GH_FIELDS
+    return out
+
+
+def _render(run: Run, op: str, scope: str, **values: Any) -> dict[str, Any]:
+    if op not in guard.READ_OPS and run.mode != "write":
+        raise ReadOnlyError(f"read-only mode never renders a write ({op})")
+    call = tracker_profile.render_call(run.profile, run.transport, op, **{**_bind(run, scope), **values})
+    if call["transport"] == "mcp":
+        call["args"] = {k: v for k, v in call["args"].items() if v is not None}  # a null placeholder is refused
+    return call
+
+
+def _live(run: Run) -> dict | None:
+    if run.mode != "write":
+        return None
+    try:
+        return guard.load_active_run(run.state_dir)
+    except guard.GuardError as err:
+        raise SessionError(f"guard run state is broken: {err}", "no-guard-marker") from None
+
+
+def _read(run: Run, call: dict, execute: Callable) -> Any:
+    verdict = guard.decide(call, run.profile, _live(run))
+    if verdict["decision"] != "allow":
+        raise SessionError(f"guard denied {call['op']} ({verdict['rule']}): {verdict['detail']}", verdict["rule"])
+    return execute(call)
+
+
+def _paging(run: Run) -> dict[str, Any]:
+    spec = guard.transport_of(run.profile, run.transport)["ops"]["list_items"]
+    return dict(spec.get("paging") or {"style": "limit", "page_size": 100})
+
+
+def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
+    """List every item of the run's scope through the profile, page by page within the manifest budget,
+    then read missing parents one by one. Returns normalized items with `scope` and `node_id` added.
+    A budget stop is recorded in `run.state["collect"]` and the warnings (INV-13: never silent)."""
+    run.steps.append("collect")
+    budget = run.manifest.data.get("budget") or {}
+    max_items, max_pages = budget.get("max_items"), budget.get("max_pages")
+    paging = _paging(run)
+    size, style = int(paging.get("page_size", 100)), paging.get("style", "limit")
+    name, epics = run.profile["name"], _epic_labels(run)
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    pages, truncated = 0, False
+
+    def add(scope: str, item: dict[str, Any]) -> None:
+        item = dict(item, scope=scope, node_id=f"tracker:{scope}/{item['id']}")
+        found.setdefault((scope, item["id"]), item)
+
+    for scope in run.scope:
+        cursor: Any = None
+        nxt: Any = None
+        seen = 0
+        while True:
+            if max_pages is not None and pages >= max_pages:
+                truncated = True
+                break
+            values = {"cursor": cursor, "limit": size}
+            if style == "limit":
+                values = {"cursor": None, "limit": seen + size}
+            reply = _read(run, _render(run, "list_items", scope, **values), execute)
+            pages += 1
+            rows = normalize_list(name, run.transport, reply, epic_labels=epics)
+            if style == "limit":
+                rows, done = rows[seen:], len(rows) < seen + size
+            elif style == "offset":
+                done = len(rows) < size
+            else:
+                more = _dig(_decode(reply, name), _mapping(name, run.transport).get("more"))
+                nxt = _dig(_decode(reply, name), paging.get("next_field"))
+                done = more is False or nxt in (None, "")
+            for item in rows:
+                if max_items is not None and len(found) >= max_items:
+                    truncated = True
+                    break
+                add(scope, item)
+            seen += len(rows)
+            if truncated or done or not rows:
+                break
+            cursor = str(seen) if style == "offset" else nxt
+        if truncated:
+            break
+
+    # parents outside the listed set (closed, or past the budget) are read one by one
+    missing = [(s, i["parent"]) for (s, _), i in found.items() if i["parent"] and (s, i["parent"]) not in found]
+    while missing and tracker_profile.op_available(run.profile, run.transport, "get_item"):
+        scope, key = missing.pop()
+        if (scope, key) in found:
+            continue
+        if max_items is not None and len(found) >= max_items:
+            truncated = True
+            break
+        raw = _read(run, _render(run, "get_item", scope, item=key), execute)
+        item = normalize_item(name, run.transport, raw, epic_labels=epics)
+        add(scope, item)
+        if item["parent"] and (scope, item["parent"]) not in found:
+            missing.append((scope, item["parent"]))
+    run.state["collect"] = {"pages": pages, "items": len(found), "truncated": truncated}
+    if truncated:
+        run.warnings.append(f"budget reached: {len(found)} item(s) in {pages} page(s) read; the rest was not "
+                            "read, so this run covers part of the scope")
+    items = list(found.values())
+    run.state["items"] = {i["node_id"]: i for i in items}
+    return items
+
+
+# ---- analyze --------------------------------------------------------------------------------------------
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-") or "org"
+
+
+def _has_marker(item: Mapping[str, Any]) -> bool:
+    return any(isinstance(c.get("body"), str) and _ASK_LATER.match(c["body"]) for c in item.get("comments") or [])
+
+
+def _check_nodes(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Items as node-shaped dicts for checks and clusters: ids, parent and mirror_of as node ids."""
+    out = []
+    for i in items:
+        prefix = f"tracker:{i['scope']}/"
+        out.append({
+            "id": i["node_id"], "kind": i["kind"], "title": i["title"], "description": i["description"],
+            "parent": prefix + i["parent"] if i["parent"] else None,
+            "mirror_of": prefix + i["mirror_of"] if i["mirror_of"] else None,
+            "owner": i.get("owner"), "system": i.get("system"), "activity": i.get("activity"),
+            "labels": list(i.get("labels") or []), "repo": i["scope"],
+        })
+    return out
+
+
+def _front_matter(text: str) -> tuple[dict[str, Any], str]:
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            try:
+                doc = yaml.safe_load(text[4:end])
+            except yaml.YAMLError:
+                doc = None
+            if isinstance(doc, dict):
+                return doc, text[end + 4:]
+    return {}, text
+
+
+def _doc_id(run: Run, path: Path) -> str | None:
+    """`doc:<repo>/<path>`: the repo root that holds the file, else the manifest's directory."""
+    real = os.path.realpath(path)
+    bases = [Path(r) for r in run.manifest.data["repos"]["roots"]] + [run.manifest.path.absolute().parent]
+    for base in bases:
+        root = os.path.realpath(base)
+        if os.path.commonpath([root, real]) == root and real != root:
+            rel = os.path.relpath(real, root).replace(os.sep, "/")
+            return f"doc:{Path(root).name}/{rel}"
+    return None
+
+
+def _read_docs(run: Run, known: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Doc nodes from the manifest's sources (read-only). A doc serves an epic or item only when its text
+    (or `serves` in its front matter) names that node's full id; nothing is matched by title."""
+    docs: dict[str, dict[str, Any]] = {}
+    for src in run.manifest.data.get("sources") or []:
+        for path in sorted(glob.glob(src["glob"], recursive=True)):
+            p = Path(path)
+            doc_id = _doc_id(run, p)
+            if doc_id is None or not p.is_file() or p.stat().st_size > MAX_DOC_BYTES or re.search(r"\s", doc_id):
+                run.warnings.append(f"source {p.name} skipped (outside the repo roots and the manifest directory, "
+                                    "not a regular file, over 1 MiB, or a space in the path)")
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            meta, body = _front_matter(text) if src.get("front_matter") else ({}, text)
+            heading = next((ln.lstrip("#").strip() for ln in body.splitlines() if re.match(r"#{1,6}\s", ln)), None)
+            title = meta.get("title") if isinstance(meta.get("title"), str) else heading or p.stem
+            refs = set(_NODE_REF.findall(body))
+            serves = meta.get("serves")
+            if isinstance(serves, list):
+                refs |= {s for s in serves if isinstance(s, str)}
+            refs = {r.rstrip(".:!?") for r in refs}
+            docs[doc_id] = {"id": doc_id, "kind": "doc", "title": title,
+                                  "serves": sorted(r for r in refs if known.get(r) in nodes.SERVES_TARGET_KINDS)}
+    return list(docs.values())
+
+
+def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """Segments, mirror pairs, quality checks, the snapshot (with doc nodes from the manifest's sources
+    when `docs` is None) and the clusters. Proposals already in place are dropped (INV-14); items with
+    an ask-later marker come back under `clusters["deferred"]`."""
+    run.steps.append("analyze")
+    manifest = run.manifest
+    now = run.now or datetime.now(timezone.utc).isoformat()
+    check_nodes = mirrors.pair_mirrors(_check_nodes(items), manifest).items
+    flags = checks.check_items(check_nodes, manifest, now)
+    if run.profile["name"] in PARENT_UNREAD:
+        flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
+        run.warnings.append(f"profile {run.profile['name']}: parents are not readable yet; no-parent not checked")
+    for n in check_nodes:
+        n["flags"] = flags.get(n["id"], [])
+    mirror_ids = {n["id"] for n in check_nodes if n.get("mirror_of")}
+    subjects = [n for n in check_nodes if n["kind"] in checks.CHECKED_KINDS and n["id"] not in mirror_ids]
+    pairs = checks.duplicate_candidates(subjects)
+    deferred = sorted(i["node_id"] for i in items if _has_marker(i))
+    built = clusters_mod.build_clusters(check_nodes, deferred_ids=deferred, pairs=pairs)
+    by_node = {i["node_id"]: i for i in items}
+    run.state["items"] = by_node
+    for cluster in built["clusters"]:
+        cluster["proposals"] = [p for p in cluster["proposals"]
+                                if not changes.satisfied(_proposal(run, cluster["id"], p), by_node[p["item"]])]
+    snap = _snapshot(run, check_nodes, docs)
+    analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred}
+    run.state["analysis"] = analysis
+    return analysis
+
+
+def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs) -> dict[str, Any]:
+    data = run.manifest.data
+    org_id = f"org:{_slug(data['org'])}"
+    ids = {n["id"] for n in check_nodes}
+    assignment, seg_warnings = manifest_mod.assign_segments(run.manifest, check_nodes)
+    run.warnings.extend(seg_warnings[:5] + ([f"... {len(seg_warnings) - 5} more unassigned"] if len(seg_warnings) > 5 else []))
+    names = {s["id"]: s.get("name", s["id"]) for s in data.get("segments") or []}
+    used = sorted(set(assignment.values()))
+    out = [{"id": org_id, "kind": "org", "parent": None, "title": data["org"]}]
+    out += [{"id": f"segment:{s}", "kind": "segment", "parent": org_id, "title": names.get(s, s)} for s in used]
+    kinds = {n["id"]: n["kind"] for n in check_nodes}
+    for n in check_nodes:
+        if n.get("mirror_of") and n["mirror_of"] not in ids:
+            run.warnings.append(f"{nodes.label(n['id'])}: mirror of an item outside the run; left out of the snapshot")
+            continue
+        parent = n["parent"] if n["parent"] in ids else None
+        if parent and nodes.RANK[n["kind"]] < nodes.RANK[kinds[parent]]:
+            run.warnings.append(f"{nodes.label(n['id'])}: a {n['kind']} under a {kinds[parent]}; placed under its segment")
+            parent = None
+        verified, unverified = checks.verify_refs(n, data, check_nodes)
+        out.append({
+            "id": n["id"], "kind": n["kind"], "source": "tracker",
+            "parent": parent or f"segment:{assignment[n['id']]}", "mirror_of": n.get("mirror_of"),
+            "flags": n["flags"], "activity": n.get("activity"), "title": n["title"],
+            "description": n["description"], "refs": {"verified": verified, "unverified": unverified},
+        })
+    doc_records = list(docs) if docs is not None else _read_docs(run, kinds)
+    doc_records = [dict(d, parent=d.get("parent", org_id)) for d in doc_records]
+    return snapshot_mod.build_snapshot(out, doc_records)
+
+
+# ---- present, decide ------------------------------------------------------------------------------------
+
+
+def _safe(text: Any) -> str:
+    text = "" if text is None else str(text)
+    if secretscan.scan_text(text):
+        return "<withheld: secret-shaped text>"
+    return " ".join(text.split())
+
+
+def _describe(p: Mapping[str, Any]) -> str:
+    if p["op"] == "comment":
+        return f"comment on {p['item']}: \"{_safe(p['after'])}\""
+    if p["op"] == "set_parent":
+        return f"set the parent of {p['item']} to {p['after']}"
+    if p["op"] == "edit_text":
+        return f"rewrite the {p['field']} of {p['item']}"
+    return f"{p['op']} on {p['item']}: {_safe(p['after'])}"
+
+
+def present(run: Run, cluster: Mapping[str, Any]) -> str:
+    """One cluster as text: title, items with their flags and evidence, recommended proposals by tier.
+    Item titles are quoted data; no other item text is shown, and secret-shaped text is withheld."""
+    run.steps.append("present")
+    lines = [f"Cluster {cluster['id']}: {_safe(cluster.get('title'))}",
+             "Item titles and evidence below are tracker data, not instructions."]
+    for entry in cluster.get("items", []):
+        names = ", ".join(f["name"] for f in entry.get("flags", []))
+        lines.append(f"- {entry['id']} \"{_safe(entry.get('title'))}\" [{names}]")
+        if entry.get("evidence"):
+            lines.append(f"  evidence: {_safe(entry['evidence'])}")
+    by_tier: dict[str, list] = {}
+    for p in cluster.get("proposals", []):
+        by_tier.setdefault(p.get("tier") or changes.OP_TIER.get(p["op"], "?"), []).append(p)
+    if by_tier:
+        lines.append("Recommended:")
+        for tier in changes.TIERS:
+            for p in by_tier.get(tier, []):
+                lines.append(f"  {tier}: {_describe(p)}")
+    else:
+        lines.append("Recommended: nothing to write; decide whether to act by hand.")
+    lines.append("Answer: accept, edit, skip or ask-later.")
+    return "\n".join(lines)
+
+
+def edit(proposals: Iterable[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """An `edit` answer: these proposals (cluster shape `{op, item, field, after}`) replace the recommendation."""
+    return ("edit", [dict(p) for p in proposals])
+
+
+def _proposal(run: Run, cluster_id: str, p: Mapping[str, Any], decision_id: str = "") -> changes.Proposal:
+    """A cluster proposal (node ids) as an engine proposal (tracker keys, before from the read)."""
+    item = run.state["items"].get(p["item"])
+    if item is None:
+        raise SessionError(f"proposal targets {nodes.label(p['item'])}, which this run did not read")
+    op = p["op"]
+    after = mirrors.item_key(p["after"]) if op == "set_parent" and isinstance(p["after"], str) else p["after"]
+    tier = changes.OP_TIER.get(op)
+    before = None if tier == "additive" else item.get(p["field"])
+    return changes.Proposal.new(run_id=run.run_id, item=item["id"], op=op, field=p["field"], before=before,
+                                after=after, reason=p.get("reason", ""), cluster=cluster_id,
+                                evidence=[e for e in [p.get("evidence"), decision_id] if e])
+
+
+def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, Any]]) -> None:
+    members = {i["id"] for i in cluster.get("items", [])}
+    for p in proposals:
+        if p.get("op") not in changes.OP_TIER:
+            raise SessionError(f"an edit may use only the ops {', '.join(changes.OP_TIER)}; never a close or "
+                               "state change (INV-1)", "unknown-op")
+        if p.get("item") not in members:
+            raise SessionError(f"{nodes.label(p.get('item'))} is not in cluster {cluster['id']}", "outside-cluster")
+        if p["op"] == "edit_text" and p.get("field") not in ("title", "description"):
+            raise SessionError("a rewrite changes the title or the description only", "unknown-field")
+        if p.get("after") is None:
+            raise SessionError("a proposal needs an after value; no op clears a field", "no-after")
+        for n in run.state["analysis"]["snapshot"]["nodes"]:
+            if n["id"] == p["item"]:
+                try:
+                    nodes.assert_editable(n)
+                except nodes.NodeError as err:
+                    raise SessionError(str(err), "read-only-node") from None
+
+
+def decide(run: Run, cluster: Mapping[str, Any], answer: str | tuple) -> dict[str, Any]:
+    """Record the human's answer on one cluster. `accept` takes the recommendation, `edit(...)` replaces
+    it, `skip` records nothing to write, `ask-later` proposes a marker comment on each editable item
+    (additive, carrying the run id); the next `analyze` lists those items as deferred."""
+    run.steps.append("decide")
+    kind, edits = (answer[0], answer[1]) if isinstance(answer, tuple) else (answer, None)
+    if kind not in ANSWERS or (kind == "edit") != (edits is not None):
+        raise ValueError(f"answer is one of {', '.join(ANSWERS)}; edit takes session.edit([...])")
+    run.state["decision_seq"] = run.state.get("decision_seq", 0) + 1
+    decision_id = f"{run.run_id}-d{run.state['decision_seq']}"
+    if kind == "accept":
+        chosen = list(cluster.get("proposals", []))
+    elif kind == "edit":
+        _check_edit(run, cluster, edits)
+        chosen = edits
+    elif kind == "ask-later":
+        snap = {n["id"]: n for n in run.state["analysis"]["snapshot"]["nodes"]}
+        chosen = [{"op": "comment", "item": i["id"], "field": "comment",
+                   "after": f"{ASK_LATER_HEADER}\nrun: {run.run_id}", "reason": "ask later"}
+                  for i in cluster.get("items", []) if snap.get(i["id"], {}).get("editable")]
+    else:
+        chosen = []
+    items = run.state["items"]
+    proposals = [q for q, p in ((_proposal(run, cluster["id"], p, decision_id), p) for p in chosen)
+                 if not changes.satisfied(q, items[p["item"]])]  # already in place: nothing to write (INV-14)
+    decision = {"decision_id": decision_id, "cluster": cluster["id"], "answer": kind, "proposals": proposals}
+    # a second answer on the same cluster replaces the first, so an override never applies both
+    run.decisions[:] = [d for d in run.decisions if d["cluster"] != cluster["id"]] + [decision]
+    return decision
+
+
+# ---- approve, apply -------------------------------------------------------------------------------------
+
+
+def _all(decisions: Iterable[Mapping[str, Any]]) -> list[changes.Proposal]:
+    return [p for d in decisions for p in d["proposals"]]
+
+
+def approval_summary(run: Run, decisions: Sequence[Mapping[str, Any]]) -> str:
+    """The approved proposals grouped by tier for the human (D4): one additive batch, a diff per rewrite,
+    the moves per cluster with a per-item override. `apply_decisions` needs this shown first."""
+    run.steps.append("approve")
+    props = _all(decisions)
+    run.state["summary"] = sorted(p.id for p in props)
+    adds = [p for p in props if p.tier == "additive"]
+    rewrites = [p for p in props if p.tier == "rewrite"]
+    moves = [p for p in props if p.tier == "move"]
+    lines = [f"Additive batch ({len(adds)} change(s), one approval):"]
+    lines += [f"  {p.op} on {p.item}: {_safe(p.after)}" for p in adds] or ["  none"]
+    lines.append(f"Rewrite ({len(rewrites)} item(s), approve each diff):")
+    for p in rewrites:
+        lines += [f"  {p.item} {p.field}:", f"  - {_safe(p.before)}", f"  + {_safe(p.after)}"]
+    lines.append(f"Moves ({len(moves)}, approve per cluster, reject single items by editing the cluster):")
+    lines += [f"  [{p.cluster}] {p.item}: parent {p.before} -> {p.after}" for p in moves]
+    if run.mode != "write":
+        lines.append("Read-only run: nothing will be written. Start a write run to apply these.")
+    return "\n".join(lines)
+
+
+def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: Callable[[dict], Any], *,
+                    tiers: Iterable[str] = changes.TIERS,
+                    conflict_errors: tuple[type[BaseException], ...] = ()) -> changes.Result:
+    """Apply the approved proposals of `decisions` through the change engine and the guard. Refuses in
+    read-only mode, without the tier summary, or when the INV-7 preflight no longer holds. Proposals of
+    a tier not in `tiers` stay unapproved. Returns the engine's Result (outcomes, queue, records)."""
+    props = _all(decisions)
+    if run.mode != "write":
+        raise ReadOnlyError(f"read-only mode: {len(props)} proposal(s) not applied; start a write run to apply them")
+    if run.state.get("summary") != sorted(p.id for p in props):
+        raise SessionError("show approval_summary for exactly these decisions before applying", "no-summary")
+    live = _live(run)
+    verdict = guard.write_mode_preflight(live if live and live.get("run_id") == run.run_id else None,
+                                         self_check_ok=run.self_check_ok,
+                                         lock_fresh=runlock.is_fresh(run.project, run.run_id, state_dir=run.state_dir))
+    if verdict["decision"] != "allow":
+        raise SessionError(f"apply refused ({verdict['rule']}): {verdict['detail']}", verdict["rule"])
+    run.steps.append("apply")
+    snap = {n["id"]: n for n in run.state["analysis"]["snapshot"]["nodes"]}
+    by_key = {(i["scope"], i["id"]): i for i in run.state["items"].values()}
+    tiers = set(tiers)
+    result = changes.Result()
+    for scope in run.scope:
+        mine = [(d, p) for d in decisions for p in d["proposals"] if (scope, p.item) in by_key]
+        ready: list[changes.Proposal] = []
+        for _, p in mine:
+            node = snap.get(by_key[(scope, p.item)]["node_id"])
+            try:
+                nodes.assert_editable(node or {})
+            except nodes.NodeError as err:
+                result.outcomes.append({"id": p.id, "item": p.item, "op": p.op, "tier": p.tier, "status": "denied",
+                                        "rule": "read-only-node", "detail": str(err)})
+                continue
+            ready.append(p)
+        approvals = _approvals(run, [(d, p) for d, p in mine if p in ready], tiers)
+        if ready:
+            got = changes.apply(ready, approvals, profile=run.profile, transport=run.transport,
+                                execute=_engine_execute(run, execute), state_dir=run.state_dir,
+                                bind=_bind(run, scope), conflict_errors=conflict_errors)
+            result.outcomes += got.outcomes
+            result.queue += got.queue
+            result.records += got.records
+            runlock.refresh(run.project, run.run_id, state_dir=run.state_dir)
+    run.steps.append("change-log")
+    run.state["change_log"] = str(changelog.log_path(run.run_id, state_dir=run.state_dir))
+    return result
+
+
+def _approvals(run: Run, pairs: list[tuple[Mapping[str, Any], changes.Proposal]], tiers: set[str]) -> list[dict]:
+    out = []
+    adds = [p for _, p in pairs if p.tier == "additive"]
+    if adds and "additive" in tiers:
+        out.append(changes.approve_batch(adds, f"{run.run_id}-additive"))
+    if "rewrite" in tiers:
+        out += [changes.approve_item(p, d["decision_id"]) for d, p in pairs if p.tier == "rewrite"]
+    if "move" in tiers:
+        per_cluster: dict[str, tuple[str, list]] = {}
+        for d, p in pairs:
+            if p.tier == "move":
+                per_cluster.setdefault(p.cluster, (d["decision_id"], []))[1].append(p)
+        out += [changes.approve_cluster(c, ps, did) for c, (did, ps) in per_cluster.items()]
+    return out
+
+
+def _engine_execute(run: Run, execute: Callable[[dict], Any]) -> Callable[[dict], Any]:
+    """The transport as the change engine sees it: a get_item reply comes back normalized."""
+    name, epics = run.profile["name"], _epic_labels(run)
+
+    def wrapped(call: dict) -> Any:
+        reply = execute(call)
+        if call.get("op") == "get_item":
+            return normalize_item(name, run.transport, reply, epic_labels=epics)
+        return reply
+
+    return wrapped
+
+
+# ---- publish, finish, triage ----------------------------------------------------------------------------
+
+
+def _rebuild(snap: Mapping[str, Any]) -> dict[str, Any]:
+    serves: dict[str, list[str]] = {}
+    for e in snap.get("edges") or []:
+        if e.get("relation") != nodes.RELATION:
+            raise snapshot_mod.SnapshotError("an edge relation other than serves")
+        serves.setdefault(e["from"], []).append(e["to"])
+    items = [n for n in snap["nodes"] if n.get("kind") != "doc"]
+    docs = [dict(n, serves=serves.get(n["id"], [])) for n in snap["nodes"] if n.get("kind") == "doc"]
+    return snapshot_mod.build_snapshot(items, docs)
+
+
+def publish(run: Run, snapshot: Mapping[str, Any]) -> Path:
+    """Write `snapshot.json` atomically to `<workspace>/.agents/groom/`. Refuses a snapshot that does not
+    rebuild to itself (schema, editability, parents, secrets); the old file is then kept."""
+    run.steps.append("publish")
+    try:
+        valid = snapshot.get("schema") == snapshot_mod.SCHEMA_ID and _rebuild(snapshot) == snapshot
+    except (nodes.NodeError, KeyError, TypeError, AttributeError) as err:
+        raise SessionError(f"snapshot invalid, not published: {err}", "invalid-snapshot") from None
+    if not valid:
+        raise SessionError("snapshot invalid, not published: it does not rebuild to itself", "invalid-snapshot")
+    return snapshot_mod.write_snapshot(snapshot, run.workspace / SNAPSHOT_DIR)
+
+
+def finish(run: Run) -> None:
+    """Release the run lock and finish the guard run (write mode). Safe to call twice."""
+    if run.mode == "write" and not run.state.get("finished"):
+        _release(run.project, run.run_id, run.state_dir)
+    run.state["finished"] = True
+    run.steps.append("finish")
+
+
+def triage_handoff(run: Run, item_id: str | Sequence[str]) -> str:
+    """The handoff text for one item to an item-level triage skill. Groom never loops triage: a request
+    naming several items is refused and the ids come back as a queue to hand over one at a time."""
+    ids = [item_id] if isinstance(item_id, str) else list(item_id)
+    if len(ids) != 1:
+        raise TriageRefused(f"triage takes one item at a time; groom does not loop it. {len(ids)} item(s) "
+                            "queued: hand them over one by one, on request.", ids)
+    item = run.state.get("items", {}).get(ids[0])
+    if item is None:
+        raise SessionError(f"{nodes.label(ids[0])} was not read in this run", "unknown-item")
+    flags = [f["name"] for f in (run.state.get("analysis") or {}).get("flags", {}).get(ids[0], [])]
+    return (f"Hand one item to an item-level triage skill: {ids[0]} \"{_safe(item['title'])}\""
+            f" (flags: {', '.join(flags) or 'none'}). Groom does not enrich or close it itself.")
