@@ -472,6 +472,45 @@ def test_case_insensitive_tag_and_attribute_sanitization() -> None:
     assert "javascript" not in sanitized.lower()
 
 
+def test_case_insensitive_href_and_style_sanitization() -> None:
+    """Case-variant HREF/XLINK:HREF on <a>, ONCLICK, and STYLE on <rect> are sanitized."""
+    # 1. <a HREF="javascript:alert(1)"><text>x</text></a> -> stripped
+    svg_a_href = '<svg xmlns="http://www.w3.org/2000/svg"><a HREF="javascript:alert(1)"><text>x</text></a></svg>'
+    sanitized_a = sanitize_d2_svg(svg_a_href)
+    assert "javascript" not in sanitized_a.lower()
+    assert "href" not in sanitized_a.lower()
+    assert "<text>x</text>" in sanitized_a
+
+    # 2. <a XLINK:HREF="javascript:alert(2)"><text>x</text></a> -> stripped
+    svg_xlink = (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'xmlns:XLINK="http://www.w3.org/1999/xlink"><a XLINK:HREF="javascript:alert(2)"><text>x</text></a></svg>'
+    )
+    sanitized_xlink = sanitize_d2_svg(svg_xlink)
+    assert "javascript" not in sanitized_xlink.lower()
+    assert "alert(2)" not in sanitized_xlink
+    assert "href" not in sanitized_xlink.lower()
+
+    # 3. <a HrEf="https://example.com/doc"><text>ok</text></a> -> canonical lowercase href + rel="noopener noreferrer"
+    svg_href_ok = '<svg xmlns="http://www.w3.org/2000/svg"><a HrEf="https://example.com/doc"><text>ok</text></a></svg>'
+    sanitized_ok = sanitize_d2_svg(svg_href_ok)
+    assert 'href="https://example.com/doc"' in sanitized_ok
+    assert 'rel="noopener noreferrer"' in sanitized_ok
+    assert "HrEf" not in sanitized_ok
+
+    # 4. <rect ONCLICK="alert(1)" STYLE="background:url(https://evil.example/x.png)"/> -> stripped
+    svg_rect = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<rect ONCLICK="alert(1)" STYLE="background:url(https://evil.example/x.png)"/>'
+        '</svg>'
+    )
+    sanitized_rect = sanitize_d2_svg(svg_rect)
+    assert "onclick" not in sanitized_rect.lower()
+    assert "alert" not in sanitized_rect
+    assert "evil.example" not in sanitized_rect
+    assert "style" not in sanitized_rect.lower()
+
+
 def test_empty_bundle_raises_viewer_error() -> None:
     """render_viewer_html raises ViewerError when bundle has no boards."""
     bundle = BoardBundle(

@@ -136,17 +136,21 @@ JAVASCRIPT_RE = re.compile(r"javascript:", re.IGNORECASE)
 def _local_tag(tag: str) -> str:
     if "}" in tag:
         return tag.rsplit("}", 1)[1].lower()
+    if ":" in tag:
+        return tag.rsplit(":", 1)[1].lower()
     return tag.lower()
 
 
 def _local_attr(attr: str) -> str:
     if "}" in attr:
         return attr.rsplit("}", 1)[1].lower()
+    if ":" in attr:
+        return attr.rsplit(":", 1)[1].lower()
     return attr.lower()
 
 
-def _is_safe_a_href(val: str) -> bool:
-    """Validate <a> href against allowed schemes and repo-relative paths."""
+def _is_safe_link(val: str) -> bool:
+    """Validate link href against allowed schemes and repo-relative paths."""
     if not val or not isinstance(val, str):
         return False
     val = val.strip()
@@ -180,6 +184,9 @@ def _is_safe_a_href(val: str) -> bool:
             return False
         return True
     return False
+
+
+_is_safe_a_href = _is_safe_link
 
 
 def _sanitize_css_text(css: str) -> str:
@@ -241,14 +248,16 @@ def sanitize_d2_svg(svg_text: str) -> str:
                         elem.text = (elem.text or "") + child.tail
                 elem.remove(child)
             elif ltag == "image":
-                # Validate image href
-                href_val = (
-                    child.attrib.get("href")
-                    or child.attrib.get("{http://www.w3.org/1999/xlink}href")
-                    or child.attrib.get("xlink:href")
-                    or ""
-                ).strip()
-                if not DATA_IMAGE_RE.match(href_val):
+                # Validate image href (case- and namespace-insensitive)
+                href_candidates: list[str] = []
+                for k, v in list(child.attrib.items()):
+                    if _local_attr(k).lower() == "href":
+                        val = v.strip()
+                        if val:
+                            href_candidates.append(val)
+                        del child.attrib[k]
+
+                if not href_candidates or not all(DATA_IMAGE_RE.match(h) for h in href_candidates):
                     # Disallowed or external image -> remove element completely
                     if child.tail:
                         idx = list(elem).index(child)
@@ -259,47 +268,76 @@ def sanitize_d2_svg(svg_text: str) -> str:
                             elem.text = (elem.text or "") + child.tail
                     elem.remove(child)
                 else:
+                    child.attrib["href"] = href_candidates[0]
                     clean_elem(child)
             else:
                 clean_elem(child)
 
         # Clean element attributes
         ltag = _local_tag(elem.tag)
-        for attr in list(elem.attrib):
-            lattr = _local_attr(attr)
-            val = elem.attrib[attr].strip()
+        for attr, raw_val in list(elem.attrib.items()):
+            lattr = _local_attr(attr).lower()
+            val = raw_val.strip()
 
             # Event handlers (e.g. onclick, onload, onerror)
             if lattr.startswith("on") or attr.lower().startswith("on"):
                 del elem.attrib[attr]
                 continue
 
-            # Inline style attribute
+            # Dangerous navigation/form target attributes
+            if lattr in ("action", "formaction", "src", "data"):
+                del elem.attrib[attr]
+                continue
+
+            # Inline style attribute: remove raw attribute and re-attach sanitized lowercase
             if lattr == "style":
-                sanitized_style = _sanitize_css_text(val)
-                elem.attrib[attr] = sanitized_style
+                del elem.attrib[attr]
+                sanitized_style = _sanitize_css_text(val).strip()
+                cleaned_style = re.sub(
+                    r"[\w\-]+\s*:\s*(?:;|\s*$)", "", sanitized_style
+                ).strip().strip(";")
+                if cleaned_style:
+                    elem.attrib["style"] = cleaned_style
+                continue
+
+            # Disallow href on elements other than <a>, <image>, and <use>
+            if lattr == "href" and ltag not in ("a", "image", "use"):
+                del elem.attrib[attr]
+                continue
 
         # Link safety on <a> tags
         if ltag == "a":
-            href_val = None
-            for k in ("href", "{http://www.w3.org/1999/xlink}href", "xlink:href"):
-                if k in elem.attrib:
-                    href_val = elem.attrib[k].strip()
-                    break
+            href_candidates: list[str] = []
+            for k, v in list(elem.attrib.items()):
+                if _local_attr(k).lower() == "href":
+                    val = v.strip()
+                    if val:
+                        href_candidates.append(val)
+                    del elem.attrib[k]
+                elif _local_attr(k).lower() == "rel":
+                    del elem.attrib[k]
 
-            if href_val is not None:
-                if _is_safe_a_href(href_val):
+            if href_candidates:
+                if all(_is_safe_link(h) for h in href_candidates):
+                    elem.attrib["href"] = href_candidates[0]
                     elem.attrib["rel"] = "noopener noreferrer"
-                else:
-                    # Strip unsafe href from <a> tag
-                    for k in (
-                        "href",
-                        "{http://www.w3.org/1999/xlink}href",
-                        "xlink:href",
-                        "rel",
-                    ):
-                        if k in elem.attrib:
-                            del elem.attrib[k]
+
+        # Reference safety on <use> tags
+        if ltag == "use":
+            use_candidates: list[str] = []
+            for k, v in list(elem.attrib.items()):
+                if _local_attr(k).lower() == "href":
+                    val = v.strip()
+                    if val:
+                        use_candidates.append(val)
+                    del elem.attrib[k]
+
+            if use_candidates:
+                if all(
+                    u.startswith("#") and not any(c in u for c in "\x00\r\n\t <>\'\"")
+                    for u in use_candidates
+                ):
+                    elem.attrib["href"] = use_candidates[0]
 
         # Style safety on <style> elements
         if ltag == "style" and elem.text:
