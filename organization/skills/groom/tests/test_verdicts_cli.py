@@ -314,3 +314,21 @@ def test_a_dismissal_in_a_write_run_writes_nothing_and_the_rerun_stays_quiet(cap
     assert target not in cluster_items(again, "stale-batch")
     assert set(gh.verbs()) <= {"issue list", "issue view"}
     cli(capsys, "finish")
+
+
+def test_a_dismissal_late_in_a_read_only_run_is_not_refused_as_secret_shaped(capsys, gh, monkeypatch):
+    """`ro-<stamp>-<hex>-d10` is one 32-character run that the opaque-run rule flags for some hex values. The
+    record keeps the decision as `d<seq>` only, because the run id is already a field of it."""
+    import session
+    unlucky = "ro-20261201T120000Z-c6d07ef7"
+    assert secretscan.scan_text(f"{unlucky}-d10") == ["opaque-run"]  # the premise: the long form would be refused
+    monkeypatch.setattr(session, "_new_run_id", lambda mode: unlucky)
+    doc = start(capsys)
+    batch = stale_batch(doc)
+    for _ in range(9):
+        assert cli(capsys, "decide", batch["n"], "skip")[0] == 0
+    code, out, err = cli_json(capsys, "decide", batch["n"], "dismiss", "--item", batch["items"][0])
+    assert code == 0, err
+    (rec,) = verdicts.load(Path(".agents") / "groom").active()
+    assert rec["decision"] == "d10" and rec["run"] == unlucky
+    assert secretscan.scan_text(VERDICT_FILE.read_text(encoding="utf-8")) == []

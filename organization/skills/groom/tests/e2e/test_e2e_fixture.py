@@ -99,6 +99,7 @@ BASELINE_CLUSTERS = {
     "queue": 60, "stale-batch": 150, "unclear": 60,
 }
 
+ORPHAN_HOMES = ("orphans", "needs-epic", "needs-epic-single")
 SEEN_TRACKERS: list[ft.FakeTracker] = []
 SEEN_GH: list[tl.FakeGh] = []
 
@@ -1016,7 +1017,8 @@ def eval_scores(analysis, doc) -> tuple[dict, dict]:
     cl = analysis["clusters"]
     counts: Counter = Counter()
     for c in cl["clusters"]:
-        counts[c["type"]] += len(c["items"])
+        # an orphan is placed in one of three clusters now (a move, a group that needs an epic, a lone one)
+        counts["orphans" if c["type"] in ORPHAN_HOMES else c["type"]] += len(c["items"])
     counts["duplicate-sets"] = sum(1 for c in cl["clusters"] if c["type"] == "duplicate-set")
     counts["queue"] = len(cl["queue"])
     counts["mirror-pairs"] = sum(len(x["items"]) for x in cl["informational"])
@@ -1036,6 +1038,12 @@ def test_f_eval_meets_the_recorded_baseline(ro):
         assert p >= bp and r >= br, (n, p, r)
     assert counts == BASELINE_CLUSTERS
     assert BASELINE_CLUSTERS == doc["expected"]["clusters"]  # the baseline is what the generator planted
+    # the planted orphans cite no one and are cited by no one: each is a group of one, none has an epic to move under
+    homes = Counter()
+    for c in ro.analysis["clusters"]["clusters"]:
+        if c["type"] in ORPHAN_HOMES:
+            homes[c["type"]] += len(c["items"])
+    assert dict(homes) == {"needs-epic-single": BASELINE_CLUSTERS["orphans"]}
 
 
 def test_g_analyze_and_clusters_on_2000_items_stay_under_the_bound(ro):

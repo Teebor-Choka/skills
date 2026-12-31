@@ -944,7 +944,9 @@ def dismiss(items: Iterable[str] | None = None) -> tuple[str, list[str] | None]:
 
 def _dismissals(run: Run, cluster: Mapping[str, Any], wanted: list[str] | None, decision_id: str) -> list[dict[str, Any]]:
     """One verdict record per chosen item of the cluster. A stale batch gets `stale` verdicts (still active),
-    every other cluster `proposal` verdicts, keyed by the fingerprint the cluster computed for the item."""
+    every other cluster `proposal` verdicts, keyed by the fingerprint the cluster computed for the item. The
+    record keeps the decision as `d<seq>`: the run id is its own field, and `ro-<stamp>-<hex>-d10` is one run
+    of 32 characters that the secret scan's opaque-run rule flags for some hex values."""
     entries = {i["id"]: i for i in cluster.get("items", [])}
     if wanted is not None and not wanted:
         raise SessionError("dismiss names no item; leave --item out to dismiss the whole cluster", "no-item")
@@ -963,7 +965,7 @@ def _dismissals(run: Run, cluster: Mapping[str, Any], wanted: list[str] | None, 
         out.append(verdicts.make_record(
             item=node_id, kind=kind, cluster=cluster["type"], fingerprint=fingerprints[node_id],
             flags=[f["name"] for f in entries[node_id].get("flags", [])], content=verdicts.content_hash(item),
-            activity=item.get("activity"), run=run.run_id, decision=decision_id, at=at))
+            activity=item.get("activity"), run=run.run_id, decision=decision_id.rsplit("-", 1)[-1], at=at))
     return out
 
 
