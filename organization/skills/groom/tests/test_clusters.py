@@ -125,7 +125,7 @@ def test_order_is_by_items_affected_descending():
     result = build(items, page_size=50)
     assert [(c["type"], len(c["items"])) for c in result["clusters"]] == [
         ("stale-batch", 12),
-        ("orphans", 5),
+        ("needs-epic-single", 5),  # orphans nothing references: one group of one each
         ("unclear", 3),
     ]
 
@@ -288,7 +288,7 @@ def test_unclear_outside_an_epic_and_unclear_outranks_orphans():
 def test_no_parent_alone_is_an_orphan_and_no_owner_alone_is_queued():
     items = [node(1, ["no-parent"], parent=None), node(2, ["no-owner"], parent=PROJECT)]
     result = build(items)
-    assert [(c["type"], item_ids(c)) for c in result["clusters"]] == [("orphans", [nid(1)])]
+    assert [(c["type"], item_ids(c)) for c in result["clusters"]] == [("needs-epic-single", [nid(1)])]
     assert [q["id"] for q in result["queue"]] == [nid(2)]
 
 
@@ -613,7 +613,7 @@ def test_a_mirror_epic_in_the_same_scope_is_never_an_orphan_candidate():
     """Kills `orphan candidates include mirrors`: a synced copy is read-only, never a parent to attach to."""
     mirror_epic = dict(epic(f"{SCOPE}/ENG-3"), mirror_of=EPIC)
     result = build([node(1, ["no-parent"], parent=None), mirror_epic], parent_hints={nid(1): f"{SCOPE}/ENG-3"})
-    (orphans,) = by_type(result, "orphans")
+    (orphans,) = by_type(result, "needs-epic-single")  # the hint is refused, so nothing moves it
     assert f"{SCOPE}/ENG-3" not in orphans["candidates"][nid(1)]
     assert orphans["candidates"][nid(1)] == [EPIC, EPIC_B, PROJECT] and orphans["proposals"] == []
 
@@ -630,3 +630,347 @@ def test_unknown_freshness_is_a_flag_but_never_a_stale_cluster():
     assert nid(1) not in [i for c in result["clusters"] if c["type"] == "stale-batch" for i in item_ids(c)]
     carried = build([unknown, measured], stale_carried=[nid(1)])  # groom already called it stale
     assert item_ids(by_type(carried, "stale-batch")[0]) == [nid(1), nid(2)]
+
+
+# ---- dismissed items (a human verdict, see verdicts.py) ---------------------------------------------------
+
+
+def fingerprint_of(result, ctype, item_id):
+    (cluster,) = [c for c in by_type(result, ctype) if item_id in item_ids(c)]
+    return cluster["fingerprints"][item_id]
+
+
+def test_every_cluster_item_has_a_fingerprint_that_is_stable_across_builds_and_input_order():
+    items = all_flag_fixture()
+    a = build(items, pairs=FIXTURE_PAIRS)
+    b = build(list(reversed(items)), pairs=FIXTURE_PAIRS)
+    for cluster in a["clusters"]:
+        assert set(cluster["fingerprints"]) == set(item_ids(cluster))
+        assert all(isinstance(f, str) and len(f) == 16 for f in cluster["fingerprints"].values())
+    assert {c["id"]: c["fingerprints"] for c in a["clusters"]} == {c["id"]: c["fingerprints"] for c in b["clusters"]}
+
+
+def test_a_fingerprint_follows_the_proposal_not_the_run():
+    one = build([node(i, ["duplicate-candidate"]) for i in (1, 2)], pairs=[{"a": nid(1), "b": nid(2), "score": 0.9}])
+    three = build([node(i, ["duplicate-candidate"]) for i in (1, 2, 3)],
+                  pairs=[{"a": nid(1), "b": nid(2), "score": 0.9}, {"a": nid(2), "b": nid(3), "score": 0.9}])
+    # item 1 is told about different partners, so a "no" to the first proposal is not a "no" to the second
+    assert fingerprint_of(one, "duplicate-set", nid(1)) != fingerprint_of(three, "duplicate-set", nid(1))
+    assert fingerprint_of(one, "duplicate-set", nid(1)) == fingerprint_of(one, "duplicate-set", nid(1))
+
+
+def test_a_dismissed_item_leaves_its_cluster_and_is_listed_under_dismissed():
+    items = [node(i, ["stale"]) for i in (1, 2, 3)]
+    full = build(items)
+    fp = fingerprint_of(full, "stale-batch", nid(2))
+    result = build(items, dismissed={nid(2): {fp}})
+    (batch,) = by_type(result, "stale-batch")
+    assert item_ids(batch) == [nid(1), nid(3)] and {p["item"] for p in batch["proposals"]} == {nid(1), nid(3)}
+    assert set(batch["fingerprints"]) == {nid(1), nid(3)}
+    assert [d["id"] for d in result["dismissed"]] == [nid(2)]
+    assert result["dismissed"][0]["fingerprint"] == fp and result["dismissed"][0]["cluster"] == "stale-batch"
+    assert nid(2) not in homes(result)
+
+
+def test_a_verdict_for_another_proposal_does_not_hide_the_item():
+    items = [node(i, ["stale"]) for i in (1, 2)]
+    result = build(items, dismissed={nid(1): {"0" * 16}})
+    assert item_ids(by_type(result, "stale-batch")[0]) == [nid(1), nid(2)] and result["dismissed"] == []
+
+
+def test_a_cluster_whose_items_are_all_dismissed_disappears_and_the_run_has_nothing_to_groom():
+    items = [node(i, ["no-acceptance"], parent=PROJECT) for i in (1, 2)]
+    full = build(items)
+    dismissed = {i: {fingerprint_of(full, "unclear", i)} for i in (nid(1), nid(2))}
+    result = build(items, dismissed=dismissed)
+    assert result["clusters"] == [] and result["pages"] == []
+    assert result["status"] == "nothing_to_groom" and "2 dismissed" in result["message"]
+    assert len(result["dismissed"]) == 2
+
+
+def test_dismissing_an_item_does_not_break_up_its_duplicate_set():
+    items = [node(i, ["duplicate-candidate"]) for i in (1, 2, 3)]
+    pairs = [{"a": nid(1), "b": nid(2), "score": 0.9}, {"a": nid(2), "b": nid(3), "score": 0.9}]
+    fp = fingerprint_of(build(items, pairs=pairs), "duplicate-set", nid(3))
+    result = build(items, pairs=pairs, dismissed={nid(3): {fp}})
+    (dup,) = by_type(result, "duplicate-set")
+    assert item_ids(dup) == [nid(1), nid(2)]
+    assert all(nid(3) in p["after"] for p in dup["proposals"] if p["item"] == nid(2))  # the set is still the set
+
+
+def test_dismissed_items_are_removed_before_a_cluster_is_split_into_pages():
+    items = [node(n, ["stale"]) for n in range(1, 7)]
+    full = build(items, page_size=2)
+    dismissed = {nid(n): {fingerprint_of(full, "stale-batch", nid(n))} for n in (1, 2)}
+    result = build(items, page_size=2, dismissed=dismissed)
+    parts = by_type(result, "stale-batch")
+    assert [item_ids(p) for p in parts] == [[nid(3), nid(4)], [nid(5), nid(6)]]
+    assert [p["part"] for p in parts] == [{"index": 1, "of": 2}, {"index": 2, "of": 2}]
+    assert all(set(p["fingerprints"]) == set(item_ids(p)) for p in parts)
+
+
+def test_dismissed_output_is_deterministic_and_the_input_is_not_mutated():
+    items = [node(i, ["stale"]) for i in (3, 1, 2)]
+    fp = fingerprint_of(build(items), "stale-batch", nid(2))
+    dismissed = {nid(2): {fp}}
+    snapshot = copy.deepcopy(items)
+    a = dump(build(items, dismissed=dismissed))
+    assert a == dump(build(list(reversed(items)), dismissed=dismissed))
+    assert items == snapshot and dismissed == {nid(2): {fp}}
+
+
+def test_an_item_that_is_deferred_or_mirrored_is_never_listed_as_dismissed():
+    result = build([node(1, ["stale"]), node(2, ["stale"])], deferred_ids=[nid(1)], dismissed={nid(1): {"f" * 16}})
+    assert result["dismissed"] == [] and [d["id"] for d in result["deferred"]] == [nid(1)]
+
+
+# ---- orphans: grouping by the issue references items cite ---------------------------------------------------
+#
+# `refs` is `{node id: [node ids it cites]}`, read from descriptions by `issue_refs.py`; clusters.py never
+# reads text. Components are taken over all open, non-mirror items and epics, flagged or not.
+
+
+def orphan(n, **extra):
+    return node(n, ["no-parent"], parent=None, **extra)
+
+
+def refs_of(*pairs):
+    out: dict[str, list[str]] = {}
+    for a, b in pairs:
+        out.setdefault(a, []).append(b)
+    return out
+
+
+def moves(result):
+    return [(p["item"], p["after"]) for p in every_proposal(result) if p["op"] == "set_parent"]
+
+
+def test_a_component_that_cites_an_epic_moves_every_orphan_member_under_it():
+    items = [orphan(1), orphan(2), orphan(3)]
+    refs = refs_of((nid(1), nid(2)), (nid(2), EPIC), (nid(3), nid(1)))
+    result = build(items, refs=refs)
+    assert sorted(moves(result)) == [(nid(1), EPIC), (nid(2), EPIC), (nid(3), EPIC)]
+    (cluster,) = result["clusters"]
+    assert cluster["type"] == "orphans"
+    for p in cluster["proposals"]:
+        assert (p["op"], p["field"], p["tier"]) == ("set_parent", "parent", "move") and EPIC in p["evidence"]
+
+
+def test_an_epic_that_cites_its_members_is_in_the_component_and_gets_them():
+    items = [orphan(1), orphan(2)]
+    result = build(items, refs=refs_of((EPIC, nid(1)), (EPIC, nid(2))))
+    assert sorted(moves(result)) == [(nid(1), EPIC), (nid(2), EPIC)]
+
+
+def test_a_component_with_no_epic_is_a_needs_epic_group_with_no_proposal():
+    items = [orphan(1, title="Wrapper"), orphan(2, title="Child A"), orphan(3, title="Child B")]
+    result = build(items, refs=refs_of((nid(2), nid(1)), (nid(3), nid(1))))
+    (group,) = result["clusters"]
+    assert group["type"] == "needs-epic" and group["id"] == f"needs-epic:{nid(1)}"
+    assert item_ids(group) == [nid(1), nid(2), nid(3)] and group["proposals"] == [] and moves(result) == []
+    assert group["suggested_epic"] == {"from": nid(1), "title": "Wrapper"}  # cited twice, the others never
+    assert "groom cannot create" in group["note"] and "epic" in group["note"]
+    assert group["actionable"] is True and set(group["fingerprints"]) == set(item_ids(group))
+
+
+def test_the_most_cited_member_names_the_epic_and_ties_go_to_the_smallest_id():
+    items = [orphan(1, title="First"), orphan(2, title="Second")]
+    result = build(items, refs=refs_of((nid(1), nid(2)), (nid(2), nid(1))))
+    assert by_type(result, "needs-epic")[0]["suggested_epic"]["from"] == nid(1)
+    chain = build([orphan(i, title=f"T{i}") for i in (1, 2, 3)], refs=refs_of((nid(1), nid(2)), (nid(3), nid(2))))
+    assert by_type(chain, "needs-epic")[0]["suggested_epic"] == {"from": nid(2), "title": "T2"}
+
+
+def test_a_lone_orphan_is_its_own_group_of_one_in_one_single_cluster():
+    result = build([orphan(1), orphan(2), orphan(3)])
+    (single,) = result["clusters"]
+    assert single["type"] == "needs-epic-single" and item_ids(single) == [nid(1), nid(2), nid(3)]
+    assert single["proposals"] == [] and "groom cannot create" in single["note"] and "suggested_epic" not in single
+
+
+def test_lone_orphans_and_a_needs_epic_group_are_split_by_page_size():
+    singles = build([orphan(i) for i in range(1, 6)], page_size=2)
+    assert [item_ids(c) for c in by_type(singles, "needs-epic-single")] == [[nid(1), nid(2)], [nid(3), nid(4)], [nid(5)]]
+    members = [orphan(i) for i in range(10, 15)]
+    refs = refs_of(*[(nid(i), nid(10)) for i in range(11, 15)])
+    group = build(members, page_size=2, refs=refs)
+    assert [len(c["items"]) for c in by_type(group, "needs-epic")] == [2, 2, 1]  # split like the others
+
+
+def test_a_cycle_is_one_component():
+    items = [orphan(i) for i in (1, 2, 3)]
+    ring = refs_of((nid(1), nid(2)), (nid(2), nid(3)), (nid(3), nid(1)))
+    (group,) = build(items, refs=ring)["clusters"]
+    assert group["type"] == "needs-epic" and len(group["items"]) == 3
+    assert sorted(moves(build(items, refs=dict(ring, **{nid(3): [nid(1), EPIC]})))) == [(nid(i), EPIC) for i in (1, 2, 3)]
+
+
+def test_a_reference_to_an_item_that_is_not_in_the_run_connects_nothing():
+    """Closed items and items past the budget are not passed in, so they neither join nor bridge."""
+    gone = f"{SCOPE}/ENG-999"
+    result = build([orphan(1), orphan(2)], refs=refs_of((nid(1), gone), (nid(2), gone)))
+    (single,) = result["clusters"]
+    assert single["type"] == "needs-epic-single" and item_ids(single) == [nid(1), nid(2)]
+
+
+def test_a_parented_item_can_bridge_two_orphans_and_is_shown_as_related_but_is_not_a_member():
+    bridge = node(2, [], parent=PROJECT)
+    result = build([orphan(1), bridge, orphan(3)], refs=refs_of((nid(1), nid(2)), (nid(3), nid(2))))
+    (group,) = result["clusters"]
+    assert group["type"] == "needs-epic" and item_ids(group) == [nid(1), nid(3)]
+    assert group["related"] == [nid(2)] and moves(result) == []
+
+
+def test_an_epic_in_another_scope_cannot_be_the_target_and_says_so():
+    other_epic = {"id": "tracker:other-team/ENG-7", "kind": "epic", "parent": None, "source": "tracker", "flags": []}
+    result = build([orphan(1), other_epic], refs=refs_of((nid(1), other_epic["id"])))
+    (group,) = result["clusters"]
+    assert group["type"] == "needs-epic" and moves(result) == [] and "another scope" in group["note"]
+
+
+def test_a_cross_scope_component_moves_each_member_under_an_epic_of_its_own_scope():
+    other_epic = {"id": "tracker:other-team/ENG-7", "kind": "epic", "parent": None, "source": "tracker", "flags": []}
+    far = dict(node(1, ["no-parent"], parent=None), id="tracker:other-team/ENG-8")
+    result = build([orphan(1), far, other_epic], refs=refs_of((nid(1), far["id"]), (far["id"], other_epic["id"])))
+    assert moves(result) == [("tracker:other-team/ENG-8", "tracker:other-team/ENG-7")]
+    (group,) = by_type(result, "needs-epic")
+    assert item_ids(group) == [nid(1)] and "another scope" in group["note"]
+    assert group["related"] == []  # the member that moved has no parent yet, so it is not an item to look at
+
+
+def test_a_component_that_reaches_two_epics_in_scope_gets_no_automatic_move():
+    result = build([orphan(1)], refs=refs_of((nid(1), EPIC), (nid(1), EPIC_B)))
+    (cluster,) = result["clusters"]
+    assert cluster["type"] == "orphans" and cluster["proposals"] == []
+    (entry,) = cluster["items"]
+    assert EPIC in entry["evidence"] and EPIC_B in entry["evidence"] and "several" in entry["evidence"]
+
+
+def test_an_epic_is_a_target_never_a_member():
+    flagged_epic = dict(epic(EPIC), flags=[flag("no-parent")])
+    result = clusters.build_clusters([project(), flagged_epic, orphan(1)], refs=refs_of((nid(1), EPIC)))
+    assert moves(result) == [(nid(1), EPIC)]
+    assert all(p["item"] != EPIC for p in every_proposal(result))
+
+
+def test_a_parent_hint_still_wins_over_the_component():
+    result = build([orphan(1)], refs=refs_of((nid(1), EPIC)), parent_hints={nid(1): EPIC_B})
+    assert moves(result) == [(nid(1), EPIC_B)]
+
+
+def test_mirrors_do_not_join_components():
+    mirror = node(2, [], mirror_of=nid(3))
+    result = build([orphan(1), mirror, node(3, [])], refs=refs_of((nid(1), nid(2)), (nid(2), nid(1))))
+    (single,) = result["clusters"]
+    assert single["type"] == "needs-epic-single" and item_ids(single) == [nid(1)]
+
+
+def test_after_the_human_creates_the_epic_the_next_run_proposes_the_moves():
+    items = [orphan(1), orphan(2)]
+    refs = refs_of((nid(2), nid(1)))
+    assert by_type(build(items, refs=refs), "needs-epic")
+    created = {"id": f"{SCOPE}/ENG-50", "kind": "epic", "parent": PROJECT, "source": "tracker", "flags": []}
+    with_epic = build(items + [created], refs=dict(refs, **{created["id"]: [nid(1), nid(2)]}))
+    assert sorted(moves(with_epic)) == [(nid(1), created["id"]), (nid(2), created["id"])]
+    assert by_type(with_epic, "needs-epic") == []
+
+
+def test_a_rerun_after_the_moves_proposes_nothing():
+    moved = [node(1, [], parent=EPIC), node(2, [], parent=EPIC)]
+    result = build(moved, refs=refs_of((nid(2), nid(1)), (nid(1), EPIC)))
+    assert result["clusters"] == [] and result["status"] == "nothing_to_groom"
+
+
+def test_orphan_groups_are_deterministic_whatever_the_input_order():
+    items = base_nodes() + [orphan(i) for i in (4, 1, 3, 2, 8, 9)]
+    refs = refs_of((nid(1), nid(2)), (nid(3), nid(2)), (nid(8), EPIC))
+    expected = dump(clusters.build_clusters(items, refs=refs))
+    rng = random.Random(3)
+    for _ in range(10):
+        shuffled = items[:]
+        rng.shuffle(shuffled)
+        reordered = {k: list(reversed(v)) for k, v in refs.items()}
+        assert dump(clusters.build_clusters(shuffled, refs=reordered)) == expected
+
+
+def test_every_item_still_has_exactly_one_home_with_references_in_play():
+    items = all_flag_fixture()
+    refs = refs_of((nid(10), nid(14)), (nid(14), EPIC), (nid(4), nid(10)))
+    result = build(items, pairs=FIXTURE_PAIRS, deferred_ids=[nid(9)], refs=refs)
+    placed = homes(result)
+    assert len(placed) == len(set(placed))
+
+
+def test_a_dismissed_member_leaves_a_needs_epic_group_and_the_group_keeps_its_suggestion():
+    items = [orphan(1, title="Wrapper"), orphan(2), orphan(3)]
+    refs = refs_of((nid(2), nid(1)), (nid(3), nid(1)))
+    full = build(items, refs=refs)
+    fp = full["clusters"][0]["fingerprints"][nid(2)]
+    result = build(items, refs=refs, dismissed={nid(2): {fp}})
+    (group,) = result["clusters"]
+    assert item_ids(group) == [nid(1), nid(3)] and group["suggested_epic"]["from"] == nid(1)
+    assert [d["id"] for d in result["dismissed"]] == [nid(2)]
+
+
+def test_the_fingerprint_of_an_orphan_changes_when_an_epic_appears():
+    items = [orphan(1), orphan(2)]
+    before = build(items, refs=refs_of((nid(2), nid(1))))
+    created = {"id": f"{SCOPE}/ENG-50", "kind": "epic", "parent": PROJECT, "source": "tracker", "flags": []}
+    after = build(items + [created], refs=refs_of((nid(2), nid(1)), (nid(1), created["id"])))
+    assert before["clusters"][0]["fingerprints"][nid(1)] != after["clusters"][0]["fingerprints"][nid(1)]
+
+
+# ---- review findings: dismissal and orphan grouping --------------------------------------------------------------
+
+
+def test_dismissing_one_proposal_does_not_hide_the_items_other_finding():
+    """Unclear and no-parent on one item that cites an epic: dismissing the unclear comment leaves the move."""
+    a = node(1, ["no-acceptance", "no-parent"], parent=None)
+    refs = refs_of((nid(1), EPIC))
+    first = build([a], refs=refs)
+    assert [c["type"] for c in first["clusters"]] == ["unclear"]
+    fp = first["clusters"][0]["fingerprints"][nid(1)]
+    second = build([a], refs=refs, dismissed={nid(1): {fp}})
+    assert [c["type"] for c in second["clusters"]] == ["orphans"]
+    assert moves(second) == [(nid(1), EPIC)] and [d["id"] for d in second["dismissed"]] == [nid(1)]
+
+
+def test_dismissing_a_duplicate_set_member_leaves_its_orphan_finding():
+    items = [node(1, ["duplicate-candidate", "no-parent"], parent=None), node(2, ["duplicate-candidate"])]
+    pairs = [{"a": nid(1), "b": nid(2), "score": 0.9}]
+    fp = build(items, pairs=pairs)["clusters"][0]["fingerprints"][nid(1)]
+    result = build(items, pairs=pairs, dismissed={nid(1): {fp}})
+    assert sorted(c["type"] for c in result["clusters"]) == ["duplicate-set", "needs-epic-single"] or \
+        any(nid(1) in item_ids(c) for c in result["clusters"] if c["type"].startswith("needs-epic"))
+
+
+def test_an_epic_does_not_bridge_two_components():
+    refs = refs_of((nid(1), EPIC), (nid(2), EPIC_B), (EPIC, EPIC_B))
+    result = build([orphan(1), orphan(2)], refs=refs)
+    assert sorted(moves(result)) == [(nid(1), EPIC), (nid(2), EPIC_B)]
+
+
+def test_the_epic_move_names_the_items_that_link_the_orphan_to_it():
+    bridge = node(3, [], parent=PROJECT)
+    result = build([orphan(1), bridge], refs=refs_of((nid(3), nid(1)), (nid(3), EPIC)))
+    (p,) = [x for x in every_proposal(result) if x["op"] == "set_parent"]
+    assert nid(3) in p["evidence"] and "linked by" in p["evidence"]
+
+
+def test_related_lists_only_parented_items_and_the_suggestion_is_never_an_epic():
+    other_epic = {"id": "tracker:other-team/ENG-7", "kind": "epic", "parent": None, "source": "tracker", "flags": []}
+    items = [orphan(1, title="Alpha"), orphan(2, title="Beta"), node(3, [], parent=PROJECT), other_epic]
+    refs = refs_of((nid(1), nid(2)), (nid(2), nid(3)), (nid(1), other_epic["id"]), (nid(2), other_epic["id"]))
+    (group,) = by_type(build(items, refs=refs), "needs-epic")
+    assert group["related"] == [nid(3)]
+    assert not group["suggested_epic"]["from"].startswith("tracker:other-team")
+
+
+def test_a_needs_epic_group_is_split_by_page_size_and_each_part_keeps_the_note():
+    members = [orphan(i) for i in range(10, 15)]
+    refs = refs_of(*[(nid(i), nid(10)) for i in range(11, 15)])
+    result = build(members, page_size=2, refs=refs)
+    parts = by_type(result, "needs-epic")
+    assert [len(p["items"]) for p in parts] == [2, 2, 1] and all(len(p["items"]) <= 2 for p in parts)
+    assert all("groom cannot create" in p["note"] and p["suggested_epic"]["from"] == nid(10) for p in parts)
+    assert len({p["id"] for p in parts}) == 3 and result["pages"] == [[p["id"]] for p in parts]

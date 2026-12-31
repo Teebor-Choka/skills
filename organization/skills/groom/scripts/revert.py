@@ -28,7 +28,7 @@ from typing import Any, Iterable, Mapping
 import changelog
 from changes import Proposal
 
-INVERTIBLE = ("edit_text", "set_parent")
+INVERTIBLE = ("edit_text", "set_parent", "clear_parent")
 NO_LOG_RECORD = "block without a log record"
 
 
@@ -184,13 +184,20 @@ def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_r
         for f, (first, last, op) in _fold(records).items():
             if first == last:
                 continue
-            if first is None:  # no contract op clears a value (an adopted orphan's parent)
+            if first is None and op == "set_parent" and f == "parent":
+                # an adopted orphan: the inverse removes its parent, the one value an op may clear
+                plan.proposals.append(Proposal.new(
+                    run_id=revert_run_id, item=key, op="clear_parent", field=f, before=last, after=None, cluster=None,
+                    reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
+                continue
+            if first is None:  # no other op clears a value
                 plan.manual += [{"item": key, "op": r.get("op"), "field": f, "proposal": r.get("proposal"),
                                  "reason": "no op clears a value"}
                                 for r in records if r.get("op") == op and r.get("field") == f]
                 continue
             plan.proposals.append(Proposal.new(
-                run_id=revert_run_id, item=key, op=op, field=f, before=last, after=first, cluster=None,
+                run_id=revert_run_id, item=key, op="set_parent" if op == "clear_parent" else op, field=f,
+                before=last, after=first, cluster=None,
                 reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
         plan.manual += [{"item": key, "op": r.get("op"), "field": r.get("field"), "proposal": r.get("proposal"),
                          "reason": "no inverse op"}

@@ -30,7 +30,7 @@ import guard  # noqa: E402
 
 SCHEMA_ID = "groom-profile/v1"
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "profile.schema.json"
-OPS = ("list_items", "get_item", "set_parent", "comment", "add_label", "add_link", "edit_text")
+OPS = ("list_items", "get_item", "set_parent", "clear_parent", "comment", "add_label", "add_link", "edit_text")
 READ_OPS = guard.READ_OPS
 REQUIRED_FORBIDDEN = ("state", "status")
 # Each known tracker's own spellings of the fields that end an item's life, required on top of the above.
@@ -121,8 +121,15 @@ def _template_keys(value: Any) -> Iterable[str]:
             yield from _template_keys(v)
 
 
-def _gh_argv_errors(argv: list[str]) -> list[str]:
-    """A gh form starts `gh <group> <verb>` with literal, non-destructive words and names its repo."""
+CLEAR_PARENT_FORM = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}", "--remove-parent"]
+
+
+def _gh_argv_errors(argv: list[str], op: str | None = None) -> list[str]:
+    """A gh form starts `gh <group> <verb>` with literal, non-destructive words and names its repo. No form
+    removes anything (`--remove-` is refused), except that op `clear_parent` is exactly CLEAR_PARENT_FORM."""
+    if op == "clear_parent":
+        return [] if argv == CLEAR_PARENT_FORM else [f"clear_parent is exactly `{' '.join(CLEAR_PARENT_FORM)}`; "
+                                                       "it is the one op that removes, and only a parent"]
     errors = []
     if argv[0] != "gh":
         errors.append("a gh form starts with gh")
@@ -168,6 +175,9 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             here = f"{where}.ops.{op}"
             kinds = [k for k in ("tool", "argv", "api") if k in spec]
             expected = ["tool"] if t["name"] == "mcp" else ["argv", "api"]
+            if op == "clear_parent" and not (t["name"] == "gh" and kinds == ["argv"]):
+                errors.append(f"{here}: clear_parent is a gh argv form only (it is the one op that removes)")
+                continue
             if len(kinds) != 1 or kinds[0] not in expected:
                 errors.append(f"{here}: needs exactly one of {' or '.join(expected)}")
                 continue
@@ -187,7 +197,7 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             if removing:
                 errors.append(f"{here}: template key {', '.join(removing)} removes; no op removes anything")
             if "argv" in spec:
-                errors += [f"{here}: {e}" for e in _gh_argv_errors(spec["argv"])]
+                errors += [f"{here}: {e}" for e in _gh_argv_errors(spec["argv"], op)]
             if "api" in spec and not _api_names_repo(spec["api"]):
                 errors.append(f"{here}: a gh api path must name the repo as {{owner}}/{{repo}}")
             holders = {guard.placeholder(v) for v in _strings(spec.get("params", {}))} - {None}

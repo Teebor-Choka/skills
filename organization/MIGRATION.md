@@ -1,3 +1,9 @@
+# Migration to organization 8.8.0: groom verdict memory and orphan epics
+
+`groom` gains `decide N dismiss [--item ID ...]` and `verdicts` (local, append-only verdict memory in the workspace; nothing is written to the tracker), which stops a dismissed proposal coming back and restarts the stale clock for an item a human calls still active. Orphans are grouped by the issue references in their descriptions into moves under an epic, `needs-epic` groups and `needs-epic-single` entries. The `gh` profile enables `gh issue edit --parent` (confirmed from the CLI help only) and adds the gh-only revert op `clear_parent` (`--remove-parent`). The `url-userinfo` secret scan no longer exempts a short key-shaped login.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.7.0: groom skill
 
 Adds the `groom` skill: a human-led, agent-assisted clean-up of an organization's backlog through the tracker's MCP server (GitHub through the allow-listed `gh` CLI when no MCP server is available). It never deletes, closes or merges, and it renders its graph snapshot as the `backlog` lens of the atlas view in the status site. No existing skill changes behaviour.

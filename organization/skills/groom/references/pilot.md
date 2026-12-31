@@ -12,14 +12,15 @@ scratch workspace for the run (the snapshot lands in `<ws>/.agents/groom/`). Run
 None yet. Each number below is OPEN: the owner sets a target after the first read-only pilot. Until then
 the pilot records them and gates nothing on them.
 
-| Measure                        | How                                                                                  | Target |
-| ------------------------------ | ------------------------------------------------------------------------------------ | ------ |
-| Duplicate-flag precision       | pairs the human confirms as the same work / pairs listed in `duplicate-set` clusters | OPEN   |
-| Stale-flag false-positive rate | stale items the human says are still active / items in `stale-batch` clusters        | OPEN   |
-| Minutes per run                | wall time of `start`, and of the cluster dialog, per run                             | OPEN   |
-| Items per run                  | `counts.items`, `counts.pages`, `counts.truncated` from `start`                      | OPEN   |
-| Minutes per 100 items          | start minutes / items x 100                                                          | OPEN   |
-| Kaneo relation-read cost       | tracker calls and seconds per item to read parents and relations                     | OPEN   |
+| Measure                        | How                                                                                                                 | Target |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ------ |
+| Duplicate-flag precision       | pairs the human confirms as the same work / pairs listed in `duplicate-set` clusters                                | OPEN   |
+| Stale-flag false-positive rate | stale items the human dismisses as still active (`decide N dismiss --item`) / items in `stale-batch` clusters       | OPEN   |
+| Orphans with an epic reachable | orphans in `orphans` clusters with a proposal / orphans in `orphans`, `needs-epic` and `needs-epic-single` clusters | OPEN   |
+| Minutes per run                | wall time of `start`, and of the cluster dialog, per run                                                            | OPEN   |
+| Items per run                  | `counts.items`, `counts.pages`, `counts.truncated` from `start`                                                     | OPEN   |
+| Minutes per 100 items          | start minutes / items x 100                                                                                         | OPEN   |
+| Kaneo relation-read cost       | tracker calls and seconds per item to read parents and relations                                                    | OPEN   |
 
 ## Preconditions
 
@@ -67,7 +68,9 @@ Gate rule for P1 (the end-to-end gate is `tests/e2e/test_e2e_fixture.py`):
 4. Walk every cluster with the human: `python3 <skill>/scripts/groom.py cluster N` for N from 1 to the
    cluster count. For each `duplicate-set` cluster the human marks every listed pair confirmed or not; for
    each `stale-batch` cluster every item still active or not. Time the walk.
-5. Answer `skip` for each cluster: `python3 <skill>/scripts/groom.py decide N skip`.
+5. Answer `skip` for each cluster: `python3 <skill>/scripts/groom.py decide N skip`. A stale item the human said is
+   still active is answered instead with `decide N dismiss --item ID` (a local verdict in `<ws>/.agents/groom/`, no
+   tracker call); count those for the false-positive rate. A later run in the same workspace then leaves them out.
 6. Check the mode held: `python3 <skill>/scripts/groom.py --json status`. Expected: `"mode": "read-only"`
    and `"lock_fresh": null`.
 7. Check zero write calls: `cut -d' ' -f1,2 SHIM/argv.log | sort -u`. Expected: only `auth status`,
@@ -93,7 +96,8 @@ names one repo.
 1. `python3 <skill>/scripts/groom.py --json start --manifest groom.yaml --workspace <ws> --write`.
    Expected: exit 0, `"mode": "write"`, a run id without the `ro-` prefix.
 2. Accept only clusters whose proposals are comments: `duplicate-set`, `stale-batch`, `epic-children`,
-   `unclear` (`decide N accept`); `skip` the rest.
+   `unclear` (`decide N accept`); `skip` the rest, `orphans` included: its moves go through `gh issue edit --parent`,
+   which has not run against a live repo, so try the first move on a scratch issue, and its revert (`--remove-parent`).
 3. `python3 <skill>/scripts/groom.py summary`. When it ends with `use summary --full` instead of an
    approval hash, run `python3 <skill>/scripts/groom.py summary --full`. Show the whole text to the human
    verbatim. Expected: only the `Additive batch` has entries; `Rewrite` and `Moves` say `none`. Wait for an
@@ -119,15 +123,16 @@ relations, divide by `counts.items`, and time them. Record it; no target exists.
 
 One row per run in the org's pilot report:
 
-| Field                                                             | Value |
-| ----------------------------------------------------------------- | ----- |
-| date, pilot, run id, mode                                         |       |
-| items, pages, truncated, flagged, clusters                        |       |
-| start minutes, dialog minutes, minutes per 100 items              |       |
-| duplicate pairs listed, confirmed, precision                      |       |
-| stale items flagged, still active, false-positive rate            |       |
-| gh argv lines other than list, view, auth (pilot 1: must be none) |       |
-| applied, rerun proposals, revert manual entries (pilot 2)         |       |
-| Kaneo relation calls per item, seconds (pilot 3)                  |       |
-| the owner's decision on the comment-credential caveat             |       |
-| failures and the step that failed                                 |       |
+| Field                                                               | Value |
+| ------------------------------------------------------------------- | ----- |
+| date, pilot, run id, mode                                           |       |
+| items, pages, truncated, flagged, clusters                          |       |
+| start minutes, dialog minutes, minutes per 100 items                |       |
+| duplicate pairs listed, confirmed, precision                        |       |
+| stale items flagged, dismissed as still active, false-positive rate |       |
+| orphans: moves proposed, `needs-epic` groups, lone orphans          |       |
+| gh argv lines other than list, view, auth (pilot 1: must be none)   |       |
+| applied, rerun proposals, revert manual entries (pilot 2)           |       |
+| Kaneo relation calls per item, seconds (pilot 3)                    |       |
+| the owner's decision on the comment-credential caveat               |       |
+| failures and the step that failed                                   |       |

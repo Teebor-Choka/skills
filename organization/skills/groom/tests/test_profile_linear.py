@@ -229,7 +229,7 @@ def test_mcp_ops_use_the_documented_tools(profile):
     }
     assert ops["list_items"]["paging"] == {"style": "offset", "page_size": 50, "cursor_param": "skip"}
     assert "parent" in ops["set_parent"]["structured"]  # null is allowed: it clears the parent
-    assert all(pf.op_available(profile, "mcp", op) for op in pf.OPS)
+    assert all(pf.op_available(profile, "mcp", op) for op in pf.OPS if op != "clear_parent")  # clear_parent is gh-only
 
 
 def test_every_template_names_the_item_the_same_way(profile):
@@ -249,7 +249,7 @@ def test_contract_suite_through_mcp(check):
     check(backend())
 
 
-@pytest.mark.parametrize("op", [op for op in pf.OPS])
+@pytest.mark.parametrize("op", [op for op in pf.OPS if op != "clear_parent"])  # clear_parent is gh-only
 def test_every_available_op_renders_to_an_allowed_call(tmp_path, profile, op):
     run = live_run(tmp_path, profile)
     values = {"item": ident("20"), "parent": ident("3"), "body": "note", "labels": ["triaged"],

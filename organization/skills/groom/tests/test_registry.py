@@ -114,9 +114,9 @@ def test_missing_migration_entry_names_version(tmp_path):
     plugin, repo = _copy_tree(tmp_path)
     path = plugin / MIGRATION_MD
     text = path.read_text()
-    path.write_text(re.sub(r"^# Migration to organization 8\.7\.0:.*?(?=^# Migration to organization )", "", text, flags=re.M | re.S))
-    found = registry_problems(plugin, repo)
     version = json.loads((plugin / PLUGIN_JSON).read_text())["version"]
+    path.write_text(re.sub(rf"^# Migration to organization {re.escape(version)}:.*?(?=^# Migration to organization )", "", text, flags=re.M | re.S))
+    found = registry_problems(plugin, repo)
     assert any(str(MIGRATION_MD) in p and version in p for p in found)
 
 

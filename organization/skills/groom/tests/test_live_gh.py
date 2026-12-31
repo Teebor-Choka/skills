@@ -26,6 +26,7 @@ sys.path.insert(0, str(GROOM_DIR / "scripts"))
 sys.path.insert(0, str(TESTS_DIR))
 
 import changes  # noqa: E402
+import revert  # noqa: E402
 import fake_tracker as ft  # noqa: E402
 import guard  # noqa: E402
 import session  # noqa: E402
@@ -146,6 +147,8 @@ elif verb == "edit" and "--title" in opts and "--body" in opts and len(opts) == 
     issue["title"], issue["body"] = opts["--title"], opts["--body"]
 elif verb == "edit" and "--parent" in opts and len(opts) == 2:
     issue["parent"] = {"number": int(opts["--parent"])}
+elif verb == "edit" and "--remove-parent" in opts and len(opts) == 2:
+    issue["parent"] = None
 else:
     sys.stderr.write("not simulated\n")
     sys.exit(1)
@@ -728,3 +731,80 @@ def test_session_approvals_take_a_move_without_a_cluster_per_item(tmp_path, gh):
         assert approvals[0]["granularity"] == "item"
     finally:
         session.finish(run)
+
+
+# ---- set_parent and clear_parent through the live executor ---------------------------------------------------
+
+
+def _move_decision(run, key, parent):
+    move = changes.Proposal.new(run_id=run.run_id, item=key, op="set_parent", field="parent",
+                                before=run.state["items"][f"tracker:{SCOPE}/{key}"]["parent"], after=parent,
+                                cluster="c-move")
+    return {"decision_id": f"{run.run_id}-d1", "cluster": "c-move", "answer": "accept", "proposals": [move]}
+
+
+def test_a_move_applies_through_gh_and_its_revert_removes_the_parent_again(tmp_path, gh):
+    gh.edit(54, parent=None)  # an orphan
+    run = prepare(tmp_path, "write")
+    try:
+        ex = session.GhExecutor(run)
+        session.analyze(run, session.collect(run, ex))
+        decision = _move_decision(run, "54", "4")
+        session.approval_summary(run, [decision])
+        result = session.apply_decisions(run, [decision], ex)
+        assert [o["status"] for o in result.outcomes] == ["applied"], result.outcomes
+        assert ["issue", "edit", "54", "--repo", SCOPE, "--parent", "4"] in gh.calls()
+        assert gh.issue(54)["parent"] == {"number": 4}
+    finally:
+        session.finish(run)
+    undo = prepare(tmp_path, "write")
+    try:
+        ex = session.GhExecutor(undo)
+        session.analyze(undo, session.collect(undo, ex))
+        items = {i["id"]: i for i in undo.state["items"].values()}
+        plan = revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN})
+        assert [(p.op, p.before, p.after) for p in plan.proposals] == [("clear_parent", "4", None)] and plan.manual == []
+        decision = {"decision_id": f"{undo.run_id}-r", "cluster": f"revert:{run.run_id}", "answer": "revert",
+                    "proposals": list(plan.proposals)}
+        text = session.render_summary(undo, [decision])[0]
+        assert "parent 4 -> (none)" in text
+        session.approval_summary(undo, [decision])
+        result = session.apply_decisions(undo, [decision], ex)
+        assert [o["status"] for o in result.outcomes] == ["applied"], result.outcomes
+        assert ["issue", "edit", "54", "--repo", SCOPE, "--remove-parent"] in gh.calls()
+        assert gh.issue(54)["parent"] is None
+    finally:
+        session.finish(undo)
+
+
+def test_an_edit_answer_can_never_clear_a_parent(tmp_path, gh):
+    run = prepare(tmp_path)
+    session.analyze(run, session.collect(run, session.GhExecutor(run)))
+    cluster = next(c for c in run.state["analysis"]["clusters"]["clusters"] if c["items"])
+    item = cluster["items"][0]["id"]
+    with pytest.raises(session.SessionError) as err:
+        session.decide(run, cluster, session.edit([{"op": "clear_parent", "item": item, "field": "parent",
+                                                    "after": None}]))
+    assert err.value.rule == "unknown-op" and "revert" in str(err.value)
+    assert not any(a[:2] == ["issue", "edit"] for a in gh.calls())
+
+
+def test_clear_parent_renders_only_in_write_mode(tmp_path, gh):
+    run = prepare(tmp_path)  # read-only
+    with pytest.raises(session.ReadOnlyError):
+        session._render(run, "clear_parent", SCOPE, item="54")
+
+
+def test_an_edit_answer_cannot_move_an_item_under_something_that_is_not_a_parent_in_its_scope(tmp_path, gh):
+    run = prepare(tmp_path)
+    session.analyze(run, session.collect(run, session.GhExecutor(run)))
+    cluster = next(c for c in run.state["analysis"]["clusters"]["clusters"] if len(c["items"]) > 1)
+    first, second = cluster["items"][0]["id"], cluster["items"][1]["id"]
+    for target in ("tracker:someone-else/other-repo/4", "doc:notes/4", first, "tracker:example-owner/example-repo/9999"):
+        with pytest.raises(session.SessionError) as err:
+            session.decide(run, cluster, session.edit([{"op": "set_parent", "item": first, "field": "parent",
+                                                        "after": target}]))
+        assert err.value.rule == "bad-parent", target
+    ok = session.decide(run, cluster, session.edit([{"op": "set_parent", "item": first, "field": "parent",
+                                                     "after": second}]))
+    assert [(p.op, p.after) for p in ok["proposals"]] == [("set_parent", second.rsplit("/", 1)[-1])]
