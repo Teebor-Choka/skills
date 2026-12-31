@@ -15,6 +15,12 @@ max_inline_cols: 68 # terminal wrap guard for inline box diagrams
 max_inline_nodes: 8 # escalate to /tmp HTML above this count
 tmp_dir: auto # auto = randomized per-repo/branch dir in $TMPDIR or /tmp; or explicit path
 
+# Offline HTML view backend and D2 compiler options
+html_backend: d2 # d2 (sketch elk default) | d2-clean | svg | mermaid
+d2_layout: elk # elk | dagre
+d2_sketch: true
+docs_dir: docs/diagrams # target directory for atlas_build.py --export-docs
+
 # Reserved for Atlas Graph IR and loopback lenses (Phases 2-6)
 adapters:
   ows: auto
@@ -33,8 +39,10 @@ llm:
   deep_tier: reasoning
 ```
 
-Environment override: `ATLAS_VISUAL_MODE=off|auto|strict` overrides `visual_mode` for one shell or
-session without editing repository files.
+Environment overrides:
+
+- `ATLAS_VISUAL_MODE=off|auto|strict`: overrides `visual_mode` for one shell or session.
+- `ATLAS_HTML_BACKEND=d2|d2-clean|svg|mermaid`: overrides `html_backend` without editing config files.
 
 ## `.agents/atlas/topology.json`
 

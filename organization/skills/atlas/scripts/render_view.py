@@ -25,7 +25,14 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ir_to_d2  # noqa: E402
 
 DEFAULT_MAX_COLS = 68
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -624,6 +631,64 @@ def check_width(text: str, max_cols: int) -> list[tuple[int, int]]:
     return bad
 
 
+def load_atlas_config(workspace_dir: Path | None = None) -> dict[str, Any]:
+    """Load optional .agents/atlas/config.yaml or config.json from workspace."""
+    root = workspace_dir or Path.cwd()
+    candidates = [
+        root / ".agents/atlas/config.yaml",
+        root / ".agents/atlas/config.yml",
+        root / ".agents/atlas/config.json",
+    ]
+    for c in candidates:
+        if c.is_file():
+            try:
+                text = c.read_text(encoding="utf-8")
+                if c.suffix == ".json":
+                    return json.loads(text)
+                try:
+                    import yaml
+                    return yaml.safe_load(text) or {}
+                except ImportError:
+                    return _parse_simple_yaml(text)
+            except Exception:
+                pass
+    return {}
+
+
+def _parse_simple_yaml(text: str) -> dict[str, Any]:
+    """Fallback parser for flat key: value YAML config without PyYAML."""
+    res: dict[str, Any] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if ":" in line:
+            k, v = line.split(":", 1)
+            k = k.strip()
+            v = v.strip().strip("\"'")
+            if v.lower() == "true":
+                res[k] = True
+            elif v.lower() == "false":
+                res[k] = False
+            else:
+                res[k] = v
+    return res
+
+
+def resolve_backend(cli_backend: str | None = None, workspace_dir: Path | None = None) -> str:
+    """Resolve viewer backend: CLI flag > ATLAS_HTML_BACKEND env > config.yaml > d2."""
+    if cli_backend:
+        return cli_backend.lower()
+    env_backend = os.environ.get("ATLAS_HTML_BACKEND")
+    if env_backend:
+        return env_backend.strip().lower()
+    cfg = load_atlas_config(workspace_dir)
+    cfg_backend = cfg.get("html_backend")
+    if cfg_backend:
+        return str(cfg_backend).strip().lower()
+    return "d2"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Render sanitized offline pan/zoom HTML views in a randomized per-repo/branch /tmp directory"
@@ -638,6 +703,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-cols", type=int, default=DEFAULT_MAX_COLS, help="Column limit for --check-width")
     parser.add_argument("--title", default="", help="Override view title")
     parser.add_argument("--slug", default="view", help="Filename slug (lowercase alphanumeric, -, _, .)")
+    parser.add_argument(
+        "--backend",
+        choices=["d2", "d2-clean", "svg", "mermaid"],
+        default=None,
+        help="HTML viewer backend (default: d2 for --ir, svg for --graph)",
+    )
     parser.add_argument("--repo", default="", help="Override detected repo name for randomized /tmp directory")
     parser.add_argument("--branch", default="", help="Override detected branch name for randomized /tmp directory")
     parser.add_argument(
@@ -660,6 +731,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         slug = clean_slug(args.slug)
+        cfg = load_atlas_config()
+
+        if args.out_dir is not None:
+            target_dir = args.out_dir
+            if target_dir.is_symlink():
+                raise RenderError(f"refusing symlink output directory: {target_dir}")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(target_dir, 0o700)
+        else:
+            detected_repo, detected_branch = detect_repo_branch()
+            target_dir = make_scoped_tmp_dir(args.repo or detected_repo, args.branch or detected_branch)
+
         if args.graph:
             try:
                 raw = json.loads(args.graph.read_text(encoding="utf-8"))
@@ -667,13 +750,50 @@ def main(argv: list[str] | None = None) -> int:
                 raise RenderError(f"cannot read graph JSON {args.graph}: {exc}") from exc
             inferred_title, svg = render_graph_svg(raw)
             title = args.title or inferred_title
+            clean_svg = sanitize_svg(svg)
+            page = build_html(title, clean_svg)
         elif args.ir:
+            backend = resolve_backend(args.backend)
             try:
                 raw_ir = json.loads(args.ir.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise RenderError(f"cannot read Atlas IR JSON {args.ir}: {exc}") from exc
-            inferred_title, svg = render_graph_svg(ir_to_graph(raw_ir, parent_id=args.parent))
-            title = args.title or inferred_title
+
+            if backend in ("d2", "d2-clean"):
+                d2_cli, d2_viewer = ir_to_d2.load_d2_modules()
+                if d2_cli is None or d2_viewer is None:
+                    print("warning: d2 unavailable; fell back to legacy SVG", file=sys.stderr)
+                    inferred_title, svg = render_graph_svg(ir_to_graph(raw_ir, parent_id=args.parent))
+                    title = args.title or inferred_title
+                    clean_svg = sanitize_svg(svg)
+                    page = build_html(title, clean_svg)
+                else:
+                    try:
+                        d2_source = ir_to_d2.project_ir_to_d2(raw_ir, parent_id=args.parent)
+                        sketch = (backend == "d2")
+                        layout = str(cfg.get("d2_layout", "elk"))
+                        opts = d2_cli.CompileOptions(layout=layout, sketch=sketch)
+                        bundle = d2_cli.compile_boards(d2_source, target_dir, options=opts)
+                        ws_name = (
+                            raw_ir.get("workspace", {}).get("name", "Atlas")
+                            if isinstance(raw_ir, dict)
+                            else "Atlas"
+                        )
+                        title = args.title or (
+                            f"{ws_name} — {args.parent}" if args.parent else f"{ws_name} Atlas"
+                        )
+                        page = d2_viewer.render_viewer_html(bundle, title=title)
+                    except d2_cli.D2Unavailable:
+                        print("warning: d2 unavailable; fell back to legacy SVG", file=sys.stderr)
+                        inferred_title, svg = render_graph_svg(ir_to_graph(raw_ir, parent_id=args.parent))
+                        title = args.title or inferred_title
+                        clean_svg = sanitize_svg(svg)
+                        page = build_html(title, clean_svg)
+            else:
+                inferred_title, svg = render_graph_svg(ir_to_graph(raw_ir, parent_id=args.parent))
+                title = args.title or inferred_title
+                clean_svg = sanitize_svg(svg)
+                page = build_html(title, clean_svg)
         else:
             try:
                 raw_svg = args.svg.read_text(encoding="utf-8")
@@ -681,15 +801,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise RenderError(f"cannot read SVG {args.svg}: {exc}") from exc
             svg = sanitize_svg(raw_svg)
             title = args.title or args.svg.stem
+            clean_svg = sanitize_svg(svg)
+            page = build_html(title, clean_svg)
 
-        clean_svg = sanitize_svg(svg)
-        page = build_html(title, clean_svg)
         digest = hashlib.sha256(page.encode("utf-8")).hexdigest()[:8]
-        if args.out_dir is not None:
-            target_dir = args.out_dir
-        else:
-            detected_repo, detected_branch = detect_repo_branch()
-            target_dir = make_scoped_tmp_dir(args.repo or detected_repo, args.branch or detected_branch)
         out_path = write_private_atomic(target_dir, f"{slug}-{digest}.html", page)
         uri = "file://" + quote(str(out_path.resolve()), safe="/:")
 

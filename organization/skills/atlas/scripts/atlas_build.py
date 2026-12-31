@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import adapter_protocol as ap  # noqa: E402
 import atlas_ir  # noqa: E402
+import ir_to_d2  # noqa: E402
 import pr_summary  # noqa: E402
 import render_view  # noqa: E402
 from adapters.design_adapter import DesignAdapter  # noqa: E402
@@ -50,6 +51,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", default=None, help="Restrict to named lens(es)")
     parser.add_argument("--out", type=Path, default=None, help="Write merged IR JSON to FILE")
     parser.add_argument("--render", action="store_true", help="Also render a randomized per-repo/branch /tmp HTML view")
+    parser.add_argument("--backend", choices=["d2", "d2-clean", "svg", "mermaid"], default=None, help="HTML viewer backend for --render")
+    parser.add_argument(
+        "--export-docs",
+        nargs="?",
+        const="docs/diagrams",
+        default=None,
+        help="Export D2 diagram to docs directory (default: docs/diagrams)",
+    )
+    parser.add_argument("--name", default=None, help="Diagram slug/name for --export-docs (default: 'atlas')")
+    parser.add_argument("--overwrite", action="store_true", help="Overwrite existing curated docs diagram")
     parser.add_argument("--pr-summary", action="store_true", help="Emit compact Markdown + Mermaid PR diff summary")
     parser.add_argument("--max-nodes", type=int, default=12, help="Max nodes in --pr-summary Mermaid graph (default 12)")
     parser.add_argument("--slug", default="atlas", help="Slug for --render HTML filename")
@@ -79,6 +90,19 @@ def main(argv: list[str] | None = None) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    if args.export_docs is not None:
+        docs_p = Path(args.export_docs)
+        docs_dir = docs_p if docs_p.is_absolute() else (workspace / docs_p)
+        export_slug = args.name or args.slug or "atlas"
+        try:
+            gen_f, cur_f = ir_to_d2.export_docs(
+                merged, docs_dir, slug=export_slug, overwrite=args.overwrite
+            )
+            print(f"atlas_build: exported docs diagram to {gen_f} and {cur_f}")
+        except Exception as exc:
+            print(f"atlas_build: export-docs failed: {exc}", file=sys.stderr)
+            return 2
+
     if args.pr_summary:
         sys.stdout.write(pr_summary.render_pr_summary(merged, max_nodes=args.max_nodes))
     elif args.render:
@@ -89,12 +113,15 @@ def main(argv: list[str] | None = None) -> int:
             tmp_ir = Path(fh.name)
             json.dump(merged, fh)
         try:
-            rc = render_view.main(["--ir", str(tmp_ir), "--slug", args.slug])
+            render_args = ["--ir", str(tmp_ir), "--slug", args.slug]
+            if args.backend:
+                render_args.extend(["--backend", args.backend])
+            rc = render_view.main(render_args)
             if rc != 0:
                 return rc
         finally:
             tmp_ir.unlink(missing_ok=True)
-    elif args.json or not args.out:
+    elif args.json or (not args.out and args.export_docs is None):
         sys.stdout.write(json.dumps(merged, indent=2, sort_keys=True) + "\n")
     else:
         print(
