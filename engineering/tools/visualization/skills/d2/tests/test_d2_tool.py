@@ -19,7 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from engineering.tools.visualization.skills.d2.scripts.d2_tool import (
+# Ensure scripts/ is on sys.path
+_scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+if str(_scripts_dir) not in sys.path:
+    sys.path.insert(0, str(_scripts_dir))
+
+from d2_tool import (
     EXIT_ERROR,
     EXIT_OK,
     EXIT_SAFETY,
@@ -202,6 +207,100 @@ def test_safety_error_path_traversal(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert code == EXIT_SAFETY
     captured = capsys.readouterr()
     assert "travers" in captured.err.lower() or "outside" in captured.err.lower()
+
+
+def test_brace_adjacent_remote_icon_caught_by_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """x: {icon: 'https://evil.com/icon.png'} in d2_tool.py check exits 2 before spawning d2."""
+    d2_file = tmp_path / "brace_icon.d2"
+    d2_file.write_text('x: {icon: "https://evil.com/icon.png"}\n', encoding="utf-8")
+
+    # Verify check exits 2 with SafetyError even if d2 is completely unavailable on PATH
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("D2_BIN", raising=False)
+    monkeypatch.setenv("D2_NO_NIX", "1")
+
+    code = main(["check", str(d2_file)])
+    assert code == EXIT_SAFETY
+    captured = capsys.readouterr()
+    assert "evil.com" in captured.err
+
+    # With --json flag
+    code = main(["check", str(d2_file), "--json"])
+    assert code == EXIT_SAFETY
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["ok"] is False
+    assert data["gate"] == "scan_d2_tree"
+    assert data["code"] == EXIT_SAFETY
+    assert "evil.com" in data["error"]
+
+
+def test_render_svg_and_html_symlink_out_rejected(tmp_path: Path) -> None:
+    """Symlink passed to render-svg --out, render-html --out, or --out-dir exits 2 and leaves target untouched."""
+    d2_file = tmp_path / "simple.d2"
+    d2_file.write_text("a -> b\n", encoding="utf-8")
+
+    # 1. render-svg --out <symlink>
+    secret_svg = tmp_path / "secret.svg"
+    secret_svg.write_text("<svg>secret</svg>", encoding="utf-8")
+    sym_svg = tmp_path / "sym.svg"
+    sym_svg.symlink_to(secret_svg)
+
+    code = main(["render-svg", str(d2_file), "--out", str(sym_svg)])
+    assert code == EXIT_SAFETY
+    assert secret_svg.read_text(encoding="utf-8") == "<svg>secret</svg>"
+
+    # 2. render-html --out <symlink>
+    secret_html = tmp_path / "secret.html"
+    secret_html.write_text("<p>secret</p>", encoding="utf-8")
+    sym_html = tmp_path / "sym.html"
+    sym_html.symlink_to(secret_html)
+
+    code = main(["render-html", str(d2_file), "--out", str(sym_html)])
+    assert code == EXIT_SAFETY
+    assert secret_html.read_text(encoding="utf-8") == "<p>secret</p>"
+
+    # 3. render-svg --out-dir <symlink_dir>
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym_dir"
+    sym_dir.symlink_to(real_dir)
+
+    code = main(["render-svg", str(d2_file), "--out-dir", str(sym_dir)])
+    assert code == EXIT_SAFETY
+    assert list(real_dir.iterdir()) == []
+
+
+def test_render_svg_and_html_slug_traversal_rejected(tmp_path: Path) -> None:
+    """render-svg and render-html with path traversal or invalid slugs exit 2 and write nothing."""
+    d2_file = tmp_path / "simple.d2"
+    d2_file.write_text("a -> b\n", encoding="utf-8")
+    out_dir = tmp_path / "out_dir"
+    out_dir.mkdir()
+
+    # --slug "../../../tmp/evil"
+    code = main(["render-svg", str(d2_file), "--out-dir", str(out_dir), "--slug", "../../../tmp/evil"])
+    assert code == EXIT_SAFETY
+    assert list(out_dir.iterdir()) == []
+
+    # --slug "../evil"
+    code = main(["render-svg", str(d2_file), "--out-dir", str(out_dir), "--slug", "../evil"])
+    assert code == EXIT_SAFETY
+    assert list(out_dir.iterdir()) == []
+
+    # render-html with --slug "../evil"
+    code = main(["render-html", str(d2_file), "--out-dir", str(out_dir), "--slug", "../evil"])
+    assert code == EXIT_SAFETY
+    assert list(out_dir.iterdir()) == []
+
+    # invalid slugs: empty, leading dot, slashes
+    for bad_slug in ["", ".hidden", "a/b", "a\\b"]:
+        code = main(["render-svg", str(d2_file), "--out-dir", str(out_dir), "--slug", bad_slug])
+        assert code == EXIT_SAFETY
+        assert list(out_dir.iterdir()) == []
+
 
 
 # ==============================================================================

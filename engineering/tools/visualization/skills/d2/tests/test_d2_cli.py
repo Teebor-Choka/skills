@@ -13,11 +13,17 @@ import stat
 import subprocess
 import tempfile
 import time
+import sys
 from pathlib import Path
 
 import pytest
 
-from engineering.tools.visualization.skills.d2.scripts.d2_cli import (
+# Ensure scripts/ is on sys.path
+_scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+if str(_scripts_dir) not in sys.path:
+    sys.path.insert(0, str(_scripts_dir))
+
+from d2_cli import (
     BoardBundle,
     BoardItem,
     CompileError,
@@ -677,3 +683,13 @@ def test_implicit_d2_extension_import_succeeds_and_compiles(tmp_path: Path) -> N
     bundle = compile_boards(main, tmp_path)
     assert len(bundle.boards) >= 1
     assert "<svg" in bundle.boards[0].svg
+
+
+def test_scan_d2_tree_brace_adjacent_remote_icon_blocked(tmp_path: Path) -> None:
+    """Brace-adjacent remote icon x: {icon: 'https://evil.com/icon.png'} raises SafetyError."""
+    main = tmp_path / "main.d2"
+    main.write_text('x: {icon: "https://evil.com/icon.png"}\n')
+    with pytest.raises(SafetyError) as exc_info:
+        scan_d2_tree(main, tmp_path, allow_remote_icons=False)
+    assert "evil.com" in str(exc_info.value)
+

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,28 @@ EXIT_OK = 0
 EXIT_ERROR = 1  # validation error, unformatted .d2 under --check, compile failure
 EXIT_SAFETY = 2  # safety violation or invalid command line usage
 EXIT_UNAVAILABLE = 3  # d2 binary unavailable (skipped-no-d2)
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SYSTEM_SYMLINKS = {Path("/tmp"), Path("/var")}
+
+
+def _validate_slug(slug: str) -> str:
+    if not _SLUG_RE.match(slug) or ".." in slug:
+        raise SafetyError(
+            f"Invalid slug '{slug}': must match ^[a-z0-9][a-z0-9._-]{{0,63}}$ without path traversal"
+        )
+    return slug
+
+
+def _check_symlink(path: Path | str, description: str = "output path") -> Path:
+    """Validate that path and every existing parent component are not symlinks."""
+    p = Path(os.path.abspath(path))
+    if p.is_symlink() and p not in _SYSTEM_SYMLINKS:
+        raise SafetyError(f"Refusing to write to symlink: {description} '{p}' is a symlink")
+    for parent in p.parents:
+        if parent.is_symlink() and parent not in _SYSTEM_SYMLINKS:
+            raise SafetyError(f"Refusing to write into symlink directory component: '{parent}'")
+    return p
 
 
 class ToolArgumentParser(argparse.ArgumentParser):
@@ -192,13 +215,26 @@ def _handle_fmt(args: argparse.Namespace) -> int:
 
 def _handle_render_svg(args: argparse.Namespace) -> int:
     target_p, workspace_root = _resolve_target(args.file, args.workspace)
-    opts = CompileOptions(
-        layout=args.layout,
-        sketch=(args.style == "sketch"),
-        allow_remote_icons=args.allow_remote_icons,
-    )
 
     try:
+        slug = _validate_slug(args.slug) if args.slug is not None else target_p.stem
+
+        if args.out and args.out != "-":
+            out_path = _check_symlink(args.out, "output file")
+        elif args.out_dir:
+            out_dir = _check_symlink(args.out_dir, "output directory")
+        else:
+            out_dir = target_p.parent
+            out_path = out_dir / f"{slug}.svg"
+            if out_path.parent != out_dir:
+                raise SafetyError(f"Constructed file '{out_path}' traverses out of parent directory '{out_dir}'")
+            _check_symlink(out_path, "output file")
+
+        opts = CompileOptions(
+            layout=args.layout,
+            sketch=(args.style == "sketch"),
+            allow_remote_icons=args.allow_remote_icons,
+        )
         bundle = compile_boards(target_p, workspace_root, options=opts)
     except SafetyError as exc:
         if args.json:
@@ -229,40 +265,52 @@ def _handle_render_svg(args: argparse.Namespace) -> int:
         return EXIT_OK
 
     board_records: list[dict[str, Any]] = []
-    if args.out:
-        out_path = Path(args.out).resolve()
-        atomic_write(out_path, sanitized_boards[0][3])
-        board_records.append({
-            "id": sanitized_boards[0][0],
-            "label": sanitized_boards[0][1],
-            "kind": sanitized_boards[0][2],
-            "path": str(out_path),
-        })
-    elif args.out_dir:
-        out_dir = Path(args.out_dir).resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        slug = args.slug or target_p.stem
-        for b_id, b_label, b_kind, b_svg in sanitized_boards:
-            safe_id = b_id.replace("/", "_")
-            b_path = out_dir / (f"{slug}.svg" if safe_id == "root" else f"{slug}_{safe_id}.svg")
-            atomic_write(b_path, b_svg)
+    try:
+        if args.out:
+            out_path = _check_symlink(args.out, "output file")
+            atomic_write(out_path, sanitized_boards[0][3])
             board_records.append({
-                "id": b_id,
-                "label": b_label,
-                "kind": b_kind,
-                "path": str(b_path),
+                "id": sanitized_boards[0][0],
+                "label": sanitized_boards[0][1],
+                "kind": sanitized_boards[0][2],
+                "path": str(out_path),
             })
-        out_path = Path(board_records[0]["path"])
-    else:
-        slug = args.slug or target_p.stem
-        out_path = (target_p.parent / f"{slug}.svg").resolve()
-        atomic_write(out_path, sanitized_boards[0][3])
-        board_records.append({
-            "id": sanitized_boards[0][0],
-            "label": sanitized_boards[0][1],
-            "kind": sanitized_boards[0][2],
-            "path": str(out_path),
-        })
+        elif args.out_dir:
+            out_dir = _check_symlink(args.out_dir, "output directory")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for b_id, b_label, b_kind, b_svg in sanitized_boards:
+                safe_id = b_id.replace("/", "_")
+                b_path = out_dir / (f"{slug}.svg" if safe_id == "root" else f"{slug}_{safe_id}.svg")
+                if b_path.parent != out_dir:
+                    raise SafetyError(f"Constructed file '{b_path}' traverses out of output directory '{out_dir}'")
+                _check_symlink(b_path, "output file")
+                atomic_write(b_path, b_svg)
+                board_records.append({
+                    "id": b_id,
+                    "label": b_label,
+                    "kind": b_kind,
+                    "path": str(b_path),
+                })
+            out_path = Path(board_records[0]["path"])
+        else:
+            out_dir = target_p.parent
+            out_path = out_dir / f"{slug}.svg"
+            if out_path.parent != out_dir:
+                raise SafetyError(f"Constructed file '{out_path}' traverses out of parent directory '{out_dir}'")
+            out_path = _check_symlink(out_path, "output file")
+            atomic_write(out_path, sanitized_boards[0][3])
+            board_records.append({
+                "id": sanitized_boards[0][0],
+                "label": sanitized_boards[0][1],
+                "kind": sanitized_boards[0][2],
+                "path": str(out_path),
+            })
+    except SafetyError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc), "code": EXIT_SAFETY}))
+        else:
+            sys.stderr.write(f"safety error: {exc}\n")
+        return EXIT_SAFETY
 
     if args.json:
         res_dict = {
@@ -281,20 +329,23 @@ def _handle_render_svg(args: argparse.Namespace) -> int:
 def _handle_render_html(args: argparse.Namespace) -> int:
     target_p, workspace_root = _resolve_target(args.file, args.workspace)
 
-    if args.out:
-        out_path = Path(args.out).resolve()
-    else:
-        out_dir = Path(args.out_dir).resolve() if args.out_dir else target_p.parent.resolve()
-        slug = args.slug or target_p.stem
-        out_path = out_dir / f"{slug}.html"
-
-    opts = CompileOptions(
-        layout=args.layout,
-        sketch=(args.style == "sketch"),
-        allow_remote_icons=args.allow_remote_icons,
-    )
-
     try:
+        slug = _validate_slug(args.slug) if args.slug is not None else target_p.stem
+
+        if args.out:
+            out_path = _check_symlink(args.out, "output file")
+        else:
+            out_dir = _check_symlink(args.out_dir, "output directory") if args.out_dir else target_p.parent
+            out_path = out_dir / f"{slug}.html"
+            if out_path.parent != out_dir:
+                raise SafetyError(f"Constructed file '{out_path}' traverses out of output directory '{out_dir}'")
+            _check_symlink(out_path, "output file")
+
+        opts = CompileOptions(
+            layout=args.layout,
+            sketch=(args.style == "sketch"),
+            allow_remote_icons=args.allow_remote_icons,
+        )
         bundle = compile_boards(target_p, workspace_root, options=opts)
     except SafetyError as exc:
         if args.json:
@@ -317,7 +368,15 @@ def _handle_render_html(args: argparse.Namespace) -> int:
 
     title = args.title or target_p.stem
     html_content = render_viewer_html(bundle, title=title)
-    written_path = write_html_atomic(out_path, html_content)
+    try:
+        written_path = write_html_atomic(out_path, html_content)
+    except (SafetyError, ViewerError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc), "code": EXIT_SAFETY}))
+        else:
+            sys.stderr.write(f"safety error: {exc}\n")
+        return EXIT_SAFETY
+
     uri = written_path.resolve().as_uri()
 
     if args.json:
