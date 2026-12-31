@@ -237,23 +237,23 @@ def test_row_move_without_approval_never_executes(env):
 
 
 def test_move_cluster_approval_with_per_item_override(env):
-    a = env.proposal("10", "set_parent", "parent", "4", cluster="c-epic")
-    b = env.proposal("14", "set_parent", "parent", "4", cluster="c-epic")
+    a = env.proposal("23", "set_parent", "parent", "4", cluster="c-epic")  # orphans: a first parent, no replacement
+    b = env.proposal("26", "set_parent", "parent", "4", cluster="c-epic")
     cluster = changes.approve_cluster("c-epic", [a, b], "d-cl", exclude=[b.id])
     result = env.apply([a, b], [cluster])
     assert statuses(result) == {a.id: "applied", b.id: "unapproved"}
-    assert env.item("10")["parent"] == "4" and env.item("14")["parent"] == "10"
+    assert env.item("23")["parent"] == "4" and env.item("26")["parent"] is None
 
 
 def test_move_item_override_rejects_inside_an_approved_cluster(env):
-    a = env.proposal("10", "set_parent", "parent", "4", cluster="c-epic")
-    b = env.proposal("14", "set_parent", "parent", "4", cluster="c-epic")
+    a = env.proposal("23", "set_parent", "parent", "4", cluster="c-epic")
+    b = env.proposal("26", "set_parent", "parent", "4", cluster="c-epic")
     approvals = [changes.approve_cluster("c-epic", [a, b], "d-cl"), changes.approve_item(b, "d-no", approve=False)]
     assert statuses(env.apply([a, b], approvals)) == {a.id: "applied", b.id: "unapproved"}
 
 
 def test_move_granularity_item_ignores_cluster_approvals(env):
-    a = env.proposal("10", "set_parent", "parent", "4", cluster="c-epic")
+    a = env.proposal("23", "set_parent", "parent", "4", cluster="c-epic")
     cluster = changes.approve_cluster("c-epic", [a], "d-cl")
     assert statuses(env.apply([a], [cluster], move_granularity="item")) == {a.id: "unapproved"}
     assert changes.MOVE_APPROVAL == "cluster"
@@ -397,7 +397,7 @@ def test_kill_mid_batch_resumes_without_double_comment(env):
 
 
 def test_failed_partial_is_recorded_and_repaired_next_run(env):
-    p = env.proposal("10", "set_parent", "parent", "4", cluster="c")
+    p = env.proposal("23", "set_parent", "parent", "4", cluster="c")
 
     def partial(call):
         if call["tool"] == "update_task":
@@ -410,10 +410,10 @@ def test_failed_partial_is_recorded_and_repaired_next_run(env):
     env.before_hook = None
     env.next_run("run-b")
     (fix,) = changes.repairs("run-a", env.items(), run_id="run-b", state_dir=env.sd)
-    assert (fix.item, fix.op, fix.field, fix.before, fix.after, fix.tier) == ("10", "set_parent", "parent", "3", "4", "move")
+    assert (fix.item, fix.op, fix.field, fix.before, fix.after, fix.tier) == ("23", "set_parent", "parent", None, "4", "move")
     assert fix.run_id == "run-b" and "run-a" in fix.reason
     result = env.apply([fix], [changes.approve_cluster(fix.cluster, [fix], "d2")])
-    assert statuses(result) == {fix.id: "applied"} and env.item("10")["parent"] == "4"
+    assert statuses(result) == {fix.id: "applied"} and env.item("23")["parent"] == "4"
     assert changes.repairs("run-a", env.items(), run_id="run-c", state_dir=env.sd) == []
 
 
@@ -530,8 +530,8 @@ def test_lock_files_do_not_disturb_the_guard(env):
 
 def test_move_to_no_parent_is_unsupported_not_a_silent_noop(env):
     """No contract op clears a parent: a move to None is refused before any write."""
-    p = env.proposal("10", "set_parent", "parent", None, cluster="c")
-    result = env.apply([p], [changes.approve_cluster("c", [p], "d")])
+    p = env.proposal("10", "set_parent", "parent", None, cluster="c")  # item 10 has a parent: per item
+    result = env.apply([p], [changes.approve_item(p, "d")])
     assert result.outcomes[0]["status"] == "denied" and result.outcomes[0]["rule"] == "unsupported"
     assert env.write_calls() == [] and env.item("10")["parent"] == "3"
 
@@ -649,8 +649,8 @@ def test_a_batch_approval_covers_only_the_ids_it_names(env):
 
 
 def test_a_cluster_approval_covers_only_its_own_cluster(env):
-    a = env.proposal("10", "set_parent", "parent", "4", cluster="c-one")
-    other = env.proposal("14", "set_parent", "parent", "4", cluster="c-two")
+    a = env.proposal("23", "set_parent", "parent", "4", cluster="c-one")
+    other = env.proposal("26", "set_parent", "parent", "4", cluster="c-two")
     approval = changes.approve_cluster("c-two", [other], "d")
     approval["approved"].append(a.id)  # hand-edited to name a move of another cluster
     assert changes.approval_for(a, [approval]) is None
@@ -954,7 +954,7 @@ def test_real_profile_mixed_row_never_raises_and_records_what_it_applied(real):
              real.proposal(10, "add_label", "labels", "needs-triage"),
              real.proposal(10, "add_link", "links", {"target": real.key(20), "kind": "relates"}),
              real.proposal(10, "set_parent", "parent", real.key(4), cluster="c")]
-    approvals = approvals_for(props) + [changes.approve_cluster("c", props[3:], "d-mv")]
+    approvals = approvals_for(props)  # item 10 has a parent: the move replaces it, so it is approved per item
     result = real.apply(props, approvals)
     st = {o["op"]: (o["status"], o["rule"]) for o in result.outcomes}
     assert st["edit_text"] == ("applied", None) and st["add_label"] == ("applied", None)
@@ -1037,7 +1037,7 @@ def test_a_clear_parent_cannot_carry_a_cluster_so_no_cluster_approval_covers_it(
     p = changes.Proposal.new(run_id="r", item="10", op="clear_parent", field="parent", before="3", after=None)
     forged = changes.Proposal(**dict(p.to_dict(), cluster="c1", evidence=(), id=changes.Proposal.content_id(
         "r", "10", "clear_parent", "parent", "3", None, "move", "c1")))
-    assert forged.intact()
+    assert not forged.intact()  # a saved proposal is checked with the rules `Proposal.new` holds
     cluster_approval = {"decision_id": "d", "tier": "move", "granularity": "cluster", "cluster": "c1",
                         "approved": [forged.id], "rejected": []}
     assert changes.approval_for(forged, [cluster_approval]) is None

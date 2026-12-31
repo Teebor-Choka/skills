@@ -80,7 +80,7 @@ Per item, in input order, per proposal:
    line, the write happened before a crash, so only the record is posted (`applied`).
 9. The field no longer holds `before`: `stale`, back to the queue.
 10. Bind the values (`write_values`) and render with `render_call`. `denied` (`unsupported`) when the
-    contract cannot express the call (no op clears a value except `clear_parent`, which a revert makes; edit_text needs both text fields from the
+    contract cannot express the call (no op clears a value except `clear_parent`, which a revert makes, and `remove_label`, likewise; edit_text needs both text fields from the
     read; a replace-style label write needs the label list) or the render fails. Guard denial:
     `denied` with the guard's rule; the rest of the batch continues.
 11. The record must be renderable (raw and serialized secret scan): else `refused`, before any write.
@@ -174,8 +174,21 @@ edited or by another author, refuses the whole plan with `RevertError` naming ea
 changes. So does a missing log with no block anywhere, and an item with a write the log shows only as
 `pending` (the run died mid-write): `reconcile` settles it first. Inverse proposals take the revert run's id and
 the original tier; revert moves have `cluster=None`, so each needs its own per-item approval (a
-cluster approval never covers one). Labels, links and comments have no inverse op in the contract.
-They are listed in `manual` for a human to undo, never reported as reverted. A move whose inverse removes the
+cluster approval never covers one). A move that replaces an existing parent is approved per item too, in a
+revert as anywhere: gh replaces a parent without an error, so the summary says `REPLACES parent X`. Links and
+comments have no inverse op in the contract; they are listed in `manual` for a human to undo, never reported as
+reverted. A label has one when the run's local log exists: for each `add_label` the log shows applied, and only
+while the item still carries the label, the plan holds `remove_label` (tier `rewrite`, `before` is
+`<run id>:<proposal id>` of the `add_label`, `after` the label), a per-item approval record (the human approves the
+one summary hash, as for any revert move), through GitHub `gh issue edit --remove-label`. A label the item no longer
+carries is noted as already gone and sent nothing. A label an earlier revert already removed is noted as already
+reverted and left alone, so whoever put it back is not undone twice. A label that is not a plain name, every label
+when the log is gone (a comment is not proof of what groom added), and every label when the source run's guard
+file no longer names its scope, is listed in `manual`. `plan_revert(scope=...)` refuses a source run made in another
+scope: item numbers repeat across repos. The engine repeats the checks at apply and refuses `not-added-by-groom`
+(the run's log does not show the `add_label` on that item as applied, in a scope the active run holds),
+`no-labels` (the read holds no label list) or `already-reverted`; the session denies a `remove_label` that is not in the
+revert decision of the run it cites (`wrong-source`). A move whose inverse removes the
 parent (an adopted orphan) is planned as `clear_parent` (`before` the parent, `after` None),
 per-item approval like any revert move; through GitHub it is `gh issue edit --remove-parent`. A transport with no such
 form (the fake profile, MCP) reports it `denied` (`unsupported`): a suggestion. Reverting a `clear_parent` plans a

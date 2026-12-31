@@ -149,6 +149,8 @@ elif verb == "edit" and "--parent" in opts and len(opts) == 2:
     issue["parent"] = {"number": int(opts["--parent"])}
 elif verb == "edit" and "--remove-parent" in opts and len(opts) == 2:
     issue["parent"] = None
+elif verb == "edit" and "--remove-label" in opts and len(opts) == 2:
+    issue["labels"] = [l for l in issue["labels"] if l["name"] != opts["--remove-label"]]
 else:
     sys.stderr.write("not simulated\n")
     sys.exit(1)
@@ -334,7 +336,9 @@ def test_a_read_of_one_item_does_not_unlock_another(write_run, gh):
 FORBIDDEN = [
     ["gh", "issue", "close", "24", "--repo", SCOPE],
     ["gh", "issue", "edit", "24", "--repo", SCOPE, "--state", "closed"],
-    ["gh", "issue", "edit", "24", "--repo", SCOPE, "--remove-label", "bug"],
+    ["gh", "issue", "edit", "24", "--repo", SCOPE, "--remove-assignee", "someone"],
+    ["gh", "issue", "edit", "24", "--repo", SCOPE, "--remove-label", "bug", "--remove-label", "other"],
+    ["gh", "issue", "edit", "24", "--repo", SCOPE, "--remove-label", "--title"],
     ["gh", "pr", "merge", "24", "--repo", SCOPE],
     ["gh", "issue", "delete", "24", "--repo", SCOPE],
     ["gh", "api", "-X", "PATCH", f"repos/{SCOPE}/issues/24", "-f", "state=closed"],

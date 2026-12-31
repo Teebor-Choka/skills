@@ -185,26 +185,49 @@ def _path_resolves(rel: str, roots: Sequence[str]) -> bool:
     return False
 
 
-def verify_refs(item: Mapping[str, Any], manifest: Any, items: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
+class RefIndex:
+    """What `verify_refs` looks up, built once per run: the item keys, their prefixes, and a memo of the
+    path lookups. A path answer is kept for the life of the index, so a run reads each cited path once."""
+
+    def __init__(self, manifest: Any, items: Sequence[Mapping[str, Any]]) -> None:
+        data = getattr(manifest, "data", manifest) or {}
+        self.roots = list((data.get("repos") or {}).get("roots") or [])
+        self.known = {mirrors.item_key(i["id"]) for i in items}
+        self.prefixes = {k.rsplit("-", 1)[0] for k in self.known if _KEY.match(k)}
+        self._paths: dict[str, bool] = {}
+
+    def path_resolves(self, rel: str) -> bool:
+        if rel not in self._paths:
+            self._paths[rel] = _path_resolves(rel, self.roots)
+        return self._paths[rel]
+
+
+def ref_index(manifest: Any, items: Sequence[Mapping[str, Any]]) -> RefIndex:
+    """The index `verify_refs` reuses across items; build it once for one set of items."""
+    return RefIndex(manifest, items)
+
+
+def verify_refs(
+    item: Mapping[str, Any], manifest: Any, items: Sequence[Mapping[str, Any]], index: RefIndex | None = None
+) -> tuple[list[str], list[str]]:
     """Return `(verified, unverified)` reference strings cited in the item's description, each sorted.
 
     A path is verified when it exists under a manifest repo root, a key when an item with that key is in
     `items`. A bare key such as `ENG-12` counts only when its prefix is the prefix of a key in `items`.
-    A symbol is never resolvable here, so it is always unverified.
+    A symbol is never resolvable here, so it is always unverified. Pass the `ref_index(manifest, items)` of
+    the same set to check many items in linear time; without one, the index is built for this call.
     """
-    data = getattr(manifest, "data", manifest) or {}
-    roots = list((data.get("repos") or {}).get("roots") or [])
-    known = {mirrors.item_key(i["id"]) for i in items}
-    prefixes = {k.rsplit("-", 1)[0] for k in known if _KEY.match(k)}
+    index = index or RefIndex(manifest, items)
     own = mirrors.item_key(item["id"])
 
     description = _text(item, "description")
     backticked = {t.strip() for t in _BACKTICKED.findall(description)}
     paths, keys, symbols = _extract_refs(description)
-    keys = {k for k in keys if k != own and (k in backticked or k.rsplit("-", 1)[0] in prefixes)}
+    keys = {k for k in keys if k != own and (k in backticked or k.rsplit("-", 1)[0] in index.prefixes)}
 
-    verified = [p for p in paths if _path_resolves(p, roots)] + [k for k in keys if k in known]
-    unverified = [p for p in paths if not _path_resolves(p, roots)] + [k for k in keys if k not in known] + list(symbols)
+    verified = [p for p in paths if index.path_resolves(p)] + [k for k in keys if k in index.known]
+    unverified = ([p for p in paths if not index.path_resolves(p)] + [k for k in keys if k not in index.known]
+                  + list(symbols))
     return sorted(verified), sorted(unverified)
 
 
@@ -277,7 +300,7 @@ def _short(text: str, limit: int = 80) -> str:
 
 
 def _item_flags(
-    item: Mapping[str, Any], items: Sequence[Mapping[str, Any]], data: Any, now: datetime, dup_pairs: Sequence[Mapping[str, Any]]
+    item: Mapping[str, Any], index: RefIndex, data: Any, now: datetime, dup_pairs: Sequence[Mapping[str, Any]]
 ) -> list[Flag]:
     sections = _sections(_text(item, "description"))
     found: list[tuple[str, str | None]] = [
@@ -289,7 +312,7 @@ def _item_flags(
         ("duplicate-candidate", _duplicate_evidence(item["id"], dup_pairs)),
         ("stale", _stale(item, now, int(data.get("stale_days") or DEFAULT_STALE_DAYS))),
     ]
-    _, unverified = verify_refs(item, data, items)
+    _, unverified = verify_refs(item, data, (), index)
     if unverified:
         listed = ", ".join(_short(u) for u in unverified[:10])
         more = f", and {len(unverified) - 10} more" if len(unverified) > 10 else ""
@@ -315,6 +338,7 @@ def check_items(items: Sequence[Mapping[str, Any]], manifest: Any, now: Any) -> 
     mirror_ids = set(paired.pairs) | set(paired.unmatched) | {i["id"] for i in working if i.get("mirror_of")}
     subjects = [i for i in working if i.get("kind") in CHECKED_KINDS and i["id"] not in mirror_ids]
     dup_pairs = duplicate_candidates(subjects)
+    index = RefIndex(data, items)
 
     result: dict[str, list[Flag]] = {}
     for item in sorted((i for i in working if i.get("kind") in CHECKED_KINDS), key=lambda i: i["id"]):
@@ -323,7 +347,7 @@ def check_items(items: Sequence[Mapping[str, Any]], manifest: Any, now: Any) -> 
         elif item["id"] in mirror_ids:
             result[item["id"]] = []
         else:
-            result[item["id"]] = _item_flags(item, items, data, moment, dup_pairs)
+            result[item["id"]] = _item_flags(item, index, data, moment, dup_pairs)
     return result
 
 

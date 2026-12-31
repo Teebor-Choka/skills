@@ -974,3 +974,52 @@ def test_a_needs_epic_group_is_split_by_page_size_and_each_part_keeps_the_note()
     assert [len(p["items"]) for p in parts] == [2, 2, 1] and all(len(p["items"]) <= 2 for p in parts)
     assert all("groom cannot create" in p["note"] and p["suggested_epic"]["from"] == nid(10) for p in parts)
     assert len({p["id"] for p in parts}) == 3 and result["pages"] == [[p["id"]] for p in parts]
+
+
+# ---- the suggested epic comes from one repo ---------------------------------------------------------------------
+
+
+def elsewhere(n, scope="other-team", **extra):
+    """An orphan of another tracker scope (a repo); its id is `tracker:<scope>/ENG-<100+n>`."""
+    rec = orphan(n, **extra)
+    return dict(rec, id=f"tracker:{scope}/ENG-{100 + n}")
+
+
+def other(n, scope="other-team"):
+    return f"tracker:{scope}/ENG-{100 + n}"
+
+
+def test_the_suggested_epic_comes_from_the_repo_holding_most_of_the_group():
+    # the home repo's member is the most cited, but two members sit in the other repo
+    items = [orphan(1, title="Home hub"), elsewhere(2, title="Away A"), elsewhere(3, title="Away B")]
+    refs = refs_of((other(2), nid(1)), (other(3), nid(1)), (nid(1), other(2)))
+    (group,) = by_type(build(items, refs=refs), "needs-epic")
+    assert group["suggested_epic"]["from"] == other(2)  # the more cited of the repo with two members
+    assert group["suggested_epic"]["title"] == "Away A"
+
+
+def test_a_tie_between_repos_goes_to_the_most_cited_member_then_the_lowest_id():
+    items = [orphan(1, title="Home"), elsewhere(2, title="Away")]
+    even = build(items, refs=refs_of((nid(1), other(2)), (other(2), nid(1))))  # one member each, cited once each
+    assert by_type(even, "needs-epic")[0]["suggested_epic"]["from"] == min(nid(1), other(2))
+    bystander = node(4, [], parent=PROJECT, title="Bystander")  # not an orphan, so it adds no member to a repo
+    busy = build(items + [bystander], refs=refs_of((nid(1), other(2)), (nid(4), other(2))))
+    assert by_type(busy, "needs-epic")[0]["suggested_epic"]["from"] == other(2)  # cited twice, the home one never
+
+
+def test_the_note_says_when_the_members_span_repos_and_where_the_suggestion_comes_from():
+    items = [orphan(1), elsewhere(2), elsewhere(3)]
+    (group,) = by_type(build(items, refs=refs_of((nid(1), other(2)), (other(3), other(2)))), "needs-epic")
+    assert "span" in group["note"] and "other-team" in group["note"] and "example-team" in group["note"]
+    assert "2 of 3" in group["note"]
+    same = [orphan(1), orphan(2)]
+    (calm,) = by_type(build(same, refs=refs_of((nid(1), nid(2)))), "needs-epic")
+    assert "span" not in calm["note"]
+
+
+def test_the_suggestion_does_not_depend_on_input_order():
+    items = [orphan(1, title="Home"), elsewhere(2, title="Away A"), elsewhere(3, title="Away B")]
+    refs = refs_of((nid(1), other(2)), (other(3), other(2)))
+    forward = by_type(build(items, refs=refs), "needs-epic")[0]
+    backward = by_type(build(list(reversed(items)), refs=refs), "needs-epic")[0]
+    assert forward["suggested_epic"] == backward["suggested_epic"] and forward["note"] == backward["note"]

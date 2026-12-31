@@ -662,7 +662,9 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if unknown:
         run.warnings.append(f"{unknown} item(s) without a readable state: treated as open")
     check_nodes = mirrors.pair_mirrors(_check_nodes(items), manifest).items
-    memory = _verdict_effects(run, items, closed, now)
+    store = verdicts.load(_verdict_dir(run))
+    run.warnings.extend(store.warnings)
+    memory = _verdict_effects(run, store, items, closed, now)
     flags = checks.check_items(_with_stale_floor(check_nodes, memory.stale_floor), manifest, now)
     if run.profile["name"] in PARENT_UNREAD:
         flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
@@ -696,6 +698,8 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if blind:
         run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
                             "idempotency and revert from the comment degrade to the local log only")
+    # the clusters decide which dismissed findings the run still makes: only those verdicts still apply
+    memory = _verdict_effects(run, store, items, closed, now, live=_live_fingerprints(built))
     snap = _snapshot(run, check_nodes, docs, closed, _verdict_notes(memory))
     analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred,
                 "closed": sorted(closed),
@@ -723,14 +727,27 @@ def _verdict_dir(run: Run) -> Path:
     return run.workspace / SNAPSHOT_DIR
 
 
-def _verdict_effects(run: Run, items: Sequence[Mapping[str, Any]], closed: set[str], now: str) -> verdicts.Effects:
-    """What the human's earlier verdicts do to this run (`verdicts.effects`); a garbled line warns, it is never trusted."""
-    store = verdicts.load(_verdict_dir(run))
-    run.warnings.extend(store.warnings)
+def _verdict_effects(run: Run, store: verdicts.Store, items: Sequence[Mapping[str, Any]], closed: set[str], now: str,
+                     live: Mapping[str, Iterable[str]] | None = None) -> verdicts.Effects:
+    """What the human's earlier verdicts do to this run (`verdicts.effects`). Before the clusters exist (`live`
+    None) a proposal verdict is judged on the item alone, which is what the clustering needs; after, on the
+    findings the run still makes, so a verdict the finding has moved past is lifted, not shown as in force."""
     info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")}
             for i in items if i["node_id"] not in closed}
     days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
-    return verdicts.effects(store.active(), info, now=now, stale_days=days)
+    return verdicts.effects(store.active(), info, now=now, stale_days=days, live=live)
+
+
+def _live_fingerprints(built: Mapping[str, Any]) -> dict[str, set[str]]:
+    """node id -> the proposal fingerprints this run makes (in a cluster) or hides (dismissed). A cluster saved
+    by an older version has none, so none of its proposal verdicts reads as in force."""
+    live: dict[str, set[str]] = {}
+    for cluster in built.get("clusters") or []:
+        for node_id, fingerprint in (cluster.get("fingerprints") or {}).items():
+            live.setdefault(node_id, set()).add(fingerprint)
+    for hidden in built.get("dismissed") or []:
+        live.setdefault(hidden["id"], set()).add(hidden["fingerprint"])
+    return live
 
 
 def _later(a: str | None, b: str) -> str:
@@ -759,14 +776,18 @@ def _verdict_notes(memory: verdicts.Effects) -> dict[str, str]:
     return {k: "; ".join(sorted(v)) for k, v in notes.items()}
 
 
-def verdict_count(run: Run) -> int:
-    """Verdicts in force for the items of this run: the number `summary` and `status` show."""
+def verdict_statuses(run: Run) -> dict[str, str]:
+    """verdict id -> active, lifted, expired or absent, for every verdict not withdrawn, as this run reads them now
+    (a verdict recorded since `start` counts: its finding is in the run's clusters)."""
     items = [i for i in run.state.get("items", {}).values() if i.get("state") != "closed"]
     now = run.now or datetime.now(timezone.utc).isoformat()
-    store = verdicts.load(_verdict_dir(run))
-    info = {i["node_id"]: {"content": verdicts.content_hash(i), "activity": i.get("activity")} for i in items}
-    days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
-    return verdicts.effects(store.active(), info, now=now, stale_days=days).active
+    live = _live_fingerprints((run.state.get("analysis") or {}).get("clusters") or {})
+    return _verdict_effects(run, verdicts.load(_verdict_dir(run)), items, set(), now, live=live).statuses
+
+
+def verdict_count(run: Run) -> int:
+    """Verdicts in force for the items of this run: the number `summary` and `status` show."""
+    return sum(1 for s in verdict_statuses(run).values() if s == verdicts.ACTIVE)
 
 
 def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str] = frozenset(),
@@ -781,6 +802,7 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
     out = [{"id": org_id, "kind": "org", "parent": None, "title": data["org"]}]
     out += [{"id": f"segment:{s}", "kind": "segment", "parent": org_id, "title": names.get(s, s)} for s in used]
     kinds = {n["id"]: n["kind"] for n in check_nodes}
+    refs = checks.ref_index(data, check_nodes)
     for n in check_nodes:
         if n.get("mirror_of") and n["mirror_of"] not in ids:
             run.warnings.append(f"{nodes.label(n['id'])}: mirror of an item outside the run; left out of the snapshot")
@@ -789,7 +811,7 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
         if parent and nodes.RANK[n["kind"]] < nodes.RANK[kinds[parent]]:
             run.warnings.append(f"{nodes.label(n['id'])}: a {n['kind']} under a {kinds[parent]}; placed under its segment")
             parent = None
-        verified, unverified = checks.verify_refs(n, data, check_nodes)
+        verified, unverified = checks.verify_refs(n, data, check_nodes, refs)
         out.append({
             "id": n["id"], "kind": n["kind"], "source": "tracker",
             "parent": parent or f"segment:{assignment[n['id']]}", "mirror_of": n.get("mirror_of"),
@@ -855,6 +877,8 @@ def _describe(p: Mapping[str, Any]) -> str:
         return f"set the parent of {_safe(p['item'])} to {_safe(p['after'])}"
     if p["op"] == "clear_parent":
         return f"remove the parent of {_safe(p['item'])}"
+    if p["op"] == "remove_label":
+        return f"remove the label {_safe(p['after'])} from {_safe(p['item'])}"
     if p["op"] == "edit_text":
         return f"rewrite the {p['field']} of {p['item']}"
     return f"{p['op']} on {p['item']}: {_safe(p['after'])}"
@@ -934,7 +958,7 @@ def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, 
         allowed = [o for o in changes.OP_TIER if o not in changes.REVERT_ONLY]
         if p.get("op") not in allowed:
             raise SessionError(f"an edit may use only the ops {', '.join(allowed)}; never a close or "
-                               "state change (INV-1), and clear_parent only comes from a revert", "unknown-op")
+                               "state change (INV-1), and clear_parent and remove_label only come from a revert", "unknown-op")
         if p.get("item") not in members:
             raise SessionError(f"{nodes.label(p.get('item'))} is not in cluster {cluster['id']}", "outside-cluster")
         if p["op"] == "edit_text" and p.get("field") not in ("title", "description"):
@@ -974,7 +998,8 @@ def _dismissals(run: Run, cluster: Mapping[str, Any], wanted: list[str] | None, 
     for node_id in wanted if wanted is not None else sorted(entries):
         item = run.state["items"].get(node_id)
         if item is None or node_id not in fingerprints:
-            raise SessionError(f"{nodes.label(node_id)} cannot be dismissed: the run holds no verdict key for it",
+            raise SessionError(f"{nodes.label(node_id)} cannot be dismissed: the run holds no verdict key for it "
+                               "(a run saved by an older version has none: `finish`, then `start` again)",
                                "no-fingerprint")
         out.append(verdicts.make_record(
             item=node_id, kind=kind, cluster=cluster["type"], fingerprint=fingerprints[node_id],
@@ -1095,13 +1120,21 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
     def entry(p: changes.Proposal) -> list[str]:
         if p.id in refused:
             return [f"  {p.op} on {_safe(p.item)} {_safe(p.field)}: {REFUSED_SECRET}"]
+        if p.op == "remove_label":
+            source = str(p.before).split(":", 1)[0]
+            return [f"  remove_label on {_safe(p.item)}: {_safe(p.after)} (revert: undoes the label groom added in run "
+                    f"{_safe(source)}; per-item approval record)"]
         if p.tier == "rewrite":
             if p.id in reverts:
                 return ([f"  {_safe(p.item)} {_safe(p.field)} (revert: the current text, then the restored text):"]
                         + _diff_lines(_current_text(run, p), p.after, full, cut))
             return [f"  {_safe(p.item)} {_safe(p.field)}:"] + _diff_lines(p.before, p.after, full, cut)
         if p.tier == "move":
-            return [f"  [{_safe(p.cluster)}] {_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
+            where = f"[{_safe(p.cluster)}] " if p.cluster else ""
+            if changes.replaces_parent(p):
+                return [f"  {where}{_safe(p.item)}: REPLACES parent {_safe(p.before)} with {_safe(p.after)} "
+                        "(per-item approval record)"]
+            return [f"  {where}{_safe(p.item)}: parent {_safe(p.before) or '(none)'} -> {_safe(p.after) or '(none)'}"]
         if p.op == "comment":
             return ([f"  comment on {_safe(p.item)}:"]
                     + [f"    > {_summary_line(line, full, cut)}" for line in str(p.after).split("\n")])
@@ -1110,7 +1143,8 @@ def render_summary(run: Run, decisions: Sequence[Mapping[str, Any]], *,
     groups = [
         ("additive", "Additive batch ({n} change(s), one approval):"),
         ("rewrite", "Rewrite ({n} item(s), approve each diff):"),
-        ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster):"),
+        ("move", "Moves ({n}, approve per cluster, reject single items by editing the cluster; a move that "
+                 "replaces a parent gets its own approval record):"),
     ]
     lines, used, hidden = [], 0, 0
     for tier, header in groups:
@@ -1182,7 +1216,12 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
         _reconcile(run, scope, {k: i for (s, k), i in by_key.items() if s == scope}, execute, conflict_errors)
         mine = [(d, p) for d in decisions for p in d["proposals"] if (scope, p.item) in by_key]
         ready: list[changes.Proposal] = []
-        for _, p in mine:
+        for d, p in mine:
+            if p.op == "remove_label" and not _reverts_the_run_of(d, p):
+                result.outcomes.append({"id": p.id, "item": p.item, "op": p.op, "tier": p.tier, "status": "denied",
+                                        "rule": "wrong-source", "detail": "a label is removed only by the revert of the "
+                                        "run that added it"})
+                continue
             node = snap.get(by_key[(scope, p.item)]["node_id"])
             try:
                 nodes.assert_editable(node or {})
@@ -1203,6 +1242,12 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
     run.steps.append("change-log")
     run.state["change_log"] = str(changelog.log_path(run.run_id, state_dir=run.state_dir))
     return result
+
+
+def _reverts_the_run_of(decision: Mapping[str, Any], p: changes.Proposal) -> bool:
+    """A `remove_label` belongs to the revert decision of the run its `before` names, and to none other."""
+    source = str(p.before).split(":", 1)[0]
+    return decision.get("answer") == "revert" and decision.get("cluster") == f"revert:{source}"
 
 
 def _prior_runs(run: Run, scope: str) -> list[str]:
@@ -1250,7 +1295,8 @@ def _approvals(run: Run, pairs: list[tuple[Mapping[str, Any], changes.Proposal]]
     if "move" in tiers:
         per_cluster: dict[str, tuple[str, list]] = {}
         for d, p in pairs:
-            if p.tier == "move" and p.cluster is None:  # a revert move has no cluster: approved per item
+            if p.tier == "move" and (p.cluster is None or changes.replaces_parent(p)):
+                # a revert move has no cluster, and a move that replaces a parent is never one cluster's: per item
                 out.append(changes.approve_item(p, d["decision_id"]))
             elif p.tier == "move":
                 per_cluster.setdefault(p.cluster, (d["decision_id"], []))[1].append(p)

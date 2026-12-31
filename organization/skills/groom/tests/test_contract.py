@@ -107,7 +107,7 @@ def _swap_gh_form(doc: dict, op: str, form: list) -> None:
 _R = ["--repo", "{owner}/{repo}"]
 # r6: each was accepted by validation before the review fixes.
 GH_FORMS_REJECTED = [
-    ("remove-label", "add_label", ["gh", "issue", "edit", "{item}", *_R, "--remove-label", "{label}"]),
+    ("remove-label", "add_label", ["gh", "issue", "edit", "{item}", *_R, "--add-label", "{label}", "--remove-label", "{label}"]),
     ("remove-assignee", "comment", ["gh", "issue", "edit", "{item}", *_R, "--remove-assignee", "{body}"]),
     ("delete-last", "comment", ["gh", "issue", "comment", "{item}", *_R, "--delete-last", "--body", "{body}"]),
     ("edit-last", "comment", ["gh", "issue", "comment", "{item}", *_R, "--edit-last", "--body", "{body}"]),

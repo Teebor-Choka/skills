@@ -618,7 +618,7 @@ def cmd_revert(args: argparse.Namespace) -> None:
     items = {i["id"]: i for i in run.state["items"].values() if i["scope"] == scope}
     try:
         plan = revert.plan_revert(args.run_id, items, revert_run_id=run.run_id,
-                                  author_ids={author} if author else None)
+                                  author_ids={author} if author else None, scope=scope)
     except revert.RevertError as err:
         raise Refused(_one_line(err)) from None
     unread = [k for k in revert.changed_items(args.run_id) if k not in items]
@@ -659,9 +659,23 @@ def _verdict_dir(args: argparse.Namespace) -> Path:
         return Path(".") / session.SNAPSHOT_DIR
 
 
+def _verdict_statuses(base: Path) -> dict[str, str]:
+    """verdict id -> status, judged against the items a held run of this workspace read. With no such run
+    nothing can be judged without reading the tracker, so the caller shows `unchecked`."""
+    try:
+        run = _run_from(_load())
+    except Refused:
+        return {}
+    if (run.workspace / session.SNAPSHOT_DIR).resolve() != base.resolve():
+        return {}
+    return session.verdict_statuses(run)
+
+
 def cmd_verdicts(args: argparse.Namespace) -> None:
     """List the verdicts kept for the workspace, or withdraw one. Local only: no tracker call, no run needed.
-    A withdrawal takes effect at the next `start`."""
+    Each row shows its status: active, lifted (the item or its finding changed), expired (a stale verdict past
+    `stale_days`), absent (the item is not in the run), or unchecked (no run of this workspace is held, so
+    nothing was compared). A withdrawal takes effect at the next `start`."""
     base = _verdict_dir(args)
     if args.action == "withdraw":
         if not args.id:
@@ -676,9 +690,12 @@ def cmd_verdicts(args: argparse.Namespace) -> None:
     if args.id:
         raise Refused("list takes no id")
     store = verdicts.load(base)
-    rows = [{k: r.get(k) for k in ("id", "item", "kind", "cluster", "at", "run", "flags")} for r in store.active()]
+    statuses = _verdict_statuses(base)
+    rows = [dict({k: r.get(k) for k in ("id", "item", "kind", "cluster", "at", "run", "flags")},
+                 status=statuses.get(r["id"], "unchecked")) for r in store.active()]
     lines = [f"verdicts ({len(rows)}), kept in the workspace, never written to the tracker:"]
-    lines += [f"  {r['id']}  {r['kind']}  {r['cluster']}  {r['item']}  {r['at']}  run {r['run']}" for r in rows]
+    lines += [f"  {r['id']}  {r['status']}  {r['kind']}  {r['cluster']}  {r['item']}  {r['at']}  run {r['run']}"
+              for r in rows]
     if not rows:
         lines.append("  none")
     lines += [f"warning: {w}" for w in store.warnings]

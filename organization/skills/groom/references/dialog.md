@@ -99,14 +99,14 @@ changes it.
 
 ## Answers
 
-| Answer                                                        | Effect                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `accept`                                                      | the cluster's recommended proposals, as shown                                                                                                                                                                                                                                                                                                                                                        |
-| `edit`                                                        | `edit([{op, item, field, after}, ...])` replaces the recommendation: other comments, a rewrite of a title or description (`edit_text`), a move (`set_parent`). Items must belong to the cluster and be editable; ops are the contract's only, never a close or state change, and never `clear_parent` (only a revert makes it). A `set_parent` target must be another open item the run read, in the |
+| Answer                                                        | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accept`                                                      | the cluster's recommended proposals, as shown                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `edit`                                                        | `edit([{op, item, field, after}, ...])` replaces the recommendation: other comments, a rewrite of a title or description (`edit_text`), a move (`set_parent`). Items must belong to the cluster and be editable; ops are the contract's only, never a close or state change, and never `clear_parent` or `remove_label` (only a revert makes them). A `set_parent` on an item that already has a parent replaces it: the summary says `REPLACES parent X` and approves it per item. A `set_parent` target must be another open item the run read, in the |
 | item's own scope, not the item itself and not a synced mirror |
-| `skip`                                                        | nothing to write                                                                                                                                                                                                                                                                                                                                                                                     |
-| `ask-later`                                                   | an additive marker comment on each editable item of the cluster, `groom ask-later marker` then `run: <run id>`. Once written, the next `analyze` lists the item under `deferred`, outside every cluster. Only a comment that is exactly that marker counts; the text quoted elsewhere does not                                                                                                       |
-| `dismiss`                                                     | a local verdict per item of the cluster, or per `--item ID ...` (a node id or a key such as `24` or `#24`): nothing is written to the tracker, in read-only runs too. See Verdicts. `skip` still means "not now" and remembers nothing                                                                                                                                                               |
+| `skip`                                                        | nothing to write                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ask-later`                                                   | an additive marker comment on each editable item of the cluster, `groom ask-later marker` then `run: <run id>`. Once written, the next `analyze` lists the item under `deferred`, outside every cluster. Only a comment that is exactly that marker counts; the text quoted elsewhere does not                                                                                                                                                                                                                                                           |
+| `dismiss`                                                     | a local verdict per item of the cluster, or per `--item ID ...` (a node id or a key such as `24` or `#24`): nothing is written to the tracker, in read-only runs too. See Verdicts. `skip` still means "not now" and remembers nothing                                                                                                                                                                                                                                                                                                                   |
 
 A proposal already in place (the comment exists, the field already holds the value) is dropped, so a
 rerun on unchanged state proposes nothing (INV-14). groom's own comments (change blocks, ask-later
@@ -149,7 +149,8 @@ the guard rule, or `unsupported` when the transport cannot do the op: a suggesti
 plans the inverse batch of a past run. Pass `groom_author` (the comment author id groom writes as) to
 `prepare_run`: when the local log is gone, only blocks by that author count, and without it a revert from
 the comments alone refuses. With the log present, the log alone decides what is reverted; a block the
-log does not back is listed for the human, never reverted. Revert moves are approved per item. With the
+log does not back is listed for the human, never reverted. Revert moves are approved per item: each has its own approval record in the engine, and the human approves the
+whole batch with the one summary hash. A label removal and a move that replaces a parent are per-item records too. With the
 CLI, `revert --groom-author LOGIN` (and `start --groom-author`) in a write run is refused unless it is
 the token's own login (`gh api user`, compared casefolded); a read-only run allows another login and
 labels the plan "blocks trusted from author X (token login Y)".
@@ -199,9 +200,9 @@ site stays loopback only and groom adds no route.
   to `gh` (`adapter-contract.md`, Limits).
 - Response normalization is a table in `session.py` per profile and transport until the profile format
   carries a response mapping.
-- Open items: the GitHub parent form (`gh issue edit --parent`, and `--remove-parent` for a revert, are enabled but
-  confirmed from the CLI help only, never run against a live repo; MCP `set_parent` is unverified, so through MCP a move is a
-  suggestion), Linear tool names on the target server, Kaneo (no project id in the manifest for
+- Open items: MCP `set_parent` is unverified, so through MCP a move is a suggestion (the `gh` forms `--parent` and
+  `--remove-parent` were run on a scratch repo, see `adapters-github-linear.md`; cross-repo URLs and the first gh
+  version with the flag are untested), Linear tool names on the target server, Kaneo (no project id in the manifest for
   `list_tasks`, parents are relations no profile op reads, no comments in the task reply, so every
   write on it refuses `no-comments`), whether the GitHub MCP `issue_read get` reply carries comments
   (if not, the same refusal until the profile gets a comments read).
@@ -227,7 +228,15 @@ see verdicts. Answering the cluster again withdraws the verdicts of the answer i
   move under) has a new fingerprint and is proposed anew.
 - An item with a verdict stays in the snapshot with a `verdict` flag saying what was decided, and
   `analysis["clusters"]["dismissed"]` lists the items kept out of clusters. `start` counts them (`counts.dismissed`),
-  and `summary` and `status` show the verdicts in force (`counts.verdicts`).
+  and `summary` and `status` show the verdicts in force (`counts.verdicts`). Only an active verdict is counted,
+  noted with a `verdict` flag or applied (see the statuses below).
 - A verdict line with a missing or malformed field is skipped with a warning; it never counts. A verdict dated after
   the run's clock (a future `--now`) is treated as expired.
-- `verdicts` lists the workspace's verdicts and `verdicts withdraw ID` ends one (local only).
+- Every verdict has one status, decided in one place (`verdicts.status`): `active` (in force), `lifted` (the
+  item's text changed, it has newer tracker activity, or, for a proposal verdict, the run no longer makes the
+  finding that was dismissed, so the item is back in a cluster), `expired` (a stale verdict past `stale_days`)
+  or `absent` (its item is not in the run). A lifted or expired verdict stays in the file; it just no longer
+  counts or applies.
+- `verdicts` lists the workspace's verdicts with their status and `verdicts withdraw ID` ends one (local only).
+  The status is judged against the items of the run this workspace holds; with no such run the list shows
+  `unchecked`, because nothing was compared and a tracker read is not made here.

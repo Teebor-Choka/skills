@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
@@ -34,17 +35,23 @@ import tracker_profile
 
 TIERS = ("additive", "rewrite", "move")
 OP_TIER = {"comment": "additive", "add_label": "additive", "add_link": "additive", "edit_text": "rewrite",
-           "set_parent": "move", "clear_parent": "move"}
+           "set_parent": "move", "clear_parent": "move", "remove_label": "rewrite"}
 # `clear_parent` removes a parent (`gh issue edit --remove-parent`). It exists to undo a move that gave an
 # orphan its first parent, so only a revert makes it, enforced in four places: a proposal of it takes no cluster
 # (`Proposal.new`, so `cluster_proposal` and a cluster approval cannot reach it), an `edit` answer is refused
 # (`session._check_edit`), the profile validator accepts it only as the exact gh argv form, and the guard
 # denies it on the hook channel, the agent's own call (`guard.REVERT_ONLY_OPS`).
+# `remove_label` (`--remove-label`) undoes an `add_label` and is confined the same way, with two more rules. Its
+# tier is `rewrite`: a per-item approval, never a batch. Its `after` is the label, a plain name
+# (`guard.LABEL_PATTERN`); its `before` names the change it undoes as `<run id>:<proposal id>`, and `apply`
+# refuses it unless that run's local log shows groom applied that `add_label` on that item (`_added_by_groom`).
 REVERT_ONLY = guard.REVERT_ONLY_OPS
+_SOURCE = re.compile(r"([A-Za-z0-9._-]{1,80}):(p-[0-9a-f]{16})")
 # The field each op may write (the name the normalized item and the change record use). A rewrite never
 # reaches labels or the parent, and a move never records a text field as its before-value.
 FIELDS = {"comment": ("comments",), "add_label": ("labels",), "add_link": ("links",),
-          "edit_text": ("title", "description"), "set_parent": ("parent",), "clear_parent": ("parent",)}
+          "edit_text": ("title", "description"), "set_parent": ("parent",), "clear_parent": ("parent",),
+          "remove_label": ("labels",)}
 # Move approval granularity (D4): "cluster" lets one approval cover a cluster's moves, with a per-item
 # record overriding it either way; "item" demands a per-item record for every move. A move whose
 # `cluster` is None (revert moves) is per item whatever this says.
@@ -77,6 +84,24 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode("ascii")).hexdigest()
 
 
+def _revert_only_problem(op: str, before: Any, after: Any, cluster: str | None) -> str | None:
+    """Why a proposal of a revert-only op is malformed, or None. Held by `Proposal.new` and `Proposal.intact`, so a
+    proposal rebuilt from a saved session carries the same rules as one built fresh."""
+    if op not in REVERT_ONLY:
+        return None
+    if cluster is not None:
+        return f"{op} is made by a revert: it belongs to no cluster"
+    if op == "clear_parent" and after is not None:
+        return f"{op} is made by a revert: its after value is None"
+    if op == "remove_label":
+        if not (isinstance(after, str) and guard.LABEL_PATTERN.fullmatch(after)):
+            return ("remove_label names one plain label (letters, digits, space and . : / + @ - _; 50 characters at "
+                    "most, not starting with a dash)")
+        if not (isinstance(before, str) and _SOURCE.fullmatch(before)):
+            return "remove_label names the change it undoes in before, as `<run id>:<proposal id>`"
+    return None
+
+
 @dataclass(frozen=True)
 class Proposal:
     id: str
@@ -107,14 +132,16 @@ class Proposal:
         if tier is not None and tier != OP_TIER[op]:
             raise ProposalError(f"op {op} is tier {OP_TIER[op]}, not {tier}")
         tier = OP_TIER[op]
-        if op in REVERT_ONLY and (after is not None or cluster is not None):
-            raise ProposalError(f"{op} is made by a revert: its after value is None and it belongs to no cluster")
+        problem = _revert_only_problem(op, before, after, cluster)
+        if problem:
+            raise ProposalError(problem)
         item = str(item)
         pid = cls.content_id(run_id, item, op, field, before, after, tier, cluster)
         return cls(pid, run_id, item, op, field, before, after, tier, reason, tuple(evidence), cluster)
 
     def intact(self) -> bool:
         return (self.tier == OP_TIER.get(self.op) and self.field in FIELDS.get(self.op, ())
+                and _revert_only_problem(self.op, self.before, self.after, self.cluster) is None
                 and self.id == self.content_id(self.run_id, self.item, self.op, self.field, self.before,
                                                self.after, self.tier, self.cluster))
 
@@ -203,11 +230,21 @@ def approve_cluster(cluster: str, proposals: Iterable[Proposal], decision_id: st
     if not isinstance(cluster, str) or not cluster:
         raise BatchError("a cluster approval needs a cluster name; a move with no cluster is approved per item")
     moves = _only(proposals, "move", "a cluster approval")
+    replacing = [p.id for p in moves if replaces_parent(p)]
+    if replacing:
+        raise BatchError(f"a move that replaces an existing parent is approved per item, never per cluster; "
+                         f"rejected: {', '.join(replacing)}")
     stray = [p.id for p in moves if p.cluster != cluster]
     if stray:
         raise BatchError(f"proposals outside cluster {cluster}: {', '.join(stray)}")
     exclude = set(exclude)
     return _approval(decision_id, "move", "cluster", cluster, [p for p in moves if p.id not in exclude], sorted(exclude))
+
+
+def replaces_parent(p: Proposal) -> bool:
+    """A `set_parent` on an item that already has a parent. gh replaces the parent without an error (confirmed on
+    gh 2.106.1), so it is shown as a replacement and approved per item, never by a cluster approval."""
+    return p.op == "set_parent" and p.before not in (None, "")
 
 
 def _ids(a: Mapping[str, Any], key: str) -> list:
@@ -233,7 +270,7 @@ def approval_for(proposal: Proposal, approvals: Iterable[Mapping[str, Any]], *,
         last = items[-1]
         return last if proposal.id in _ids(last, "approved") else None
     if proposal.tier == "move" and move_granularity == "cluster" and proposal.cluster is not None \
-            and proposal.op not in REVERT_ONLY:
+            and proposal.op not in REVERT_ONLY and not replaces_parent(proposal):
         return next((a for a in mine if a.get("granularity") == "cluster" and a.get("cluster") == proposal.cluster
                      and proposal.id in _ids(a, "approved") and proposal.id not in _ids(a, "rejected")), None)
     return None
@@ -255,13 +292,16 @@ def satisfied(proposal: Proposal, item: Mapping[str, Any]) -> bool:
         return any(isinstance(c, Mapping) and c.get("body") == after for c in item.get("comments") or [])
     if op == "add_label":
         return after in (item.get("labels") or [])
+    if op == "remove_label":
+        labels = item.get("labels")
+        return isinstance(labels, list) and after not in labels
     if op == "add_link":
         return _link(after) in (item.get("links") or [])
     return proposal.field in item and item.get(proposal.field) == after
 
 
 def _before_holds(proposal: Proposal, item: Mapping[str, Any]) -> bool:
-    if proposal.tier == "additive":
+    if proposal.tier == "additive" or proposal.op == "remove_label":
         return True  # additive ops add to what is there; `satisfied` already ruled out a repeat
     return item.get(proposal.field) == proposal.before
 
@@ -314,7 +354,7 @@ def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[s
     if p.after is None:
         raise Unsupported("no op clears a value")
     values: dict[str, Any] = {"item": p.item, "version": item.get("version")}
-    if p.op in ("comment", "add_label", "set_parent", "edit_text") and not isinstance(p.after, str):
+    if p.op in ("comment", "add_label", "remove_label", "set_parent", "edit_text") and not isinstance(p.after, str):
         raise Unsupported(f"{p.op} takes a text value")
     if p.op == "add_link" and _link(p.after) is None:
         raise Unsupported("add_link takes {target, kind}")
@@ -329,7 +369,7 @@ def write_values(profile_name: str, transport: str, p: Proposal, item: Mapping[s
         return {**values, **custom(p, item)}
     if p.op == "comment":
         return {**values, "body": p.after}
-    if p.op == "add_label":
+    if p.op in ("add_label", "remove_label"):
         return {**values, "label": p.after}
     if p.op == "add_link":
         return {**values, **_link(p.after)}
@@ -458,6 +498,60 @@ def _log_quietly(eng: _Engine, run_id: str, event: str, record: Mapping[str, Any
         pass  # a line that cannot be written safely is dropped; the outcome still reports the refusal
 
 
+def _log_events(run_id: str, state_dir: Any) -> list[dict[str, Any]] | None:
+    """The run's log events, or None when the log cannot be read (a damaged file proves nothing, and must not crash
+    an apply)."""
+    try:
+        return changelog.read_log(run_id, state_dir=state_dir)
+    except (changelog.ChangeLogError, OSError, ValueError):
+        return None
+
+
+def _scopes_meet(source_run: str, eng: _Engine) -> bool:
+    """The run that added the label was made in a scope the active run also holds. Item numbers repeat across
+    repos, so a log of one repo says nothing of another's item with the same number."""
+    live = eng.run()
+    theirs = guard.run_scope(source_run, state_dir=eng.state_dir)
+    mine = [s for s in (live or {}).get("scope") or [] if isinstance(s, str)]
+    return bool(theirs) and bool({s.casefold() for s in theirs} & {s.casefold() for s in mine})
+
+
+def _added_by_groom(p: Proposal, eng: _Engine) -> bool:
+    """True when the local log of the run named in `p.before` shows its `add_label` of exactly this label on
+    this item as applied, in a scope the active run holds. A log that is gone or unreadable proves nothing."""
+    source = _SOURCE.fullmatch(p.before) if isinstance(p.before, str) else None
+    if source is None or not _scopes_meet(source.group(1), eng):
+        return False
+    events = _log_events(source.group(1), eng.state_dir)
+    return any(e.get("event") == "applied" and e["record"].get("proposal") == source.group(2)
+               and e["record"].get("op") == "add_label" and str(e["record"].get("item")) == p.item
+               and e["record"].get("after") == p.after for e in events or [])
+
+
+def reverted_already(before: Any, item: Any, state_dir: Any) -> bool:
+    """An earlier revert already applied the removal of this exact `add_label` (`before` names it) on this item:
+    whoever put the label back since is not groom, so it is not undone a second time."""
+    for run_id in changelog.run_ids(state_dir=state_dir):
+        for e in _log_events(run_id, state_dir) or []:
+            rec = e.get("record") or {}
+            if e.get("event") == "applied" and rec.get("op") == "remove_label" and rec.get("before") == before \
+                    and str(rec.get("item")) == str(item):
+                return True
+    return False
+
+
+def _removal_refusal(p: Proposal, item: Mapping[str, Any], eng: _Engine) -> tuple[str, str] | None:
+    """(rule, detail) when a `remove_label` must not run now, else None."""
+    if not isinstance(item.get("labels"), list):
+        return "no-labels", "the read holds no label list, so the label cannot be seen to be there"
+    if not _added_by_groom(p, eng):
+        return ("not-added-by-groom", "the local log of the run does not show that groom added this label in this "
+                "scope; a revert removes only a label groom added (INV-15)")
+    if reverted_already(p.before, p.item, eng.state_dir):
+        return "already-reverted", "an earlier revert already removed the label groom added; it is not removed twice"
+    return None
+
+
 def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], eng: _Engine,
              to_record: list) -> dict[str, Any]:
     run = eng.run()
@@ -491,6 +585,12 @@ def _guarded(p: Proposal, approval: Mapping[str, Any], record: dict[str, Any], e
             eng.log(p.run_id, "applied", earlier[0]["record"])
         to_record.append((p, earlier[0]["record"]))
         return _outcome(p, "applied", None, f"{p.op} on item {p.item} (resumed: record pending)")
+    if p.op == "remove_label":
+        refusal = _removal_refusal(p, item, eng)
+        if refusal:
+            rule, detail = refusal
+            _log_quietly(eng, p.run_id, "refused", _scrub(record, rule=rule))
+            return _outcome(p, "refused", rule, f"item {p.item}: {detail}")
     if not _before_holds(p, item):
         eng.log(p.run_id, "stale", _scrub(record))
         return _outcome(p, "stale", "stale-version", f"item {p.item} no longer holds the before-value; re-read it")
@@ -646,8 +746,10 @@ def reconcile(prev_run_ids: Iterable[str], items: Mapping[str, Mapping[str, Any]
                     eng.log(prev, "applied", rec)
                 due.setdefault(str(rec["item"]), []).append(rec)
                 continue
-            before = None if probe.tier == "additive" else item.get(probe.field)
-            again = _probe(rec, run_id, before=before, cluster=f"reconcile:{prev}" if probe.tier == "move" else None,
+            kept = rec.get("op") in REVERT_ONLY  # a revert's op keeps its before and takes no cluster
+            before = rec.get("before") if kept else None if probe.tier == "additive" else item.get(probe.field)
+            cluster = None if kept else f"reconcile:{prev}" if probe.tier == "move" else None
+            again = _probe(rec, run_id, before=before, cluster=cluster,
                            reason=f"reconcile: run {prev} logged {rec.get('op')} on item {rec.get('item')} as "
                                   "pending, and it is not in place")
             if again is not None:
@@ -680,11 +782,12 @@ def repairs(prev_run_id: str, items: Mapping[str, Mapping[str, Any]], *, run_id:
             continue
         seen.add(rec.get("proposal"))
         item = items.get(str(rec.get("item")))
-        probe = _probe(rec, run_id, before=None)
+        kept = rec.get("op") in REVERT_ONLY  # a revert's op keeps its before and takes no cluster
+        probe = _probe(rec, run_id, **({} if kept else {"before": None}))
         if item is None or probe is None or satisfied(probe, item):
             continue
-        before = None if probe.tier == "additive" else item.get(rec["field"])
+        before = rec.get("before") if kept else None if probe.tier == "additive" else item.get(rec["field"])
         out.append(Proposal.new(run_id=run_id, item=rec["item"], op=rec["op"], field=rec["field"], before=before,
-                                after=rec["after"], cluster=f"repair:{prev_run_id}",
+                                after=rec["after"], cluster=None if kept else f"repair:{prev_run_id}",
                                 reason=f"repair: run {prev_run_id} left {rec['op']} on item {rec['item']} failed-partial"))
     return out

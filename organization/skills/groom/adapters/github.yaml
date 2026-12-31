@@ -201,6 +201,16 @@ transports:
           "{parent}",
         ]
       - [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
+      - [
+          gh,
+          issue,
+          edit,
+          "{item}",
+          --repo,
+          "{owner}/{repo}",
+          --remove-label,
+          "{label}",
+        ]
     deny:
       - issue close
       - issue delete
@@ -253,7 +263,7 @@ transports:
             --body,
             "{body}",
           ]
-      # --add-label only adds. There is no remove_label op, so --remove-label is not allowed.
+      # --add-label only adds. Removing a label is the revert-only op remove_label below.
       add_label:
         argv:
           [
@@ -280,12 +290,13 @@ transports:
             --body,
             "{description}",
           ]
-      # Confirmed from `gh issue edit --help` of gh 2.106.1 only ("Set the parent issue by number or URL"),
-      # NOT run against a live repo: whether it replaces an existing parent is unconfirmed, and so is the
-      # first gh version with the flag. It names the child by number, which the guard binds. The guard binds
-      # {parent} to item_pattern, like {item}: a bare issue number, never a URL. Groom proposes it for an
-      # item with no parent; an `edit` answer or a revert can also send it for an item that has one, and what
-      # gh does there (replace or refuse) is unconfirmed. The first live move belongs on a scratch issue (references/adapters-github-linear.md, open items).
+      # Run on a scratch repo with gh 2.106.1 (references/adapters-github-linear.md): it sets the parent of an
+      # item that has none; on an item that already has a parent it REPLACES it silently, with no error; a same-repo
+      # issue URL is accepted as the value. NOT tested: a cross-repo URL, and the first gh version with the flag.
+      # It names the child by number, which the guard binds. The guard binds {parent} to item_pattern, like {item}:
+      # a bare issue number, never a URL. Groom proposes it for an item with no parent; an `edit` answer or a revert
+      # can also send it for an item that has one, which replaces the parent: the summary says `REPLACES parent X`
+      # and the move is approved per item, never by a cluster approval.
       set_parent:
         argv:
           [
@@ -298,9 +309,26 @@ transports:
             --parent,
             "{parent}",
           ]
-      # Only a revert makes this: it undoes a move that gave an orphan its first parent. `--remove-parent` is
-      # the one `--remove-*` flag the profile allows (tracker_profile.py accepts the exact gh argv form only; the
+      # Only a revert makes this: it undoes a move that gave an orphan its first parent. Run on the same scratch
+      # repo: it removes the parent, and repeating it when none is set is a harmless no-op. `--remove-parent` is
+      # one of the two `--remove-*` flags the profile allows (tracker_profile.py accepts the exact gh argv form only; the
       # guard denies it on the agent's own call and allows it on the session executor, a revert's channel).
       clear_parent:
         argv:
           [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
+      # Only a revert makes this: it undoes a label this run's change records show groom added, and only while the
+      # item still carries it. `--remove-label {label}` is the second `--remove-*` form the profile allows
+      # (tracker_profile.py accepts the exact gh argv form only; the guard allows a plain label name only, denies the
+      # agent's own call and allows the session executor, a revert's channel). No MCP form exists.
+      remove_label:
+        argv:
+          [
+            gh,
+            issue,
+            edit,
+            "{item}",
+            --repo,
+            "{owner}/{repo}",
+            --remove-label,
+            "{label}",
+          ]

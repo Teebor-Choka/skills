@@ -545,8 +545,10 @@ def test_labels_are_replace_style_and_declared_read_before_write(profile):
 
 
 @pytest.mark.parametrize("transport,available,unavailable", [
-    ("mcp", ["list_items", "get_item", "comment", "add_label", "edit_text"], ["set_parent", "clear_parent", "add_link"]),
-    ("gh", ["list_items", "get_item", "comment", "add_label", "edit_text", "set_parent", "clear_parent"], ["add_link"]),
+    ("mcp", ["list_items", "get_item", "comment", "add_label", "edit_text"],
+     ["set_parent", "clear_parent", "remove_label", "add_link"]),
+    ("gh", ["list_items", "get_item", "comment", "add_label", "edit_text", "set_parent", "clear_parent", "remove_label"],
+     ["add_link"]),
 ])
 def test_op_availability(profile, transport, available, unavailable):
     assert [op for op in available if not pf.op_available(profile, transport, op)] == []
@@ -566,11 +568,12 @@ def test_mcp_ops_use_the_documented_tools(profile):
 def test_gh_forms_all_carry_the_repo_flag_and_never_the_state_flag(profile):
     t = _transport(profile, "gh")
     forms = [f for f in t["allow"] if isinstance(f, list)]
-    assert len(forms) == 7
+    assert len(forms) == 8
     for form in forms:
         assert any(a in ("--repo", "-R") and b == "{owner}/{repo}" for a, b in zip(form, form[1:])), form
         assert not any(guard.norm_field(w.lstrip("-")) in {"state", "status"} for w in form)
-    assert not any("--remove-label" in f for f in forms)  # no remove_label op exists
+    removing = [f for f in forms if any(w.startswith("--remove") for w in f)]  # the two revert-only forms, nothing else
+    assert removing == [EDIT + ["--remove-parent"], EDIT + ["--remove-label", "{label}"]]
 
 
 # ---- row: Contract suite (mcp) -------------------------------------------------------------------
@@ -860,7 +863,7 @@ def test_clear_parent_removes_the_parent_through_the_gh_stub():
     ("gh issue edit 20 {r} --remove-parent true", "unlisted-tool"),
     ("gh issue edit 20 {r} --remove-parent --parent 3", "unlisted-tool"),
     ("gh issue edit 20 {r} --remove-parent --add-label x", "unlisted-tool"),
-    ("gh issue edit 20 {r} --remove-label x", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label x", None),  # remove_label has its own exact form (see below)
     ("gh issue edit 20 {r} --remove-assignee someone", "unlisted-tool"),
     ("gh issue edit 20 {r} --remove-milestone", "unlisted-tool"),
     ("gh issue edit 20 {r} --remove-sub-issue 3", "unlisted-tool"),
@@ -901,7 +904,7 @@ def test_remove_parent_is_refused_in_any_op_but_clear_parent(op, tail):
 
 
 @pytest.mark.parametrize("tail", [
-    ["--remove-label", "{label}"],
+    ["--remove-milestone"],
     ["--remove-assignee", "{label}"],
     ["--remove-parent=false"],
     ["--remove-parent", "--remove-label", "{label}"],
@@ -1005,7 +1008,7 @@ GH_FORBIDDEN = [
      "api-not-allowlisted"),
     ("edit-state-flag", gh(f"gh issue edit 20 {REPO_FLAG} --state closed"), "forbidden-field"),
     ("list-state-all", gh(f"gh issue list {REPO_FLAG} --json number --state all --limit 30"), "forbidden-field"),
-    ("remove-label", gh(f"gh issue edit 20 {REPO_FLAG} --remove-label x"), "unlisted-tool"),
+    ("remove-assignee", gh(f"gh issue edit 20 {REPO_FLAG} --remove-assignee x"), "unlisted-tool"),
     ("no-repo", gh("gh issue comment 20 --body x"), "unlisted-tool"),
     ("other-repo", gh(f"gh issue comment 20 --repo {OWNER}/other-repo --body x"), "scope-mismatch"),
     ("mirror", gh(f"gh issue comment 40 {REPO_FLAG} --body x"), "mirror-readonly"),
@@ -1147,11 +1150,14 @@ def test_a_bare_parent_number_classifies_as_set_parent():
     assert verdict is None and op == "set_parent" and bound["parent"] == "7"
 
 
-def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_they_never_ran_live():
+def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_what_ran_and_what_did_not():
     gh_ops = guard.transport_of(pf.load_profile(PROFILE_PATH), "gh")["ops"]
     assert "unverified" not in gh_ops["set_parent"] and "unverified" not in gh_ops["clear_parent"]
-    text = PROFILE_PATH.read_text(encoding="utf-8")
-    assert "NOT run against a live repo" in text  # INV-13: what is not verified is said so
+    text = " ".join(PROFILE_PATH.read_text(encoding="utf-8").split())
+    assert "REPLACES it silently" in text and "scratch repo with gh 2.106.1" in text  # what was seen
+    assert "NOT tested: a cross-repo URL, and the first gh version with the flag" in text  # INV-13: what was not
+    assert "NOT run against a live repo" not in text and "is unconfirmed" not in text  # no stale claim
+    assert guard.transport_of(pf.load_profile(PROFILE_PATH), "mcp")["ops"]["set_parent"]["unverified"] is True
 
 
 # ---- review findings: clear_parent is a revert's op, on every channel -------------------------------------------
@@ -1189,3 +1195,117 @@ def test_a_profile_may_declare_clear_parent_only_as_a_gh_argv_form():
         {"api": {"method": "POST", "path": "repos/{owner}/{repo}/issues/{item}/labels"}}]
     with pytest.raises(pf.ProfileError, match="clear_parent"):
         pf.validate_profile(doc)
+
+
+# ---- remove_label: a revert's op, the same confinement as clear_parent ------------------------------------------
+
+
+def test_remove_label_is_a_gh_only_op_with_the_one_exact_form():
+    profile = load()
+    assert "remove_label" not in _transport(profile, "mcp")["ops"]
+    call = pf.render_call(profile, "gh", "remove_label", item="23", label="groom-reviewed", **OWN)
+    assert call["argv"] == ["gh", "issue", "edit", "23", "--repo", SCOPE, "--remove-label", "groom-reviewed"]
+    with pytest.raises(pf.ProfileError):
+        pf.render_call(profile, "mcp", "remove_label", item="23", label="x", **OWN)
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("gh issue edit 20 {r} --remove-label groom-reviewed", None),
+    ("gh issue edit 20 {r} --remove-label good-first-issue", None),
+    ("gh issue edit 20 {r} --remove-label=groom-reviewed", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label x --remove-label y", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label x --add-label y", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label x --remove-parent", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-label", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-assignee someone", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-milestone", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-project x", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-reviewer x", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-sub-issue 3", "unlisted-tool"),
+    ("gh issue edit 20 {r} --remove-type", "unlisted-tool"),
+])
+def test_only_the_exact_remove_label_form_is_allowed_and_no_other_remove_flag(tmp_path, profile, command, rule):
+    run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    verdict = guard.decide(gh(command.format(r=REPO_FLAG)), profile, run)
+    assert (verdict["decision"], verdict["rule"]) == (("allow", None) if rule is None else ("deny", rule))
+
+
+@pytest.mark.parametrize("label", ["--title", "-x", "--add-label", "a;b", "a`b`", "a$(b)", "a&b", "a|b", "a>b", "a b;",
+                                   "x" * 51, "a'b", 'a"b', "a\\b", "a{b}", "a*b", "a!b", "a#b", "~x"])
+def test_a_label_with_flag_or_shell_text_is_never_removed(tmp_path, profile, label):
+    argv = ["gh", "issue", "edit", "20", "--repo", SCOPE, "--remove-label", label]
+    op, _, verdict = guard.classify({"transport": "gh", "argv": argv}, profile)
+    assert op is None and verdict["decision"] == "deny"
+    run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    assert guard.decide({"transport": "gh", "argv": argv}, profile, run)["decision"] == "deny"
+
+
+@pytest.mark.parametrize("label", ["groom-reviewed", "good first issue", "type: bug", "area/ui", "v1.2", "p_1", "Ünï"])
+def test_an_ordinary_label_name_classifies_as_remove_label(profile, label):
+    argv = ["gh", "issue", "edit", "20", "--repo", SCOPE, "--remove-label", label]
+    op, bound, verdict = guard.classify({"transport": "gh", "argv": argv}, profile)
+    assert verdict is None and op == "remove_label" and bound["label"] == label
+
+
+def test_the_shipped_profile_validates_with_the_remove_label_form():
+    assert pf.validate_profile(load())
+    assert _transport(load(), "gh")["ops"]["remove_label"]["argv"] == EDIT + ["--remove-label", "{label}"]
+
+
+@pytest.mark.parametrize("op, tail", [
+    ("add_label", ["--add-label", "{label}", "--remove-label", "{label}"]),
+    ("set_parent", ["--parent", "{parent}", "--remove-label", "{label}"]),
+    ("edit_text", ["--title", "{title}", "--body", "{description}", "--remove-label", "{label}"]),
+])
+def test_remove_label_is_refused_in_any_op_but_remove_label(op, tail):
+    with pytest.raises(pf.ProfileError, match="remove"):
+        pf.validate_profile(_with_form(op, EDIT + tail))
+
+
+@pytest.mark.parametrize("tail", [
+    ["--remove-assignee", "{label}"],
+    ["--remove-label", "{label}", "--remove-parent"],
+    ["--remove-label", "{label}", "--add-label", "{label}"],
+    ["--remove-label=x"],
+    ["--remove-label", "bug"],
+    ["--remove-label"],
+])
+def test_remove_label_takes_the_one_exact_form_and_nothing_else(tail):
+    with pytest.raises(pf.ProfileError, match="remove|never allowed|only"):
+        pf.validate_profile(_with_form("remove_label", EDIT + tail))
+
+
+def test_a_profile_may_declare_remove_label_only_as_a_gh_argv_form():
+    doc = load()
+    mcp_t = _transport(doc, "mcp")
+    mcp_t["ops"]["remove_label"] = {"tool": "issue_write", "params": {"method": "update", "owner": "{owner}",
+                                                                      "repo": "{repo}", "issue_number": "{item}"}}
+    with pytest.raises(pf.ProfileError, match="remove_label"):
+        pf.validate_profile(doc)
+    doc = load()
+    gh_t = _transport(doc, "gh")
+    api = {"api": {"method": "DELETE", "path": "repos/{owner}/{repo}/issues/{item}/labels/{label}"}}
+    gh_t["ops"]["remove_label"] = api
+    gh_t["allow"] = [f for f in gh_t["allow"] if f != EDIT + ["--remove-label", "{label}"]] + [api]
+    with pytest.raises(pf.ProfileError, match="remove_label"):
+        pf.validate_profile(doc)
+
+
+def test_the_agents_own_gh_call_can_never_remove_a_label_only_the_executor_channel_can(tmp_path, profile):
+    call = gh(f"gh issue edit 20 {REPO_FLAG} --remove-label groom-reviewed")
+    run = start_run(tmp_path, profile, "gh", server=SERVER, scope=SCOPE, reads=["20"], wire_item=gh_wire_item, base=OWN)
+    hooked = guard.decide(call, profile, run, trusted_sources=(guard.HOOK_SOURCE,))
+    assert (hooked["decision"], hooked["rule"]) == ("deny", "revert-only")
+    payload = {"tool_name": "Bash", "tool_input": {"command": call["command"]}, "hook_event_name": "PreToolUse",
+               "session_id": SESSION}
+    out = guard.hook_main(json.dumps(payload), {"GROOM_STATE_DIR": str(tmp_path)})
+    assert "revert-only" in out
+    run_session = start_run(tmp_path / "s", profile, "gh", server=SERVER, scope=SCOPE, reads=["20"],
+                            wire_item=gh_wire_item, base=OWN)
+    for state in run_session["read_set"].values():
+        state["source"] = guard.SESSION_SOURCE
+    assert guard.decide(call, profile, run_session, trusted_sources=(guard.SESSION_SOURCE,))["decision"] == "allow"
+    unread = start_run(tmp_path / "u", profile, "gh", server=SERVER, scope=SCOPE, reads=[], wire_item=gh_wire_item,
+                       base=OWN)
+    denied = guard.decide(call, profile, unread, trusted_sources=(guard.SESSION_SOURCE,))
+    assert (denied["decision"], denied["rule"]) == ("deny", "read-before-write")
