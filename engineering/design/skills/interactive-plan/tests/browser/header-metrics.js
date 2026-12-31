@@ -17,7 +17,7 @@
   const controls = () =>
     Array.from(
       document.querySelectorAll(
-        "#panel .phead > :not(.grow), #panel .composer .btn, #panel .m .btn, #panel .m .pill, #panel .m .link",
+        "#panel .phead > :not(.grow), #panel .composer .btn, #panel .rform .btn, #panel .m .btn",
       ),
     ).filter((e) => e.offsetParent !== null);
 

@@ -159,10 +159,11 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
 .err { margin: 0; font-size: 0.82rem; color: var(--deny); }
 .kbd { font-size: 0.74rem; color: var(--muted); }
 
-/* the side window: header, a list that fills the middle and starts at the bottom, a composer pinned under it */
-.side { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); border-left: 1px solid var(--line-strong); }
+/* the side window: header, a list that fills the middle and starts at the bottom, a composer pinned under it.
+   Compact like IRC or Slack: 13px type, a 20px initial chip, author and time on the first line of the text. */
+.side { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); border-left: 1px solid var(--line-strong); font-size: 13px; line-height: 1.35; }
 .app.side-closed .side { display: none; }
-.phead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.phead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 2px 8px; min-height: 32px; border-bottom: 1px solid var(--line); flex: none; }
 .phead .btn { padding: 0 8px; font-size: 0.8rem; }
 .phead .pill { padding: 0 7px; font-size: 0.68rem; }
 .phead #railtoggle { margin-left: auto; }
@@ -170,49 +171,53 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
 .phead h2 { font-size: 1rem; line-height: var(--ctl); height: var(--ctl); white-space: nowrap; padding-right: 2px; }
 .phead .grow { flex: 1 1 0; min-width: 0; }
 .listwrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
-.scroller { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 6px 0 10px; }
+.scroller { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0 4px; }
 .spacer { flex: 1 1 auto; min-height: 0; }
-.empty { color: var(--muted); font-size: 0.88rem; padding: 8px 14px; }
-.jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 2; height: var(--ctl); padding: 0 14px; white-space: nowrap; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 0.8rem; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
-.composer { display: grid; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid var(--line); flex: none; background: var(--surface); }
-.composer textarea { min-height: 44px; max-height: 40vh; }
-.composer .row { justify-content: space-between; flex-wrap: nowrap; align-items: flex-end; }
-.hints { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.asknote { margin: 0; font-size: 0.78rem; color: var(--muted); max-width: none; overflow-wrap: anywhere; }
+.empty { color: var(--muted); font-size: 12px; padding: 6px 10px; }
+.jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 8px; z-index: 2; height: var(--ctl); padding: 0 14px; white-space: nowrap; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 0.8rem; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+.composer { display: grid; gap: 4px; padding: 4px 8px 6px; border-top: 1px solid var(--line); flex: none; background: var(--surface); }
+.composer textarea { min-height: 40px; max-height: 40vh; padding: 4px 6px; font-size: 13px; }
+.composer .row { justify-content: space-between; flex-wrap: nowrap; align-items: flex-end; gap: 6px; }
+.hints { display: grid; gap: 0; min-width: 0; flex: 1; }
+.asknote { margin: 0; font-size: 11px; color: var(--muted); max-width: none; overflow-wrap: anywhere; }
+.side .kbd { font-size: 11px; }
 
-/* conversation rows: a rounded-square avatar, a name line over a text line */
-.th { display: grid; padding: 2px 8px; min-width: 0; }
-.m { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; padding: 8px 8px; min-width: 0; border-radius: 10px; }
-.m.root { grid-template-columns: 36px minmax(0, 1fr) 20px; cursor: pointer; border: 1px solid transparent; }
+/* conversation rows: one line of flow, no cards. A hairline separates roots. */
+.th { display: block; padding: 0 4px; min-width: 0; }
+.th + .th { border-top: 1px solid var(--line); }
+.m { display: block; padding: 3px 6px; min-width: 0; }
+.m.root { position: relative; padding-right: 24px; cursor: pointer; border: 1px solid transparent; border-radius: 4px; }
 .m.root:hover { background: var(--t3-bg); }
-.th.sel > .m.root { border: 1px solid var(--t1); border-radius: 12px; background: var(--surface); }
+.th.sel > .m.root { border: 1px solid var(--t1); border-radius: 4px; background: var(--surface); }
 .th.hot > .m.root { background: var(--t2-bg); }
 .th.resolved .mt { color: var(--muted); }
-.chev { align-self: center; justify-self: end; width: 16px; height: 16px; color: var(--muted); opacity: 0; }
+.chev { position: absolute; right: 5px; top: 50%; margin-top: -7px; width: 14px; height: 14px; color: var(--muted); opacity: 0; }
 .th.sel > .m.root .chev { opacity: 1; color: var(--t1); }
-.av { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; color: var(--on-accent); font: 600 0.9rem var(--font-sans); }
+.av { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; margin-right: 5px; vertical-align: middle; color: var(--on-accent); font: 600 11px var(--font-sans); }
 .av.user { background: var(--t1); }
 .av.agent { background: var(--ok); }
-.reps { display: grid; }
-.m.rep { grid-template-columns: 28px minmax(0, 1fr); margin-left: 44px; padding: 6px 8px; }
-.rep .av { width: 28px; height: 28px; border-radius: 7px; font-size: 0.78rem; }
-.mc { display: grid; gap: 2px; min-width: 0; align-content: start; }
-.mh { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.mh strong { font-size: 0.9rem; }
-.mh time { font-size: 0.74rem; color: var(--muted); }
-.unread { width: 8px; height: 8px; border-radius: 50%; background: var(--t1); align-self: center; flex: none; }
-.pills { display: flex; gap: 6px; flex-wrap: wrap; }
-.mt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92rem; }
-.mc blockquote { cursor: pointer; }
-.mc blockquote:hover { color: var(--fg); }
-.sgbox { display: grid; gap: 2px; font-size: 0.9rem; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--bg); overflow-wrap: anywhere; }
-.mf { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 0.82rem; color: var(--muted); }
-.mf .count.strong { color: var(--t1); font-weight: 600; }
+.reps { display: block; }
+.m.rep { margin-left: 22px; padding: 2px 6px; }
+.rep .av { width: 16px; height: 16px; border-radius: 3px; margin-right: 4px; font-size: 10px; }
+.mh { display: inline; margin-right: 6px; }
+.mh strong { font-weight: 600; }
+.mh time { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 5px; }
+.unread { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--t1); margin-right: 5px; vertical-align: middle; }
+.mt { display: inline; white-space: pre-wrap; overflow-wrap: anywhere; }
+.m .q { display: block; margin: 0 0 1px; padding: 0 0 0 6px; border-left: 2px solid var(--t2); font-size: 12px; line-height: 1.35; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.m .q:hover { color: var(--fg); }
+.tag { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.tag.t2 { color: var(--t2); } .tag.ok { color: var(--ok); } .tag.deny { color: var(--deny); } .tag.t3 { color: var(--t3); }
+.count { font-size: 11px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.count.strong { color: var(--t1); font-weight: 600; }
+.sgbox { display: block; margin: 2px 0; padding: 1px 0 1px 6px; border-left: 2px solid var(--ok); font-size: 12px; overflow-wrap: anywhere; }
+.mf { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
 .decide { display: inline-flex; gap: 6px; }
 .rhold { display: none; }
-.rform { display: grid; gap: 6px; margin: 4px 0 6px 44px; }
-.rform textarea { min-height: 44px; max-height: 40vh; }
-.rform .row { justify-content: space-between; flex-wrap: nowrap; align-items: flex-end; }
+.rform { display: grid; gap: 4px; margin: 2px 0 4px 22px; }
+.rform textarea { min-height: 40px; max-height: 40vh; padding: 4px 6px; font-size: 13px; }
+.rform .row { justify-content: space-between; flex-wrap: nowrap; align-items: flex-end; gap: 6px; }
+.acts { display: inline-flex; gap: 6px; flex: none; }
 
 /* narrow screens: the side window becomes a full-height overlay opened from the top bar */
 #opensrail { display: none; }
@@ -266,13 +271,13 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
   <form class="composer" id="askform">
     <label class="sr" for="q">Message about the whole page</label>
     <textarea id="q" rows="2" maxlength="2000" placeholder="Message about the whole page"></textarea>
-    <div class="row"><div class="hints"><span class="asknote" id="asknote" role="status">Starts a new whole-page thread.</span><span class="kbd" id="qhint"></span></div><button class="btn primary" type="submit">Send</button></div>
+    <div class="row"><div class="hints"><span class="asknote" id="asknote" role="status">New whole-page thread.</span><span class="kbd" id="qhint"></span></div><button class="btn primary" type="submit">Send</button></div>
   </form>
   <div class="rhold" id="rhold" hidden>
     <form class="rform" id="replyform">
       <label class="sr" for="rq">Reply in this thread</label>
       <textarea id="rq" rows="2" maxlength="4000" placeholder="Reply in this thread"></textarea>
-      <div class="row"><div class="hints"><span class="kbd" id="rqhint"></span></div><button class="btn primary" type="submit">Send</button></div>
+      <div class="row"><div class="hints"><span class="kbd" id="rqhint"></span></div><span class="acts"><button class="btn" id="rresolve" type="button">Resolve</button><button class="btn primary" type="submit">Send</button></span></div>
     </form>
   </div>
 </aside>
@@ -318,6 +323,8 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
   };
   /* a list that starts at the bottom keeps following the newest message until the user scrolls up */
   PlanDraft.nearBottom = function (scrollHeight, scrollTop, clientHeight, slack) { return scrollHeight - scrollTop - clientHeight <= slack; };
+  /* a new reply is scrolled into view only when rows were added and the user was already near the bottom */
+  PlanDraft.shouldReveal = function (wasNear, added) { return !!wasNear && added > 0; };
   PlanDraft.replyLabel = function (n) { return n <= 0 ? 'No replies' : n === 1 ? '1 reply' : n + ' replies'; };
   PlanDraft.shortcutLabel = function (isMac) { return isMac ? '⌘↵' : 'Ctrl+Enter'; };
   /* which key press sends. chat: Enter, or Cmd/Ctrl+Enter (Shift+Enter is a newline).
@@ -404,9 +411,9 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
     draft.setUi({ mode: mode, showResolved: showResolved, paused: paused, pending: pending, seen: seen,
       rail: panelOpen ? 'open' : 'closed', thread: selId });
   }
-  $('qhint').textContent = 'Enter or ' + PlanDraft.shortcutLabel(IS_MAC) + ' sends · Shift+Enter adds a line';
-  $('rqhint').textContent = 'Enter or ' + PlanDraft.shortcutLabel(IS_MAC) + ' sends · Shift+Enter adds a line';
-  $('chint').textContent = PlanDraft.shortcutLabel(IS_MAC) + ' sends · Enter adds a line';
+  $('qhint').textContent = PlanDraft.shortcutLabel(IS_MAC) + ' or Enter sends \u00b7 Shift+Enter: new line';
+  $('rqhint').textContent = PlanDraft.shortcutLabel(IS_MAC) + ' or Enter sends';
+  $('chint').textContent = PlanDraft.shortcutLabel(IS_MAC) + ' sends \u00b7 Enter: new line';
 
   // ---- theme
   var root = document.documentElement, themeBtn = $('theme'), order = [null, 'dark', 'light'], tidx = 0;
@@ -736,13 +743,12 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
   function unread(t) { return PlanDraft.unread(t, seen); }
   function markSeen(t) { if ((seen[t.id] || 0) !== t.messages.length) { seen[t.id] = t.messages.length; saveUi(); } }
   function avatar(author, cls) { var a = h('span', 'av ' + (author === 'agent' ? 'agent' : 'user') + (cls ? ' ' + cls : ''), author === 'agent' ? 'A' : 'Y'); a.setAttribute('aria-hidden', 'true'); return a; }
-  function msgNode(m) {   // one reply row: indented, smaller avatar, name over text
+  function msgNode(m) {   // one reply row, IRC style: initial chip, author and time, then the text on the same line
     var el = h('div', 'm rep'); el.dataset.id = m.id;
     el.appendChild(avatar(m.author));
-    var mc = h('div', 'mc'), mh = h('div', 'mh');
+    var mh = h('span', 'mh');
     mh.appendChild(h('strong', null, m.author === 'agent' ? 'Agent' : 'You')); mh.appendChild(h('time', null, fmt(m.ts)));
-    mc.appendChild(mh); mc.appendChild(h('div', 'mt', m.text));
-    el.appendChild(mc);
+    el.appendChild(mh); el.appendChild(h('span', 'mt', m.text));
     return el;
   }
   function sgNode() {
@@ -752,68 +758,65 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
     box.appendChild(del); box.appendChild(ins);
     return box;
   }
-  function updateCard(el, t) {
-    var rootMsg = t.messages[0], isSel = selId === t.id, nReplies = t.messages.length - 1, isUnread = unread(t);
+  var lastAddedRow = null;   // the newest reply row appended to the open thread by the latest sync
+  function updateCard(el, t) {   // returns how many reply rows it added to the open thread
+    var rootMsg = t.messages[0], isSel = selId === t.id, nReplies = t.messages.length - 1, isUnread = unread(t), added = 0;
     el.classList.toggle('sel', isSel);
     el.classList.toggle('resolved', t.status === 'resolved');
     var row = el.querySelector('.m.root');
     row.setAttribute('aria-expanded', String(isSel));
-    var av = row.querySelector('.av'); av.className = 'av ' + (rootMsg && rootMsg.author === 'agent' ? 'agent' : 'user'); av.textContent = rootMsg && rootMsg.author === 'agent' ? 'A' : 'Y';
-    row.querySelector('.mh strong').textContent = rootMsg && rootMsg.author === 'agent' ? 'Agent' : 'You';
+    var author = rootMsg && rootMsg.author === 'agent' ? 'agent' : 'user';
+    var av = row.querySelector('.av'); av.className = 'av ' + author; av.textContent = author === 'agent' ? 'A' : 'Y';
+    row.querySelector('.mh strong').textContent = author === 'agent' ? 'Agent' : 'You';
     row.querySelector('.mh time').textContent = rootMsg ? fmt(rootMsg.ts) : '';
-    row.querySelector('.unread').hidden = !isUnread || isSel;
-    var pills = row.querySelector('.pills');
-    pills.querySelector('.p-kind').textContent = t.type === 'suggestion' ? 'suggestion' : (t.anchor && t.anchor.section === '_page' ? 'whole page' : 'comment');
-    var ps = pills.querySelector('.p-state'); ps.hidden = !t.suggestion;
-    if (t.suggestion) { ps.textContent = t.suggestion.state; ps.className = 'pill p-state ' + ({ pending: 't2', accepted: 'ok', rejected: 't3', conflict: 'deny' }[t.suggestion.state] || ''); }
-    pills.querySelector('.p-out').hidden = !detached[t.id];
-    pills.querySelector('.p-res').hidden = t.status !== 'resolved';
-    pills.hidden = !(t.suggestion || detached[t.id] || t.status === 'resolved' || t.type === 'suggestion');
-    var bq = row.querySelector('blockquote'), hasQuote = !!(t.anchor && t.anchor.quote);
-    bq.hidden = !hasQuote; bq.textContent = hasQuote ? '“' + clip(t.anchor.quote, 200) + '”' : ' ';
+    row.querySelector('.unread').hidden = !isUnread || isSel;      // a thread that is not open shows only the marker
+    var q = row.querySelector('.q'), hasQuote = !!(t.anchor && t.anchor.quote);
+    q.hidden = !hasQuote; q.textContent = hasQuote ? '“' + clip(t.anchor.quote, 200) + '”' : ' ';
+    q.title = hasQuote ? t.anchor.quote : '';                      // one line with an ellipsis; the full text on hover
     var mt = row.querySelector('.mt'); mt.hidden = !(rootMsg && rootMsg.text); mt.textContent = rootMsg && rootMsg.text ? rootMsg.text : ' ';
+    var kind = row.querySelector('.p-kind');
+    kind.hidden = !(t.type === 'suggestion' || (t.anchor && t.anchor.section !== '_page'));
+    kind.textContent = t.type === 'suggestion' ? 'suggestion' : 'comment';
+    var ps = row.querySelector('.p-state'); ps.hidden = !t.suggestion;
+    if (t.suggestion) { ps.textContent = t.suggestion.state; ps.className = 'tag p-state ' + ({ pending: 't2', accepted: 'ok', rejected: 't3', conflict: 'deny' }[t.suggestion.state] || ''); }
+    row.querySelector('.p-out').hidden = !detached[t.id];
+    row.querySelector('.p-res').hidden = t.status !== 'resolved';
     var sg = row.querySelector('.sgbox'); sg.hidden = !t.suggestion;
     if (t.suggestion) { sg.querySelector('del').textContent = t.suggestion.del || '(nothing)'; sg.querySelector('ins').textContent = t.suggestion.ins || '(deleted)'; }
-    var count = row.querySelector('.count');
+    var count = row.querySelector('.count'); count.hidden = nReplies === 0;
     count.textContent = PlanDraft.replyLabel(nReplies) + (isUnread && !isSel ? ' · new' : '');
     count.classList.toggle('strong', isUnread && !isSel);
-    row.querySelector('.resolve').textContent = t.status === 'resolved' ? 'Reopen' : 'Resolve';
-    row.querySelector('.decide').hidden = !(t.suggestion && t.suggestion.state === 'pending');
-    // replies are listed under the selected root; a new reply is appended before the reply form, so a draft and focus stay put
+    var pend = !!(t.suggestion && t.suggestion.state === 'pending');
+    row.querySelector('.decide').hidden = !pend; row.querySelector('.mf').hidden = !pend;
+    // replies of the open thread are listed at once, before the reply form, so a draft and focus stay put
     var reps = el.querySelector('.reps');
     if (isSel) {
       var have = reps.children.length;
-      for (var i = have + 1; i < t.messages.length; i++) reps.appendChild(msgNode(t.messages[i]));
+      for (var i = have + 1; i < t.messages.length; i++) { reps.appendChild(lastAddedRow = msgNode(t.messages[i])); added++; }
     } else {
       while (reps.firstChild) reps.removeChild(reps.firstChild);
     }
+    return added;
   }
   function newCard(t) {
     var el = h('div', 'th'); el.dataset.id = t.id;
     var row = h('div', 'm root'); row.setAttribute('role', 'button'); row.tabIndex = 0;
-    row.appendChild(avatar('user'));
-    var mc = h('div', 'mc'), mh = h('div', 'mh');
-    mh.appendChild(h('strong')); mh.appendChild(h('time')); mh.appendChild(h('span', 'unread'));
-    var bq = h('blockquote'); bq.title = 'Show this in the document';
+    var bq = h('blockquote', 'q');
     bq.addEventListener('click', function (e) { e.stopPropagation(); goTo(byId(t.id)); });
-    var pills = h('div', 'pills');
-    pills.appendChild(h('span', 'pill t3 p-kind')); pills.appendChild(h('span', 'pill p-state')); pills.appendChild(h('span', 'pill deny p-out', 'outdated')); pills.appendChild(h('span', 'pill t3 p-res', 'resolved'));
-    var mf = h('div', 'mf');
-    mf.appendChild(h('span', 'count'));
-    var xb = h('button', 'link resolve'); xb.type = 'button';
-    xb.addEventListener('click', function (e) {
-      e.stopPropagation();
-      var cur = byId(t.id); xb.disabled = true;
-      send({ kind: 'resolve', to: t.id, resolved: cur.status !== 'resolved' }).then(function () { return refreshThreads(true); })
-        .catch(function () { say('Not saved. Try again.'); }).then(function () { xb.disabled = false; });
-    });
-    var dec = h('span', 'decide');
+    row.appendChild(bq);
+    row.appendChild(avatar('user'));
+    var mh = h('span', 'mh'); mh.appendChild(h('strong')); mh.appendChild(h('time'));
+    row.appendChild(mh); row.appendChild(h('span', 'unread'));
+    row.appendChild(h('span', 'mt'));
+    row.appendChild(h('span', 'tag t3 p-kind')); row.appendChild(h('span', 'tag p-state'));
+    row.appendChild(h('span', 'tag deny p-out', 'outdated')); row.appendChild(h('span', 'tag t3 p-res', 'resolved'));
+    row.appendChild(h('span', 'count'));
+    row.appendChild(sgNode());
+    var mf = h('div', 'mf'), dec = h('span', 'decide');
     [['Accept', 'accept'], ['Reject', 'reject']].forEach(function (a) {
       var b = h('button', 'btn', a[0]); b.type = 'button'; b.addEventListener('click', function (e) { e.stopPropagation(); decide(t.id, a[1]); }); dec.appendChild(b);
     });
-    mf.appendChild(xb); mf.appendChild(dec);
-    mc.appendChild(mh); mc.appendChild(bq); mc.appendChild(h('div', 'mt')); mc.appendChild(sgNode()); mc.appendChild(pills); mc.appendChild(mf);
-    row.appendChild(mc);
+    mf.appendChild(dec); row.appendChild(mf);
     var chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     chev.setAttribute('class', 'chev'); chev.setAttribute('viewBox', '0 0 16 16'); chev.setAttribute('aria-hidden', 'true');
     var cp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -831,7 +834,8 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
     return el;
   }
   function syncRail() {
-    var list = msglist, prev = list.firstChild, grew = false, nOpen = 0, nRes = 0, nUnread = 0, ids = {};
+    var list = msglist, prev = list.firstChild, grew = false, nOpen = 0, nRes = 0, nUnread = 0, ids = {}, added = 0;
+    var wasNear = PlanDraft.nearBottom(list.scrollHeight, list.scrollTop, list.clientHeight, 48);   // measured before any row is added
     if (selId && byId(selId)) markSeen(byId(selId));          // the selected thread counts as read
     var ordered = threads.slice().sort(function (a, b) { return a.created < b.created ? -1 : a.created > b.created ? 1 : 0; });
     ordered.forEach(function (t) {
@@ -840,7 +844,7 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
       if (!el) { el = cards[t.id] = newCard(t); grew = true; }
       if (el.previousSibling !== prev) list.insertBefore(el, prev.nextSibling);
       prev = el;
-      updateCard(el, t);
+      added += updateCard(el, t);
       el.hidden = t.status === 'resolved' && !showResolved;
       if (t.status === 'open') nOpen++; else nRes++;
       if (unread(t)) nUnread++;
@@ -853,7 +857,10 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
     app.classList.toggle('side-closed', !panelOpen);
     var tg = $('railtoggle'); tg.setAttribute('aria-expanded', String(panelOpen));
     $('opensrail').textContent = 'Threads' + (nUnread ? ' (' + nUnread + ' new)' : '');
+    var open = selId && byId(selId);
+    if (open) $('rresolve').textContent = open.status === 'resolved' ? 'Reopen' : 'Resolve';
     stick(msglist, 'msglist', $('jumpl'), grew);
+    if (!grew && PlanDraft.shouldReveal(wasNear, added) && lastAddedRow) lastAddedRow.scrollIntoView({ block: 'nearest' });
   }
   function lastTs(t) { var m = t.messages[t.messages.length - 1]; return m ? m.ts : t.created; }
   function dropCard(id) {   // the reply form lives inside the selected card, so park it before the card goes
@@ -863,7 +870,7 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
 
   // bottom-anchored list: follow the newest message unless the user scrolled up, then offer a jump pill
   function stick(list, key, pill, grew) {
-    if (pinned[key]) { list.scrollTop = list.scrollHeight; pill.hidden = true; }
+    if (pinned[key] && grew) { list.scrollTop = list.scrollHeight; pill.hidden = true; }   // a new root: follow it
     else if (grew) pill.hidden = false;
   }
   function bindScroll(list, key, pill) {
@@ -1055,6 +1062,16 @@ textarea { width: 100%; font: inherit; font-size: 0.93rem; background: var(--bg)
       rq.value = ''; draft.clear('reply:' + id);
       return refreshThreads(true);
     }).catch(function () { say('Reply not sent. Your text is kept.'); }).then(function () { sendingR = false; rq.focus(); });
+  });
+
+  // ---- Resolve sits next to Send in the open thread's composer
+  $('rresolve').addEventListener('click', function () {
+    var t = byId(selId); if (!t) return;
+    var btn = $('rresolve'), wasOpen = t.status !== 'resolved'; btn.disabled = true;
+    send({ kind: 'resolve', to: t.id, resolved: wasOpen }).then(function () {
+      if (wasOpen && !showResolved) deselectThread();      // a resolved thread leaves the list, so close it
+      return refreshThreads(true);
+    }).catch(function () { say('Not saved. Try again.'); }).then(function () { btn.disabled = false; });
   });
 
   // ---- mode and sharing

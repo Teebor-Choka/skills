@@ -30,7 +30,7 @@ def fn(name, end):
 
 def css(selector):
     """The declaration block of the first rule that starts with `selector {`."""
-    m = re.search(re.escape(selector) + r" \{([^}]*)\}", TEMPLATE)
+    m = re.search(r"(?:^|[}\n])\s*" + re.escape(selector) + r" \{([^}]*)\}", TEMPLATE)   # a rule that starts with this selector
     assert m, f"no CSS rule for {selector}"
     return m.group(1)
 
@@ -97,26 +97,55 @@ def test_avatars_are_rounded_squares_not_circles():
     assert user_bg != agent_bg
 
 
-def test_each_row_is_avatar_then_name_line_then_text_line():
+def test_rows_are_compact_irc_style_not_cards():
+    side = css(".side")
+    assert "font-size: 13px" in side and "line-height: 1.35" in side
+    row = css(".m")
+    assert re.search(r"padding: [234]px \d+px", row)                     # 2 to 4px row padding
+    for bubbly in ("border", "box-shadow", "background", "grid-template-columns"):
+        assert bubbly not in row, bubbly                                   # no card, bubble or column grid per message
+    assert "display: block" in row
+    assert "width: 20px" in css(".av") and "height: 20px" in css(".av")
+    assert "width: 16px" in css(".rep .av") and "height: 16px" in css(".rep .av")
+    hair = css(".th + .th")
+    assert "border-top: 1px solid" in hair                                 # a hairline between roots only
+    assert "border" not in css(".m.rep")
+
+
+def test_author_and_time_sit_on_the_same_line_as_the_text_start():
     body = fn("newCard", "syncRail")
     assert body.index("avatar(") < body.index("'mh'") < body.index("'mt'")
-    assert "grid-template-columns: 36px" in css(".m")
+    for rule in (".mh", ".mt"):
+        assert "display: inline" in css(rule), rule                        # inline flow: the text starts on the name line
 
 
-def test_selected_root_has_a_rounded_outline_and_a_chevron():
+def test_anchor_quote_is_one_line_with_ellipsis_and_the_full_text_on_hover():
+    q = css(".m .q")
+    assert "white-space: nowrap" in q and "text-overflow: ellipsis" in q and "overflow: hidden" in q
+    body = fn("updateCard", "newCard")
+    assert "q.title = " in body                                              # full text in the tooltip
+
+
+def test_badges_are_tiny_text_tags_not_pills():
+    tag = css(".tag")
+    assert "border" not in tag and re.search(r"font-size: 1[01]px", tag)
+    body = fn("newCard", "syncRail")
+    assert "'tag " in body or '"tag ' in body
+    assert "pill" not in body                                                # no pill inside a message row
+
+
+def test_selected_root_has_a_thin_outline_with_a_small_radius_and_a_chevron():
     assert 'class="chev"' in TEMPLATE or "'chev'" in TEMPLATE
     sel = css(".th.sel > .m.root")
-    assert "border: 1px solid" in sel and re.search(r"border-radius: \d+px", sel)
-    assert "justify-content: space-between" in css(".m.root") or "grid-template-columns: 36px minmax(0, 1fr) 20px" in css(".m.root")
+    assert "border: 1px solid" in sel and "border-radius: 4px" in sel
     assert "classList.toggle('sel'" in fn("updateCard", "newCard")
 
 
 def test_replies_are_listed_inline_under_the_selected_root_indented_and_smaller():
     body = fn("updateCard", "newCard")
     assert "msgNode(" in body and ".reps" in body
-    assert "margin-left" in css(".m.rep") and "grid-template-columns: 28px" in css(".m.rep")
-    assert "width: 28px" in css(".rep .av") and "height: 28px" in css(".rep .av")
-    assert "border: " not in css(".m.rep")                    # no outline on replies
+    assert "margin-left" in css(".m.rep")
+    assert "width: 16px" in css(".rep .av")
 
 
 def test_reply_composer_sits_directly_under_the_last_reply():
@@ -136,11 +165,26 @@ def test_clicking_a_root_selects_it_and_opens_its_reply_composer():
     assert "rq.focus(" in sel
 
 
-def test_unread_marker_and_resolve_stay_as_small_text_actions_on_the_root():
+def test_unread_marker_stays_on_the_root_and_resolve_moves_next_to_send():
     body = fn("newCard", "syncRail")
-    assert "'unread'" in body and "'link resolve'" in body
+    assert "'unread'" in body
     assert "PlanDraft.unread" in TEMPLATE
     assert "· new" in TEMPLATE or "\\u00b7 new" in TEMPLATE
+    assert "link resolve" not in TEMPLATE and "'resolve'" not in body      # no Resolve link on the root any more
+
+
+def test_resolve_is_a_28px_button_on_the_same_row_as_send_in_the_reply_composer():
+    row = re.search(r'<form class="rform" id="replyform">.*?</form>', STATIC, re.S).group(0)
+    assert re.search(r'id="rresolve"[^>]*>Resolve<', row)
+    assert row.index('id="rresolve"') < row.index('type="submit"')
+    assert 'class="btn' in row.split('id="rresolve"')[0].rsplit("<button", 1)[1]    # a .btn, so the shared 28px height
+    handler = TEMPLATE.split("$('rresolve').addEventListener('click'", 1)[1].split("});", 1)[0]
+    assert "kind: 'resolve'" in handler and "selId" in handler
+
+
+def test_resolving_the_open_thread_closes_it_unless_resolved_threads_are_shown():
+    handler = TEMPLATE.split("$('rresolve').addEventListener('click'", 1)[1].split("});", 1)[0]
+    assert "deselectThread()" in handler and "showResolved" in handler
 
 
 def test_selection_comments_and_suggestions_are_rows_with_an_anchor_quote():
@@ -161,9 +205,9 @@ def test_thread_anchor_excerpt_scrolls_to_the_text():
 
 def test_one_shared_control_height_of_28px():
     assert "--ctl: 28px" in css(":root")
-    for sel in (".btn", ".pill", ".link", ".phead h2"):
+    for sel in (".btn", ".pill", ".phead h2"):
         assert "var(--ctl)" in css(sel), sel
-    assert "white-space: nowrap" in css(".btn") and "white-space: nowrap" in css(".pill") and "white-space: nowrap" in css(".link")
+    assert "white-space: nowrap" in css(".btn") and "white-space: nowrap" in css(".pill")
 
 
 def test_header_wraps_to_a_second_row_instead_of_squeezing():
@@ -171,6 +215,20 @@ def test_header_wraps_to_a_second_row_instead_of_squeezing():
     assert "display: flex" in head and "flex-wrap: wrap" in head
     assert "flex: none" in css(".phead > *") or "flex: 0 0 auto" in css(".phead > *")
     assert "overflow: hidden" not in css(".phead h2") and "text-overflow" not in css(".phead h2")   # the title is never truncated
+
+
+def test_header_is_a_single_row_about_32px():
+    head = css(".phead")
+    assert re.search(r"padding: 2px \d+px", head)          # 28px controls + 2px above and below
+    assert "min-height: 32px" in head
+
+
+def test_composers_are_compact_two_line_boxes_with_send_inline():
+    comp = css(".composer")
+    assert re.search(r"padding: [3-6]px \d+px", comp)
+    assert 'rows="2"' in re.search(r'<textarea id="q"[^>]*>', STATIC).group(0)
+    assert 'rows="2"' in re.search(r'<textarea id="rq"[^>]*>', STATIC).group(0)
+    assert re.search(r"min-height: (3\d|40)px", css(".composer textarea"))
 
 
 def test_header_labels_are_short():
@@ -182,11 +240,29 @@ def test_header_labels_are_short():
     assert "icon-eye" in TEMPLATE                             # the resolved toggle shows its state as an icon
 
 
-def test_browser_measurement_script_ships_with_the_tests():
+def test_browser_measurement_scripts_ship_with_the_tests():
     script = (HERE / "browser" / "header-metrics.js").read_text(encoding="utf-8")
     assert "--side-w" in script and "320px" in script and "380px" in script
     assert "wraps" in script and "heights" in script
+    dense = (HERE / "browser" / "compactness.js").read_text(encoding="utf-8")
+    assert "12" in dense and "avg < 56" in dense and "BASELINE" in dense and "visibleRows" in dense
     assert (HERE / "browser" / "README.md").exists()
+
+
+# ---- new replies appear in the open thread without clicking -----------------------------------------
+
+def test_replies_to_the_open_thread_are_appended_at_once_and_other_threads_only_get_a_marker():
+    body = fn("updateCard", "newCard")
+    assert "for (var i = have + 1" in body and "msgNode(t.messages[i])" in body  # open thread: rows added as they arrive
+    assert "isUnread && !isSel" in body                                           # a closed thread shows only the marker
+    assert "markSeen" in fn("syncRail", "lastTs")                                 # the open thread counts as read
+
+
+def test_a_new_reply_is_scrolled_into_view_only_when_the_user_is_near_the_bottom():
+    rail = fn("syncRail", "lastTs")
+    assert "PlanDraft.shouldReveal(" in rail and "scrollIntoView" in rail
+    assert "wasNear" in rail
+    assert "return added" in fn("updateCard", "newCard")                           # updateCard reports how many rows it added
 
 
 # ---- keyboard: Enter, Shift+Enter, Cmd or Ctrl+Enter ----------------------------------------------
@@ -437,6 +513,13 @@ assert.strictEqual(PlanDraft.sendKey(key({ metaKey: true }), 'bubble'), true);
 assert.strictEqual(PlanDraft.sendKey(key({ ctrlKey: true }), 'bubble'), true);
 assert.strictEqual(PlanDraft.sendKey(key({ key: 'a', metaKey: true }), 'bubble'), false);
 assert.strictEqual(PlanDraft.sendKey(key({ metaKey: true, isComposing: true }), 'bubble'), false);
+
+// a new reply is scrolled into view only when rows were added and the user was already near the bottom
+assert.strictEqual(PlanDraft.shouldReveal(true, 1), true);
+assert.strictEqual(PlanDraft.shouldReveal(true, 3), true);
+assert.strictEqual(PlanDraft.shouldReveal(false, 1), false);
+assert.strictEqual(PlanDraft.shouldReveal(true, 0), false);
+assert.strictEqual(PlanDraft.shouldReveal(false, 0), false);
 
 // partial refresh: which positions keep their DOM node and which are replaced, added or removed
 assert.deepStrictEqual(PlanDraft.planPatch(['a', 'b', 'c'], ['a', 'B', 'c']), { keep: [0, 2], replace: [1], add: [], remove: [] });

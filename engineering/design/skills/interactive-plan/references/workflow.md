@@ -14,10 +14,14 @@ right (380px, full height, scrolling on its own); on a narrow screen it becomes 
 - a header with the open and unread counts, a "Resolved (n)" toggle and Hide, all one height;
 - a message list that starts at the bottom, newest last, that follows new messages unless the user scrolled up
   (then a "Jump to latest" button appears);
-- one row per thread: a rounded-square avatar, a name line over the text line, the anchor quote (click to scroll to
-  the text), an unread dot, "N replies" and Resolve; a pending suggestion shows its change with Accept and Reject;
-- the selected root has a rounded outline and a chevron. Its replies are listed under it, indented with a smaller
-  avatar, and the reply composer sits directly under the last reply;
+- compact rows, IRC or Slack style: 13px type, a 20px initial chip, then the author and time on the first line of the
+  text, with no cards or bubbles and a hairline between threads. A thread shows its anchor quote on one line (full text on
+  hover; click to scroll to the text), tiny text tags (`comment`, `outdated`, `suggestion`), an unread dot and "N replies";
+  a pending suggestion shows its change with Accept and Reject;
+- the selected root has a thin outline and a chevron. Its replies are listed under it at once, indented with a 16px chip,
+  and the reply composer sits directly under the last reply with **Resolve** (or Reopen) next to Send. Replies to a thread
+  that is not open show only the unread marker. A new reply scrolls into view only if the user was already near the
+  bottom; drafts and focus are never touched;
 - a composer pinned at the bottom of the window: Enter or Cmd/Ctrl+Enter sends, Shift+Enter adds a line; every
   message opens a new whole-page thread.
 
