@@ -781,6 +781,7 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
     out = [{"id": org_id, "kind": "org", "parent": None, "title": data["org"]}]
     out += [{"id": f"segment:{s}", "kind": "segment", "parent": org_id, "title": names.get(s, s)} for s in used]
     kinds = {n["id"]: n["kind"] for n in check_nodes}
+    refs = checks.ref_index(data, check_nodes)
     for n in check_nodes:
         if n.get("mirror_of") and n["mirror_of"] not in ids:
             run.warnings.append(f"{nodes.label(n['id'])}: mirror of an item outside the run; left out of the snapshot")
@@ -789,7 +790,7 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str
         if parent and nodes.RANK[n["kind"]] < nodes.RANK[kinds[parent]]:
             run.warnings.append(f"{nodes.label(n['id'])}: a {n['kind']} under a {kinds[parent]}; placed under its segment")
             parent = None
-        verified, unverified = checks.verify_refs(n, data, check_nodes)
+        verified, unverified = checks.verify_refs(n, data, check_nodes, refs)
         out.append({
             "id": n["id"], "kind": n["kind"], "source": "tracker",
             "parent": parent or f"segment:{assignment[n['id']]}", "mirror_of": n.get("mirror_of"),
