@@ -285,13 +285,13 @@ def build() -> dict:
 
 
 def render() -> str:
-    return json.dumps(build(), sort_keys=True, indent=1, ensure_ascii=True) + "\n"
+    return json.dumps(build(), sort_keys=True, indent=2, ensure_ascii=True) + "\n"
 
 
 def main(argv: list[str]) -> int:
     text = render()
     if "--check" in argv:
-        same = OUT.exists() and OUT.read_text(encoding="utf-8") == text
+        same = OUT.exists() and json.loads(OUT.read_text(encoding="utf-8")) == json.loads(text)  # formatter reflows bytes
         print("up to date" if same else f"{OUT.name} is out of date: run make_large_fixture.py")
         return 0 if same else 1
     OUT.write_text(text, encoding="utf-8")
