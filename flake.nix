@@ -372,6 +372,8 @@
                 python3 -m pytest tests -q -p no:cacheprovider
                 cd ../atlas
                 python3 -m pytest tests -q -p no:cacheprovider
+                cd ../groom
+                python3 -m pytest tests -q -p no:cacheprovider
                 touch $out
               '';
         }

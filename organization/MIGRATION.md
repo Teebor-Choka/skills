@@ -1,3 +1,9 @@
+# Migration to organization 8.7.0: groom skill
+
+Adds the `groom` skill: a human-led, agent-assisted clean-up of an organization's backlog through the tracker's MCP server (GitHub through the allow-listed `gh` CLI when no MCP server is available). It never deletes, closes or merges, and it renders its graph snapshot as the `backlog` lens of the atlas view in the status site. No existing skill changes behaviour.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.6.2: synthetic workflow test fixtures
 
 Replaces real domain workflow fixtures and private workflow or owner names in tests with compact synthetic samples (`sample-flow.yaml`, `delivery-flow.json`, `rollout-flow`, `audit-scan`, `example-owner`), and expands `test_public_export_purity` to enforce fixture size limits and zero pack-specific or personal handle leaks.
