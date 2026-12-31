@@ -8,12 +8,12 @@ mechanical (the guard). Code: `scripts/tracker_profile.py`, `scripts/guard.py`,
 
 ## Layers
 
-| Layer                 | What it stops                                                                                                                                                                               | Where                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Permission deny rules | every delete, close and merge tool, and the destructive `gh` forms                                                                                                                          | `tracker_profile.deny_rules()`, installed by the human      |
-| Scoped credential     | anything the credential cannot do                                                                                                                                                           | the tracker login (a token limited to the scope)            |
-| Hook                  | unlisted tools, state and status fields, mirror and doc writes, writes without a hook-recorded read, stale reads, calls outside the scope, chained or unlisted `gh`, edits to the run state | `guard.py` as a script, registered in `hooks/manifest.json` |
-| Procedure             | every write is a proposal that passed `guard.decide()`                                                                                                                                      | the skill (block 8, 9); not trusted alone                   |
+| Layer                 | What it stops                                                                                                                                                                          | Where                                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Permission deny rules | every delete, close and merge tool, and the destructive `gh` forms                                                                                                                     | `tracker_profile.deny_rules()`, installed by the human      |
+| Scoped credential     | anything the credential cannot do                                                                                                                                                      | the tracker login (a token limited to the scope)            |
+| Hook                  | unlisted tools, state and status fields, mirror and doc writes, writes without a recorded read, stale reads, calls outside the scope, chained or unlisted `gh`, edits to the run state | `guard.py` as a script, registered in `hooks/manifest.json` |
+| Procedure             | every write is a proposal that passed `guard.decide()`                                                                                                                                 | the skill (block 8, 9); not trusted alone                   |
 
 ## Limits
 
@@ -21,10 +21,17 @@ The hook reads command strings and tool calls. That protects against a cooperati
 and against prompt-injected steering through ordinary tools (a `gh` command, an MCP tool, a file
 edit). It cannot stop an adversary who can run arbitrary code: `python3 -c "import subprocess; ..."`
 building the word `gh` at run time, `curl -X PATCH -d ... <api>` with a token, a script that calls
-`guard.record_read(..., source="hook")` or rewrites the run file, a glob such as `rm runs/*` from
-inside the state directory, or `gh` reached through a wrapper the hook does not parse. The strong
-layers are the permission deny rules and a credential scoped to what groom may do. The hook is the
-middle layer, not the wall.
+`guard.record_read(..., source="hook")` or `guard.record_session_read` or rewrites the run file, a
+glob such as `rm runs/*` from inside the state directory, or `gh` reached through a wrapper the hook
+does not parse. The strong layers are the permission deny rules and a credential scoped to what groom
+may do. The hook is the middle layer, not the wall.
+
+A read recorded with source `session` is trusted like one the hook saw. `session.GhExecutor` records
+it only after it ran that exact `get_item` call itself (argv list, guard-checked, exit 0, a JSON object
+back), so it is as real as a hook-observed read. Forging one needs code execution (a Python call into
+`guard`, or an edit of the run file the hook protects), which is the residual above and nothing new.
+`decide` accepts the sources `hook` and `session` only; any other, `record_read`'s default `skill`
+included, unlocks nothing.
 
 ## Profile (`groom-profile/v1`)
 
@@ -93,7 +100,11 @@ is_destructive_name(name) -> bool
 
 `pick_transport` raises when nothing is available, naming both: `MCP server '<server>' is not
 connected; gh is not installed and logged in`. `self_check` fails on any live tool outside allow
-plus deny, and on any allowed tool missing from the live list. `deny_rules` emits
+plus deny, and on any allowed tool missing from the live list. For `gh` there is no live tool list
+to compare: the classified tools are the profile's own `gh` forms, validated at load (every allowed
+form serves an op, names the repo once, and has no destructive verb or flag), and the live check is
+`gh` on PATH and logged in (`session.gh_ready`, with the scrubbed environment). `groom.py start`
+therefore passes an empty tool list for `gh`; skipping the check (`--skip-self-check`) is read-only. `deny_rules` emits
 `mcp__<server>__<tool>` for the `deny` list and every live tool with a destructive name, and, for a
 profile with a `gh` transport, `Bash(<lead> <prefix>:*)` for the leads `gh`, `gh -R *`,
 `gh --repo *` and `GH` (a case-insensitive file system runs `GH`) over a fixed baseline plus the
@@ -130,6 +141,7 @@ start_run(profile, *, transport, server, scope, session_id=None, server_prefixes
           now=None) -> run dict
 load_active_run(state_dir=None, *, now=None) -> run dict | None   # raises GuardError when broken
 finish_run(run_id, *, state_dir=None) -> run dict
+record_session_read(run_id, call, response, *, state_dir=None, now=None) -> key | None   # GuardError: not the live run
 resolve_state_dir(env=None) -> Path
 class GuardError(RuntimeError)
 ```
@@ -152,7 +164,7 @@ Evaluation order, first match wins:
 | both | `no-guard-marker`     | a write with no active run (reads pass: read-only mode works)                                                                                                                                                                                                                                                                                                        |
 | both | `doc-readonly`        | target is a doc node, the key starts with `doc:`, or `readonly` marks the key `doc`                                                                                                                                                                                                                                                                                  |
 | both | `mirror-readonly`     | target has `mirror_of`, or `readonly` marks the key `mirror`                                                                                                                                                                                                                                                                                                         |
-| both | `read-before-write`   | key fails `item_pattern`, or the read-set has no hook-recorded read of `<scope>#<item>`                                                                                                                                                                                                                                                                              |
+| both | `read-before-write`   | key fails `item_pattern`, or the read-set has no read of `<scope>#<item>` with source `hook` or `session`                                                                                                                                                                                                                                                            |
 | both | `stale-version`       | the call's `{version}` differs from the version the read saw; for `gh` (no version in its forms), the read is older than `read_ttl_seconds`                                                                                                                                                                                                                          |
 
 INV-8 for `gh`: the forms carry no version, so the change engine (block 8) re-reads before each
@@ -194,12 +206,13 @@ States the hook tells apart:
 `load_active_run` raises `GuardError` when broken, and `start_run` refuses then. Recovery: call
 `finish_run(run_id)`, or remove `active.json` and `runs/*.live` by hand outside the agent.
 
-Reads are recorded by the hook, not by the skill: on PostToolUse, a `get_item` call of the run's
-transport (the exact allow-listed form, `gh issue view <item> --repo <owner>/<repo> ...` for `gh`)
-that returned a JSON object is recorded under `<scope>#<item>`, with the object's top-level
-`version` (if any), the time and `source: "hook"`. A `gh` read without an explicit repo is not
-recorded. `record_read` remains an internal helper; a read it records with any other source unlocks
-nothing.
+Reads are recorded two ways, with one rule: a `get_item` call of the run's transport (the exact
+allow-listed form, `gh issue view <item> --repo <owner>/<repo> ...` for `gh`) that returned a JSON
+object is recorded under `<scope>#<item>`, with the object's top-level `version` (if any) and the
+time. The hook does it on PostToolUse for the agent's own tool calls (`source: "hook"`);
+`record_session_read` does it for a call the session's `gh` executor just ran (`source: "session"`).
+A `gh` read without an explicit repo is not recorded. `record_read` remains an internal helper; a read
+it records with any other source unlocks nothing.
 
 ### Hook
 
@@ -271,11 +284,25 @@ running `skills/groom/scripts/guard.py`:
       the parent's `session_id`.
 - [ ] The plugin and connector prefixes of the tracker server match (`mcp__plugin_*__<server>__*`,
       `mcp__claude_ai_<Server>__*`).
+- [ ] Live `gh` through `session.GhExecutor` (pass: each command exits 0 and prints what is named):
+      `gh auth status` succeeds with only `PATH`, `HOME`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` set, so
+      the stored login is found under the scrubbed environment; `gh issue view N --repo <owner>/<repo>
+--json number,title,body,state,labels,updatedAt,comments,parent,assignees` on a scratch repo
+      prints one JSON object whose `parent` and `assignees` keys exist.
+- [ ] `echo "$CLAUDE_CODE_SESSION_ID"` inside an agent Bash call prints the session id the hook payload
+      carries (else `start --write` gates every session).
+- [ ] With a live write run, the hook passes `python3 <skill dir>/scripts/groom.py status` and
+      `python3 <skill dir>/scripts/groom.py apply --approve <hash>` (no `state-protected`, no deny).
+- [ ] On a scratch repo the owner picks: one read-only run (`start`, `cluster 1`, `decide 1 accept`,
+      `summary`, `finish`) makes only `gh issue list` and `gh issue view` calls; one write run applies an
+      approved comment batch, posts its change block, and `revert <run id>` lists the comments for the
+      human.
 
 ### Shared helpers (internal, not stable)
 
 Other module-level names exist for `tracker_profile.py` and the hook and may change without notice:
-`guard.op_usable`, `classify`, `record_read`, `scoped_key`, `norm_field`, `name_words`,
+`guard.op_usable`, `classify`, `record_read`, `HOOK_SOURCE`, `SESSION_SOURCE`, `TRUSTED_READ_SOURCES`,
+`scoped_key`, `norm_field`, `name_words`,
 `placeholder`, `transport_of`, `may_run_gh`, `planned_call_from_hook`, `hook_main`, `main`,
 `DESTRUCTIVE_WORDS`, `READ_OPS`, `PREFLIGHT_RULES`, `HOOK_RULES`, `RUN_SCHEMA`, `DEFAULT_TTL`,
 `DEFAULT_READ_TTL`, `ACTIVE_FILE`, `RUNS_DIR`, `LEASE_SUFFIX`; `tracker_profile.READ_OPS`,

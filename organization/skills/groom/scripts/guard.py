@@ -84,6 +84,10 @@ LEASE_SUFFIX = ".live"
 DEFAULT_TTL = 8 * 3600
 DEFAULT_READ_TTL = 600
 HOOK_SOURCE = "hook"
+SESSION_SOURCE = "session"
+# Read-set sources that unlock a write: the hook saw the agent's read, or the session's own executor
+# ran it (`record_session_read`). Anything else, `record_read`'s default included, unlocks nothing.
+TRUSTED_READ_SOURCES = (HOOK_SOURCE, SESSION_SOURCE)
 
 # Words that mark a tool or a `gh` verb as destructive: never allowed, always in the deny rules.
 DESTRUCTIVE_WORDS = frozenset(
@@ -499,7 +503,7 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
         return _deny("mirror-readonly", f"{op}: item {_safe(bare)} is a synced mirror")
     item_rx = re.compile(profile.get("item_pattern", "^$"))
     entry = (run_state.get("read_set") or {}).get(key)
-    if not item_rx.fullmatch(bare) or not isinstance(entry, Mapping) or entry.get("source") != HOOK_SOURCE:
+    if not item_rx.fullmatch(bare) or not isinstance(entry, Mapping) or entry.get("source") not in TRUSTED_READ_SOURCES:
         return _deny("read-before-write", f"{op}: item {_safe(bare)} was not read in this run")
     if "version" in bound and str(bound["version"]) != str(entry.get("version")):
         return _deny("stale-version", f"{op}: item {_safe(bare)} changed since it was read; read it again")
@@ -739,7 +743,8 @@ def record_read(run_id: str, key: str, version: Any, *, state_dir: str | os.Path
                 source: str = "skill", now: datetime | None = None) -> dict[str, Any]:
     """Add a read (scope-qualified key, the version seen, when, by whom) to a live run's read-set.
 
-    Internal: the hook's PostToolUse path records with `source="hook"`; only those reads unlock a write.
+    Internal: the hook's PostToolUse path records with `source="hook"` and `record_session_read` with
+    `source="session"`; only those two unlock a write (`TRUSTED_READ_SOURCES`).
     """
     now = now or _now()
 
@@ -749,6 +754,36 @@ def record_read(run_id: str, key: str, version: Any, *, state_dir: str | os.Path
         run["read_set"][str(key)] = {"version": version, "at": now.isoformat(timespec="seconds"), "source": source}
 
     return _update_run(run_id, state_dir, change)
+
+
+def record_session_read(run_id: str, call: Mapping[str, Any], response: Any, *,
+                        state_dir: str | os.PathLike[str] | None = None, now: datetime | None = None) -> str | None:
+    """Record a read the session's own executor just ran (source `session`), after it succeeded.
+
+    Same rule as the hook's PostToolUse path: only a `get_item` call of the live run's transport and
+    scope, with the repo named for `gh`, whose reply parsed to a non-empty JSON object, is recorded,
+    under `<scope>#<item>` with the reply's top-level `version`. Returns the key, or None when the call
+    or reply does not qualify (nothing is recorded). Raises GuardError when `run_id` is not the live run.
+    """
+    run = load_active_run(state_dir, now=now)
+    if run is None or run.get("run_id") != run_id:
+        raise GuardError(f"groom run {_safe(run_id)} is not the live run")
+    if not isinstance(call, Mapping) or call.get("transport") != run.get("transport"):
+        return None
+    if not isinstance(response, Mapping) or not response:
+        return None
+    op, bound, verdict = classify(call, run["profile"])
+    if verdict or op != "get_item":
+        return None
+    scope, verdict = _scope_of(bound, run)
+    item = bound.get("item")
+    if verdict or item is None or not re.fullmatch(run["profile"].get("item_pattern", "^$"), str(item)):
+        return None
+    if call["transport"] == "gh" and "owner" not in bound:
+        return None
+    key = scoped_key(scope, item)
+    record_read(run_id, key, response.get("version"), state_dir=state_dir, source=SESSION_SOURCE, now=now)
+    return key
 
 
 def finish_run(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> dict[str, Any]:

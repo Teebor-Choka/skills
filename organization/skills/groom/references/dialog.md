@@ -1,8 +1,9 @@
 # Dialog: the groom run, step by step
 
-The contract the skill follows and `tests/test_dialog_contract.py` checks. Code: `scripts/session.py`.
-A scripted run must produce the step ids below in this order, with the `present` and `decide` pair
-repeated once per cluster. Rows marked `write` run only in write mode.
+The contract the skill follows and `tests/test_dialog_contract.py` checks. Code: `scripts/session.py`,
+driven by the agent through `scripts/groom.py` (`tests/test_cli.py`). A scripted run must produce the
+step ids below in this order, with the `present` and `decide` pair repeated once per cluster. Rows
+marked `write` run only in write mode.
 
 ## Steps
 
@@ -27,6 +28,43 @@ repeated once per cluster. Rows marked `write` run only in write mode.
 
 Steps 8 and 9 repeat for each cluster in `analysis["clusters"]["clusters"]`, in that order, one cluster
 at a time. Never present the next cluster before the human answered the current one.
+
+## Commands
+
+`python3 <skill dir>/scripts/groom.py <command>`; put `--json` before the command for JSON output. A
+refusal exits 1 with one line on stderr, a usage error exits 2. The run is kept on disk under the guard
+state directory between commands, so a command line never names that directory or a run file.
+
+| Command                                                            | Steps                                                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `start --manifest M --workspace W [--write]`                       | 1 to 7; prints the run id, mode, counts, numbered clusters, the snapshot |
+| `cluster N` (or the cluster id)                                    | 8                                                                        |
+| `decide N accept`, `skip` or `ask-later`; `decide N edit --json -` | 9; `edit` reads a JSON list of `{op, item, field, after}` on stdin       |
+| `summary`                                                          | 10; prints the batch and its approval hash                               |
+| `apply --approve HASH`                                             | 11 to 15, write mode only, and only for the hash of the summary shown    |
+| `status`                                                           | none; where the run stands                                               |
+| `revert RUN_ID [--groom-author LOGIN]`                             | plans a revert as one more decision; then `summary` and `apply`          |
+| `finish`                                                           | 16; also clears an unreadable state and ends its guard run               |
+
+`start` options: `--connected-server NAME` (repeat) names the MCP servers connected in this session;
+none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` is the login groom
+comments as. `--now` fixes the clock of the quality checks. `start --write` passes the agent session id
+from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the manifest even for a `gh` run
+(the hook gates that server's tools too).
+
+## Live support
+
+| Transport                   | Read-only | Write    |
+| --------------------------- | --------- | -------- |
+| `gh` (GitHub)               | live      | live     |
+| MCP (GitHub, Linear, Kaneo) | not live  | not live |
+
+For `gh` the session runs each call itself (`session.GhExecutor`): the guard checks it, `gh` runs from
+an argument list with a timeout, an output cap, prompts off and only `PATH`, `HOME`, the gh token
+variables and gh's config location from the environment, and every item read it ran is recorded for
+the guard (source `session`). An MCP call must be made by the agent's own tool so the hook can record
+the read; the step protocol for that is an open item, so `start` refuses an MCP transport in both modes.
+Linear and Kaneo have MCP transports only and are not live.
 
 ## Modes
 
@@ -68,7 +106,10 @@ comment proposals are dropped with a warning: whether one is already there canno
 - move: per cluster, with a per-item override (drop the item with an `edit` of the cluster).
 
 A rewrite never rides in the additive batch. `apply_decisions` refuses unless the summary was shown for
-exactly the decisions it gets. Before the first write it reconciles: change records an earlier run on the
+exactly the decisions it gets. With the CLI, the human approves the summary as a whole and the agent
+passes its hash to `apply --approve`: the hash covers the run id and every proposal id (a content hash),
+so a batch changed after the summary refuses. To drop one rewrite or move, answer that cluster again
+with `edit`, then show the summary again. Before the first write it reconciles: change records an earlier run on the
 same scope applied but never posted (killed mid-batch, run expired) are posted now, and writes it left
 pending that are not in place come back for a fresh decision (`run.state["reconcile"]`, a warning when
 there were any). Outcomes come back per proposal: `applied`, `noop`, `already-recorded`, `denied` (with
@@ -113,12 +154,15 @@ site stays loopback only and groom adds no route.
   rules (`tracker_profile.deny_rules`, installed by the human) and a tracker credential scoped to what
   groom may do. The hook is the middle layer and applies to the session that started the run
   (`adapter-contract.md`).
-- Reads are recorded by the hook from the agent's own tool calls. A write passes the guard only when its
-  read and the write itself are tool calls the hook saw; a script that runs the tracker for the agent is
-  invisible to the hook and its writes are denied.
-- `execute` is a Python callable. Live, a read-only `gh` run works (it runs the argv). An MCP run, and
-  every live write, needs the agent's own tool call replies handed back to the session; that entry point
-  does not exist yet.
+- A write passes the guard only after a recorded read of the same item: the hook records the agent's
+  own tool calls, the `gh` executor records the reads it ran itself (`adapter-contract.md`, Limits).
+  Any other script that runs the tracker is invisible to both, and its writes are denied.
+- The hook reads the whole command line, so an `edit` payload given as a heredoc that contains the word
+  `gh` is denied; leave the word out of the payload or say "GitHub CLI".
+- Whether a Bash command inherits `CLAUDE_CODE_SESSION_ID` is not verified; without it the run gates
+  every session.
+- A revert whose local log is gone trusts only blocks by the groom login: `--groom-author`, else the
+  token's login from `gh api user` (a fixed call outside the profile, never built from item data).
 - Response normalization is a table in `session.py` per profile and transport until the profile format
   carries a response mapping.
 - Open items: the GitHub parent form (`set_parent` is unverified on both transports, so moves are

@@ -7,7 +7,7 @@ the groom skill) from the workspace state directory and projects it into Canonic
 - one node per snapshot node, all in lens `backlog`; ids are kept, so `parent` chains stay intact
 - `kind` is the snapshot kind as a string; `layer` is the parent depth clamped to 0..3 and the true
   depth is the attribute `depth`
-- flags, editability, mirror link, activity and refs become `attributes` under fixed keys
+- flags, editability, mirror link, activity, refs and `closed` become `attributes` under fixed keys
 - doc-to-item `serves` edges become the Atlas relation `governs` (doc governs item)
 - provenance is repo-relative; all text is scrubbed and the fragment is validated with `atlas_ir`
 
@@ -174,6 +174,8 @@ def _attributes(node: dict[str, Any], depth: int) -> dict[str, Any]:
         attrs["mirror_of"] = _clean(node["mirror_of"], ATTR_MAX)
     if node.get("activity"):
         attrs["activity"] = _clean(node["activity"], ATTR_MAX)
+    if node.get("closed") is True:
+        attrs["closed"] = True
     flags = sorted(node.get("flags") or [], key=lambda f: (f["name"], f["evidence"]))
     if flags:
         attrs["flags"] = [_clean(f["name"], ATTR_MAX) for f in flags]

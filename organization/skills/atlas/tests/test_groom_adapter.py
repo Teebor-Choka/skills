@@ -191,6 +191,7 @@ def test_mapping_edges_attributes_and_provenance(tmp_path: Path) -> None:
     assert flagged["editable"] is True
     assert set(flagged) <= {
         "flags", "flag_evidence", "editable", "source", "depth", "mirror_of", "activity", "refs_verified", "refs_unverified",
+        "closed",
     }
     mirror = by_id["tracker:example/item-4"]["attributes"]
     assert mirror["mirror_of"] == "tracker:example/item-1" and mirror["editable"] is False
@@ -209,6 +210,18 @@ def test_mapping_edges_attributes_and_provenance(tmp_path: Path) -> None:
     for node in frag["nodes"]:
         for ref in node["provenance"]:
             assert atlas_ir.is_safe_relpath(ref["path"])
+
+
+def test_closed_items_carry_the_closed_attribute(tmp_path: Path) -> None:
+    snap = _fixture()
+    for node in snap["nodes"]:
+        if node["id"] == "tracker:example/item-3":
+            node["closed"] = True
+    _write_snapshot(tmp_path, snap)
+    by_id = {n["id"]: n for n in _project(tmp_path)["nodes"]}
+    assert by_id["tracker:example/item-3"]["attributes"]["closed"] is True
+    assert "closed" not in by_id["tracker:example/item-2"]["attributes"]
+    _merged(_project(tmp_path))
 
 
 def test_slice_returns_scrubbed_context_for_a_known_node_only(tmp_path: Path) -> None:

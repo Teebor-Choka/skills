@@ -6,7 +6,8 @@ text, and a key that is itself secret-shaped appears in a path as `<redacted key
 
 Detected: token prefixes in any case (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sk-`,
 `xox?-`, `lin_api_`, `lin_oauth_`, `AKIA`, `ASIA`), bearer tokens, JWTs, private key headers, any URL
-userinfo, a value right after a credential word and `:` or `=`, hex runs of 48 or more without a
+userinfo, a value right after a credential word and `:` or `=` (quoted, with escaped quotes, or
+bare), hex runs of 48 or more without a
 digest context, and opaque runs of 32 or more characters that mix upper, lower and digits with high
 entropy or frequent class changes. Allowed: `sha1`/`sha256`/`sha384`/`sha512` digests with their
 `:` or `-` prefix (docker digests, nix SRI hashes), hex after a checksum or digest word, 40-character
@@ -38,7 +39,10 @@ KINDS: tuple[str, ...] = tuple(k for k, _ in _PATTERNS) + ("assigned-secret", "h
 
 _CREDENTIAL_WORD = r"(?:api[_-]?key|secret|passw(?:or)?d|token|credential|private[_-]?key|access[_-]?key|authorization)"
 _KEY_NAME = re.compile(_CREDENTIAL_WORD + r"|bearer", re.I)
-_ASSIGNED = re.compile(_CREDENTIAL_WORD + r"\w*[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9+/_.~=-]{12,})", re.I)
+# A quote may be escaped (`secret=\"...\"`, text quoted inside JSON). A quoted value runs to its closing
+# quote, so punctuation inside it (`"Tr0ub4dor&3..."`) does not split it; an unquoted one keeps the token set.
+_ASSIGNED = re.compile(_CREDENTIAL_WORD + r"\w*(?:\\?[\"'])?\s*[:=]\s*"
+                       r"(?:\\?[\"']([^\"'\\\s]{12,})|([A-Za-z0-9+/_.~=-]{12,}))", re.I)
 # Digests with their algorithm prefix are checksums, not secrets: removed before the run checks.
 _DIGEST = re.compile(r"\bsha(?:1|224|256|384|512)[:-][A-Za-z0-9+/]+=*", re.I)
 _DIGEST_WORD = re.compile(r"(?:sha(?:1|224|256|384|512)|md5|blake2b?|checksum|digest|hash)\W{0,3}$", re.I)
@@ -75,7 +79,7 @@ def _non_trivial(value: str) -> bool:
 def scan_text(text: str) -> list[str]:
     """Kinds of the secret shapes in `text`, in pattern order; never the matched text."""
     kinds = [kind for kind, rx in _PATTERNS if rx.search(text)]
-    if any(_non_trivial(m.group(1)) for m in _ASSIGNED.finditer(text)):
+    if any(_non_trivial(m.group(1) or m.group(2)) for m in _ASSIGNED.finditer(text)):
         kinds.append("assigned-secret")
     rest = _DIGEST.sub(" ", text)
     for m in _HEX_RUN.finditer(rest):

@@ -14,8 +14,11 @@ One run, in the order of `references/dialog.md`:
     finish(run)                                # lock released, guard run finished
 
 `execute(call)` is the transport: it runs one planned call (`tracker_profile.render_call` shape) and
-returns the raw reply. This module never holds a credential, never records a read (the PostToolUse
-hook does, INV-8) and never renders a write op in read-only mode (INV-7). Item text is data: it is
+returns the raw reply. Live, that is `GhExecutor(run)`: it gates each call with the guard, runs `gh`
+itself and records each `get_item` read it ran (`guard.record_session_read`, source `session`); an MCP
+read is recorded by the PostToolUse hook from the agent's own tool call (INV-8). `scripts/groom.py`
+drives these steps from the command line. This module never holds a credential and never renders or
+runs a write op in read-only mode (INV-7). Item text is data: it is
 normalized, checked and shown as quoted titles and flag evidence, never read as a mode, a tool or a
 field name (INV-10).
 
@@ -31,6 +34,7 @@ Stdlib plus PyYAML only.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -658,14 +662,14 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     if blind:
         run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
                             "idempotency and revert from the comment degrade to the local log only")
-    snap = _snapshot(run, check_nodes, docs)
+    snap = _snapshot(run, check_nodes, docs, closed)
     analysis = {"snapshot": snap, "clusters": built, "flags": flags, "pairs": pairs, "deferred_ids": deferred,
                 "closed": sorted(closed)}
     run.state["analysis"] = analysis
     return analysis
 
 
-def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs) -> dict[str, Any]:
+def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs, closed: set[str] = frozenset()) -> dict[str, Any]:
     data = run.manifest.data
     org_id = f"org:{_slug(data['org'])}"
     ids = {n["id"] for n in check_nodes}
@@ -690,6 +694,7 @@ def _snapshot(run: Run, check_nodes: list[dict[str, Any]], docs) -> dict[str, An
             "parent": parent or f"segment:{assignment[n['id']]}", "mirror_of": n.get("mirror_of"),
             "flags": n["flags"], "activity": n.get("activity"), "title": n["title"],
             "description": n["description"], "refs": {"verified": verified, "unverified": unverified},
+            **({"closed": True} if n["id"] in closed else {}),
         })
     doc_records = list(docs) if docs is not None else _read_docs(run, kinds)
     doc_records = [dict(d, parent=d.get("parent", org_id)) for d in doc_records]
@@ -843,6 +848,13 @@ def approval_summary(run: Run, decisions: Sequence[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def approval_hash(run: Run, decisions: Sequence[Mapping[str, Any]]) -> str:
+    """The hash of the batch `approval_summary` shows: the run id and the sorted proposal ids, which are
+    content hashes. The human approves this hash, so a batch changed after the summary no longer matches."""
+    body = json.dumps([run.run_id, sorted(p.id for p in _all(decisions))], separators=(",", ":"))
+    return hashlib.sha256(body.encode("ascii")).hexdigest()[:24]
+
+
 def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: Callable[[dict], Any], *,
                     tiers: Iterable[str] = changes.TIERS,
                     conflict_errors: tuple[type[BaseException], ...] = ()) -> changes.Result:
@@ -937,7 +949,9 @@ def _approvals(run: Run, pairs: list[tuple[Mapping[str, Any], changes.Proposal]]
     if "move" in tiers:
         per_cluster: dict[str, tuple[str, list]] = {}
         for d, p in pairs:
-            if p.tier == "move":
+            if p.tier == "move" and p.cluster is None:  # a revert move has no cluster: approved per item
+                out.append(changes.approve_item(p, d["decision_id"]))
+            elif p.tier == "move":
                 per_cluster.setdefault(p.cluster, (d["decision_id"], []))[1].append(p)
         out += [changes.approve_cluster(c, ps, did) for c, (did, ps) in per_cluster.items()]
     return out
@@ -1004,3 +1018,144 @@ def triage_handoff(run: Run, item_id: str | Sequence[str]) -> str:
     flags = [f["name"] for f in (run.state.get("analysis") or {}).get("flags", {}).get(ids[0], [])]
     return (f"Hand one item to an item-level triage skill: {ids[0]} \"{_safe(item['title'])}\""
             f" (flags: {', '.join(flags) or 'none'}). Groom does not enrich or close it itself.")
+
+
+
+# ---- live gh execution ----------------------------------------------------------------------------------
+
+GH_TIMEOUT = 60  # seconds per gh call
+GH_MAX_BYTES = 16 * 1024 * 1024  # stdout cap; a page of 100 issues with comments stays far below it
+# Passed to gh when set: where it finds its stored login, and the token variables it reads. Nothing else
+# of the caller's environment reaches gh (INV-2, INV-9).
+GH_ENV_KEEP = ("PATH", "HOME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
+GH_ENV_SET = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "GH_PAGER": "cat"}
+# The one gh call outside the profile: the token's own login, the comment author groom writes as. A fixed
+# literal GET with no placeholder, so no item value can reach it; the profile has no form for it.
+GH_WHOAMI = ("gh", "api", "user", "--jq", ".login")
+_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+
+def gh_env(source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment a gh subprocess gets: `GH_ENV_KEEP` when set, plus the non-interactive settings."""
+    source = os.environ if source is None else source
+    env = {k: source[k] for k in GH_ENV_KEEP if source.get(k)}
+    env.update(GH_ENV_SET)
+    return env
+
+
+def _gh_exe(env: Mapping[str, str]) -> str | None:
+    import shutil
+
+    return shutil.which("gh", path=env.get("PATH"))
+
+
+def gh_ready(source_env: Mapping[str, str] | None = None) -> bool:
+    """`tracker_profile.gh_ready` with the scrubbed environment: gh on PATH and `gh auth status` passing."""
+    import subprocess
+
+    env = gh_env(source_env)
+    exe = _gh_exe(env)
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "auth", "status"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class GhExecutor:
+    """The live `gh` transport for one run: `execute(call)` for `collect` and `apply_decisions`.
+
+    Per planned call (`tracker_profile.render_call` shape, `argv` list starting with `gh`):
+    1. the op is what `guard.classify` makes of the argv, never the call's own `op` label; in read-only
+       mode a write op is refused before anything runs, and the call must name a repo of the run's scope;
+    2. `guard.decide` against the live run state (write mode) or no run (read-only);
+    3. gh runs from an argv list (no shell) with a timeout, a stdout cap and `gh_env` only;
+    4. a form with `--json` must print JSON (an error names the form, never the output); other forms
+       return their text;
+    5. a successful `get_item` read in write mode is recorded through `guard.record_session_read`
+       (source `session`), which is what lets the change engine's next write pass `read-before-write`.
+    The executor re-reads nothing itself: the change engine reads before every write.
+    """
+
+    def __init__(self, run: Run, *, timeout: float = GH_TIMEOUT, max_bytes: int = GH_MAX_BYTES,
+                 env: Mapping[str, str] | None = None):
+        if run.transport != "gh":
+            raise SessionError(f"the gh executor runs gh calls only; this run uses {run.transport}", "unlisted-tool")
+        self.run, self.timeout, self.max_bytes = run, timeout, max_bytes
+        self.env = gh_env(env)
+
+    @staticmethod
+    def _form(argv: Sequence[str]) -> str:
+        words = [w for w in list(argv)[1:3] if re.fullmatch(r"[a-z][a-z-]{0,30}", w)]
+        return " ".join(["gh", *words])
+
+    def _check(self, call: Mapping[str, Any]) -> tuple[list[str], str]:
+        argv = call.get("argv") if isinstance(call, Mapping) else None
+        if (not isinstance(call, Mapping) or call.get("transport") != "gh" or not isinstance(argv, list)
+                or not argv or not all(isinstance(a, str) for a in argv) or argv[0] != "gh"):
+            raise SessionError("the gh executor runs a planned gh call with an argv list starting with gh",
+                               "forbidden-command")
+        planned = {"transport": "gh", "argv": list(argv)}
+        if isinstance(call.get("target"), Mapping):
+            planned["target"] = call["target"]
+        form = self._form(argv)
+        op, bound, verdict = guard.classify(planned, self.run.profile)
+        if verdict:
+            raise SessionError(f"guard denied {form} ({verdict['rule']}): {verdict['detail']}", verdict["rule"])
+        if op not in guard.READ_OPS and self.run.mode != "write":
+            raise ReadOnlyError(f"read-only mode never runs a write ({form}, op {op})")
+        pair = f"{bound.get('owner')}/{bound.get('repo')}"
+        if "owner" not in bound or pair.casefold() not in {s.casefold() for s in self.run.scope}:
+            raise SessionError(f"{form}: the call names a repo outside the run's scope", "scope-mismatch")
+        verdict = guard.decide(planned, self.run.profile, _live(self.run))
+        if verdict["decision"] != "allow":
+            raise SessionError(f"guard denied {form} ({verdict['rule']}): {verdict['detail']}", verdict["rule"])
+        return list(argv), op
+
+    def _spawn(self, argv: list[str], form: str) -> str:
+        import subprocess
+        import tempfile
+
+        exe = _gh_exe(self.env)
+        if not exe:
+            raise SessionError("gh is not on PATH", "gh-missing")
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                proc = subprocess.run([exe, *argv[1:]], env=self.env, stdin=subprocess.DEVNULL, stdout=out,
+                                      stderr=err, timeout=self.timeout, shell=False)
+            except subprocess.TimeoutExpired:
+                raise SessionError(f"{form} timed out after {self.timeout} seconds", "gh-timeout") from None
+            except OSError:
+                raise SessionError(f"{form} could not be started", "gh-missing") from None
+            if proc.returncode != 0:
+                raise SessionError(f"{form} failed (exit {proc.returncode})", "gh-failed")
+            size = os.fstat(out.fileno()).st_size
+            if size > self.max_bytes:
+                raise SessionError(f"{form} printed {size} bytes, over the {self.max_bytes}-byte limit",
+                                   "gh-output-too-large")
+            out.seek(0)
+            return out.read().decode("utf-8", errors="replace")
+
+    def __call__(self, call: Mapping[str, Any]) -> Any:
+        argv, op = self._check(call)
+        form = self._form(argv)
+        text = self._spawn(argv, form)
+        if "--json" not in argv:
+            return text
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            raise SessionError(f"{form}: the output is not JSON", "gh-not-json") from None
+        if op == "get_item" and self.run.mode == "write":
+            guard.record_session_read(self.run.run_id, {"transport": "gh", "argv": argv}, reply,
+                                      state_dir=self.run.state_dir)
+        return reply
+
+    def whoami(self) -> str:
+        """The token's login (`GH_WHOAMI`), for the comment author a revert from comments trusts."""
+        login = self._spawn(list(GH_WHOAMI), "gh api user").strip()
+        if not _LOGIN.match(login):
+            raise SessionError("gh api user: the output is not a login", "gh-not-login")
+        return login

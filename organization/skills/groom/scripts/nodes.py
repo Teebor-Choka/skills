@@ -25,7 +25,8 @@ STRUCTURE_KINDS = ("org", "segment", "project", "epic")
 SERVES_TARGET_KINDS = ("epic", "item")
 
 _INPUT_FIELDS = frozenset(
-    {"id", "kind", "editable", "parent", "source", "mirror_of", "flags", "activity", "refs", "title", "description"}
+    {"id", "kind", "editable", "parent", "source", "mirror_of", "flags", "activity", "refs", "title", "description",
+     "closed"}
 )
 _URI = re.compile(r"[a-z][a-z0-9+.-]*:\S+")  # the schema's `uri` pattern, matched in full
 
@@ -86,6 +87,7 @@ class Node:
     refs_unverified: tuple[str, ...] = ()
     title: str | None = None
     description: str | None = None
+    closed: bool = False  # the tracker says the item is closed; kept in the snapshot, never groomed
     editable: bool = field(init=False)
 
     def __post_init__(self) -> None:
@@ -104,6 +106,8 @@ class Node:
             raise NodeError(f"node {label(self.id)}: mirror_of must be a node id or null")
         if self.mirror_of == self.id:
             raise NodeError(f"node {label(self.id)}: mirror_of names the node itself")
+        if not isinstance(self.closed, bool):
+            raise NodeError(f"node {label(self.id)}: closed must be true or false")
         object.__setattr__(self, "editable", _editable(self.kind, self.source, self.mirror_of))
 
     @classmethod
@@ -151,13 +155,14 @@ class Node:
             refs_unverified=tuple(_string_list(refs.get("unverified", []), "refs.unverified", node_id)),
             title=_text(raw.get("title"), "title", node_id),
             description=_text(raw.get("description"), "description", node_id),
+            closed=raw.get("closed", False),
         )
         if "editable" in raw and raw["editable"] is not node.editable:
             raise NodeError(f"node {label(node_id)}: editable is derived ({node.editable}); the input claims otherwise")
         return node
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "kind": self.kind,
             "editable": self.editable,
@@ -170,6 +175,9 @@ class Node:
             "title": self.title,
             "description": self.description,
         }
+        if self.closed:  # optional: absent means open, so snapshots of open items keep their bytes
+            out["closed"] = True
+        return out
 
 
 _DECIDING_FIELDS = ("editable", "kind", "source", "mirror_of")

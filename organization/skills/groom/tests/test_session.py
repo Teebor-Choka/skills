@@ -7,8 +7,8 @@ read-only refusal, publishing and the one-item triage handoff.
 
 `Harness` is shared with `test_dialog_contract.py`. Its `execute` is the transport: it runs a planned
 call on the fake tracker and, for a `get_item`, feeds the reply to `guard.hook_main` exactly as the
-PostToolUse hook does in production, so the guard sees hook-recorded reads. Session code never
-records a read itself.
+PostToolUse hook does in production for an MCP read, so the guard sees hook-recorded reads. The live
+`gh` path, where the session's own executor records its reads, is in `test_live_gh.py`.
 """
 
 from __future__ import annotations
@@ -783,6 +783,8 @@ def test_closed_items_are_kept_but_never_groomed(h):
     assert not {p["item"] for c in built["clusters"] for p in c["proposals"]} & closed
     assert not {x for pair in analysis["pairs"] for x in (pair["a"], pair["b"])} & closed
     assert not [w for w in run.warnings if "readable state" in w]
+    assert {i for i, n in snap.items() if n.get("closed")} == closed  # the status site can tell them apart
+    assert all(n.get("closed") is True for i, n in snap.items() if i in closed)
 
 
 def test_items_with_no_state_are_open_with_a_warning(h, monkeypatch):

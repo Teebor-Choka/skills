@@ -604,3 +604,43 @@ def test_write_fsyncs_before_replace(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshot.os, "replace", lambda a, b: (calls.append("replace"), real_replace(a, b))[1])
     snapshot.write_snapshot(snapshot.build_snapshot(chain()), tmp_path)
     assert calls[:2] == ["fsync", "replace"]
+
+
+# --- closed items --------------------------------------------------------------------------
+
+
+def test_closed_is_an_optional_boolean_kept_only_when_true():
+    items = chain()
+    items[-1]["closed"] = True
+    items.append(node("tracker:example-org/API-3", "item", EPIC, closed=False))
+    snap = snapshot.build_snapshot(items)
+    index = by_id(snap)
+    assert index[ITEM]["closed"] is True
+    assert "closed" not in index["tracker:example-org/API-3"] and "closed" not in index[EPIC]
+    assert validate(json.loads(snapshot.dumps(snap))) == []
+    assert snapshot.build_snapshot([nodes.Node.from_dict(n).to_dict() for n in snap["nodes"]]) == snap
+
+
+def test_closed_does_not_change_editability():
+    items = chain()
+    items[-1]["closed"] = True
+    assert by_id(snapshot.build_snapshot(items))[ITEM]["editable"] is True
+
+
+@pytest.mark.parametrize("bad", ["yes", 1, 0, None, [], "true"])
+def test_closed_must_be_a_boolean(bad):
+    items = chain()
+    items[-1]["closed"] = bad
+    with pytest.raises(nodes.NodeError, match="closed"):
+        snapshot.build_snapshot(items)
+
+
+def test_schema_takes_closed_as_an_optional_boolean():
+    snap = json.loads(snapshot.dumps(snapshot.build_snapshot(chain())))
+    assert "closed" not in SCHEMA["$defs"]["node"]["required"]
+    ok = copy.deepcopy(snap)
+    ok["nodes"][0]["closed"] = True
+    assert validate(ok) == []
+    bad = copy.deepcopy(snap)
+    bad["nodes"][0]["closed"] = "yes"
+    assert validate(bad)

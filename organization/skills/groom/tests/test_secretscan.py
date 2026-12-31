@@ -143,3 +143,38 @@ def test_key_label():
     assert ss.key_label("title") == "title"
     assert ss.key_label(MUST_FLAG["ghp"]) == ss.REDACTED_KEY
     assert ss.key_label(3) == "3"
+
+
+# --- quoted and escaped assignments (each fix isolated) --------------------------------------------
+
+
+QUOTED_VALUE = "Tr0ub4dor" + "&3xyzzy"  # a punctuation character splits the unquoted run
+
+
+@pytest.mark.parametrize("text", [
+    'password = "' + QUOTED_VALUE + '"',
+    "password='" + QUOTED_VALUE + "'",
+    'db_password: "' + QUOTED_VALUE + '"',
+])
+def test_a_quoted_value_with_punctuation_is_flagged(text):
+    assert "assigned-secret" in ss.scan_text(text)
+
+
+@pytest.mark.parametrize("text", [
+    'secret=\\"' + "Ab12cd34Ef56gh78" + '\\"',
+    '{"config": "secret=\\"' + "Ab12cd34Ef56gh78" + '\\""}',
+    'token: \\"' + "Zx9" * 5 + '\\"',
+])
+def test_an_escaped_quote_assignment_is_flagged(text):
+    assert "assigned-secret" in ss.scan_text(text)
+
+
+@pytest.mark.parametrize("text", [
+    'password = "see the docs"',
+    'password: "required"',
+    'token = "TBD"',
+    "secret='not set'",
+    'password = "' + "x" * 6 + '"',
+])
+def test_quoted_prose_and_short_or_trivial_values_pass(text):
+    assert "assigned-secret" not in ss.scan_text(text)
