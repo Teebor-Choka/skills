@@ -1,0 +1,328 @@
+# Adapter contract, write guard and fake tracker
+
+Tracker differences are data (a profile); never-delete, never-close and mirror read-only are
+mechanical (the guard). Code: `scripts/tracker_profile.py`, `scripts/guard.py`,
+`tests/fake_tracker.py`. Schema: `schemas/profile.schema.json`, id `groom-profile/v1`. Tests:
+`tests/test_contract.py`, `tests/test_guard.py`. The module is `tracker_profile`, not `profile`: a
+`profile.py` on `sys.path` shadows the stdlib module that `cProfile` imports.
+
+## Layers
+
+| Layer                 | What it stops                                                                                                                                                                               | Where                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Permission deny rules | every delete, close and merge tool, and the destructive `gh` forms                                                                                                                          | `tracker_profile.deny_rules()`, installed by the human      |
+| Scoped credential     | anything the credential cannot do                                                                                                                                                           | the tracker login (a token limited to the scope)            |
+| Hook                  | unlisted tools, state and status fields, mirror and doc writes, writes without a hook-recorded read, stale reads, calls outside the scope, chained or unlisted `gh`, edits to the run state | `guard.py` as a script, registered in `hooks/manifest.json` |
+| Procedure             | every write is a proposal that passed `guard.decide()`                                                                                                                                      | the skill (block 8, 9); not trusted alone                   |
+
+## Limits
+
+The hook reads command strings and tool calls. That protects against a cooperative agent's mistakes
+and against prompt-injected steering through ordinary tools (a `gh` command, an MCP tool, a file
+edit). It cannot stop an adversary who can run arbitrary code: `python3 -c "import subprocess; ..."`
+building the word `gh` at run time, `curl -X PATCH -d ... <api>` with a token, a script that calls
+`guard.record_read(..., source="hook")` or rewrites the run file, a glob such as `rm runs/*` from
+inside the state directory, or `gh` reached through a wrapper the hook does not parse. The strong
+layers are the permission deny rules and a credential scoped to what groom may do. The hook is the
+middle layer, not the wall.
+
+## Profile (`groom-profile/v1`)
+
+| Field               | Meaning                                                                                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`, `name`    | `groom-profile/v1`; lowercase name                                                                                                                       |
+| `item_pattern`      | anchored regex an item key must match (the fake: `^[0-9]+$`)                                                                                             |
+| `capabilities`      | `hierarchy_levels`, `links`, `parent`                                                                                                                    |
+| `forbidden_fields`  | field names never written; must include `state` and `status`; matched spelling-insensitively (`stateId`, `state_id`, `State-ID` are one name)            |
+| `read_before_write` | ops whose write payload is built from the read (replace-style labels); block 8 reads it. The guard requires a read before every write regardless (INV-8) |
+| `transports`        | ordered list; the first available wins unless the manifest gives an order                                                                                |
+
+Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
+
+- `mcp`: `allow` lists tool names. Each must be the tool of an op, and none may carry a destructive
+  word (delete, destroy, close, merge, archive, unarchive, cancel, transfer, lock, unlock, reopen,
+  trash, complete, purge, pin, unpin, rename; split on `_`, `-` and camelCase). `deny` lists the
+  server's tools the run must never call. Allow plus deny is the classified list the self-check uses.
+- `gh`: `allow` lists argv forms (arrays starting with `gh`) and `{"api": {method, path, fields}}`
+  forms. Each must be the form of an op. Words 1 and 2 of an argv form (`issue comment`) are literal,
+  not placeholders or flags, and carry no destructive word (`item-delete` counts). Every argv form
+  names its repo as `--repo {owner}/{repo}` (or `-R`), every api path holds `{owner}/{repo}`: without
+  it `gh` takes the repo from the working directory. `deny` lists command prefixes such as
+  `issue close` for the deny rules. `api` methods are `GET`, `POST`, `PATCH`, `PUT`; `DELETE` cannot
+  be declared. `api` fields are sent raw (`-f`); a literal field value must match exactly.
+
+An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `paging` (list_items only:
+`style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified` and
+`structured`. A template value `"{name}"` is a placeholder; a word may also embed placeholders
+(`{owner}/{repo}`, each binding a slash-free part); any other value is a literal the call must match.
+A placeholder binds a string or an integer only; an op lists in `structured` the params placeholders
+that may bind an object or a list. Every write op needs an `{item}` placeholder; a `{version}`
+placeholder is compared with the version the read saw. `{owner}` and `{repo}` are bound to the run's
+scope. A template may not name a forbidden field.
+
+An op is available when its tool or form is in `allow` and it is not `unverified`. An unavailable op
+degrades to a suggestion (`op_available()` is false, `render_call()` raises).
+
+## `tracker_profile.py`
+
+```python
+SCHEMA_ID = "groom-profile/v1"
+OPS = ("list_items", "get_item", "set_parent", "comment", "add_label", "add_link", "edit_text")
+class ProfileError(ValueError)            # .errors: list[str]
+load_profile(path) -> dict                # YAML or JSON, validated
+validate_profile(doc) -> dict             # deep copy; raises ProfileError listing every problem
+pick_transport(profile, *, server, connected_servers, gh_ready, order=None) -> "mcp" | "gh"
+gh_ready() -> bool                        # gh on PATH and `gh auth status` succeeds
+op_available(profile, transport, op) -> bool
+render_call(profile, transport, op, **values) -> planned call   # gh needs owner= and repo=
+self_check(profile, live_tools, *, transport="mcp") -> None   # raises ProfileError naming tools
+deny_rules(profile, *, server, live_tools=()) -> list[str]
+is_destructive_name(name) -> bool
+```
+
+`pick_transport` raises when nothing is available, naming both: `MCP server '<server>' is not
+connected; gh is not installed and logged in`. `self_check` fails on any live tool outside allow
+plus deny, and on any allowed tool missing from the live list. `deny_rules` emits
+`mcp__<server>__<tool>` for the `deny` list and every live tool with a destructive name, and, for a
+profile with a `gh` transport, `Bash(<lead> <prefix>:*)` for the leads `gh`, `gh -R *`,
+`gh --repo *` and `GH` (a case-insensitive file system runs `GH`) over a fixed baseline plus the
+transport's `deny`. Baseline: issue close, delete, reopen, transfer, lock, unlock, pin, unpin; pr
+merge, close, reopen; repo delete, archive, rename; label and release delete; project item-delete,
+item-archive, close, delete; `api graphql`; `api` with method DELETE or PATCH in every spelling
+(`-X DELETE`, `-XDELETE`, `-X delete`, `--method DELETE`, `--method=DELETE`, same for PATCH).
+
+The rule syntax (`Bash(gh issue close:*)`, a `*` inside the rule, `mcp__<server>__<tool>`) follows
+Claude Code's documented permission rule format and was not tested live. The PATCH entries also
+block a profile op that uses `PATCH` through `gh api`; such an op then fails at the permission
+layer, which is the safe direction.
+
+## Planned call
+
+```json
+{"transport": "mcp", "op": "comment", "tool": "add_comment", "args": {"item": "20", "body": "..."}}
+{"transport": "gh", "op": "comment", "argv": ["gh", "issue", "comment", "20", "--repo", "o/r", "--body", "..."], "command": "gh issue comment 20 --repo o/r --body ..."}
+```
+
+`op` is informational. An optional `target` (the node dict being written) lets the guard see
+`kind`, `source` and `mirror_of` directly.
+
+## `guard.py`
+
+```python
+RULES = ("unlisted-tool", "forbidden-field", "forbidden-command", "chained-command", "api-not-allowlisted",
+         "scope-mismatch", "mirror-readonly", "doc-readonly", "read-before-write", "stale-version",
+         "no-guard-marker")
+decide(call, profile, run_state, *, now=None) -> {"decision": "allow" | "deny", "rule": str | None, "detail": str}
+write_mode_preflight(run_state, *, self_check_ok, lock_fresh) -> same shape
+start_run(profile, *, transport, server, scope, session_id=None, server_prefixes=None,
+          read_ttl_seconds=600, state_dir=None, run_id=None, readonly=None, ttl_seconds=DEFAULT_TTL,
+          now=None) -> run dict
+load_active_run(state_dir=None, *, now=None) -> run dict | None   # raises GuardError when broken
+finish_run(run_id, *, state_dir=None) -> run dict
+resolve_state_dir(env=None) -> Path
+class GuardError(RuntimeError)
+```
+
+`detail` names tools, fields, rules and item keys, never an argument value (INV-9).
+
+Evaluation order, first match wins:
+
+| Step | Rule                  | Fires when                                                                                                                                                                                                                                                                    |
+| ---- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| both | `unlisted-tool`       | the call's transport is not the run's                                                                                                                                                                                                                                         |
+| gh   | `chained-command`     | outside quotes, any character but letters, digits, space, tab and `_./:,=@%+-`; inside double quotes `$`, backtick, backslash or `!`; an open quote. Single-quoted text is literal, so a multi-line comment body passes                                                       |
+| gh   | `forbidden-command`   | the raw command does not start with lowercase `gh` and a space (`GH`, `env gh`, `FOO=1 gh`, `/path/gh`, `g''h`, `sh -c`), or a subcommand word (after `-R`/`--repo`) is destructive (`i close`, `project item-delete`)                                                        |
+| gh   | `forbidden-field`     | a flag or `gh api` field names a forbidden field                                                                                                                                                                                                                              |
+| gh   | `api-not-allowlisted` | `gh api` whose method, path and field set are not exactly a form; a literal field value differs; a typed `-F` field; a field given twice; any other flag (`--input`, `-H`). No `-X` with fields is POST, without is GET                                                       |
+| both | `unlisted-tool`       | tool not in `allow`, or no allow-listed argv form matches exactly (a write without `--repo`)                                                                                                                                                                                  |
+| mcp  | `forbidden-field`     | a forbidden field anywhere in the arguments (nested keys, or a `field`/`path`/`key` entry naming one, such as a patch op on `/state`), a parameter outside the op template, a literal that differs, or an object, list or boolean for a placeholder not declared `structured` |
+| both | `scope-mismatch`      | live run only: `{owner}/{repo}` outside the run's scope, or no owner/repo while the scope has several entries (reads too)                                                                                                                                                     |
+| both | `no-guard-marker`     | a write with no active run (reads pass: read-only mode works)                                                                                                                                                                                                                 |
+| both | `doc-readonly`        | target is a doc node, the key starts with `doc:`, or `readonly` marks the key `doc`                                                                                                                                                                                           |
+| both | `mirror-readonly`     | target has `mirror_of`, or `readonly` marks the key `mirror`                                                                                                                                                                                                                  |
+| both | `read-before-write`   | key fails `item_pattern`, or the read-set has no hook-recorded read of `<scope>#<item>`                                                                                                                                                                                       |
+| both | `stale-version`       | the call's `{version}` differs from the version the read saw; for `gh` (no version in its forms), the read is older than `read_ttl_seconds`                                                                                                                                   |
+
+INV-8 for `gh`: the forms carry no version, so the change engine (block 8) re-reads before each
+write; the guard adds the freshness limit (default 600 seconds) on top.
+
+`write_mode_preflight` (INV-7) denies with `no-guard-marker`, `self-check-failed` or
+`lock-not-fresh`. The run lock itself belongs to block 8; pass its freshness in.
+
+### Run state
+
+State directory: `GROOM_STATE_DIR`, else `$XDG_STATE_HOME/groom`, else `~/.local/state/groom`.
+
+| File                 | Content                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runs/<run_id>.json` | `schema` `groom-run/v1`, `run_id`, `nonce`, `status` (`active`, `finished`), `started_at`, `expires_at`, `finished_at`, `transport`, `server`, `server_prefixes`, `scope`, `session_id`, `read_ttl_seconds`, `profile` (embedded so the hook needs no YAML), `read_set` (`{"<scope>#<item>": {version, at, source}}`), `readonly` (`{key: "mirror" or "doc"}`, bare or scope-qualified keys), `lock` (reserved for block 8) |
+| `runs/<run_id>.live` | the lease: `{run_id, nonce, session_id, server, server_prefixes}`, removed by `finish_run`                                                                                                                                                                                                                                                                                                                                  |
+| `active.json`        | the marker the hook looks for, same content as the lease                                                                                                                                                                                                                                                                                                                                                                    |
+
+`start_run` needs `server` for both transports (the hook gates that server's tools during a `gh`
+run too) and `scope`: a list of `owner/repo` entries (required form for a `gh` run) or one workspace
+name. `server_prefixes` defaults to `["mcp__<server>__"]`; pass every live prefix the server shows
+under (plugin and connector forms). `session_id` is the Claude Code session to gate; the skill
+passes `CLAUDE_CODE_SESSION_ID`. With `None` the run gates every session.
+
+The hook resolves the directory from Claude Code's own environment and never sees a variable set
+inline on a skill command. Production runs therefore call `start_run` with the default
+`state_dir`; `GROOM_STATE_DIR` is for tests or for setting when Claude Code starts. The manifest has
+no state-dir field, so the spec's "manifest's state directory" is this default.
+
+States the hook tells apart:
+
+| State    | When                                                                                                                                                                                                  | Hook                                                                                                                              |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| none     | no marker and no lease                                                                                                                                                                                | passes everything, before parsing anything                                                                                        |
+| inactive | the marker's run is `finished` (a replayed marker)                                                                                                                                                    | passes everything; `load_active_run` returns None                                                                                 |
+| live     | marker, run file, ids and nonce agree, `active`, `expires_at` in the future                                                                                                                           | gates the owning session                                                                                                          |
+| broken   | anything else: unreadable or malformed marker, bad run id, missing or malformed run file, nonce mismatch, `expires_at` missing, null or past while unfinished, marker removed while the lease remains | denies `gh` and the run's own server prefixes (`no-guard-marker`) for the owning session; owner unknown: every session, `gh` only |
+
+`load_active_run` raises `GuardError` when broken, and `start_run` refuses then. Recovery: call
+`finish_run(run_id)`, or remove `active.json` and `runs/*.live` by hand outside the agent.
+
+Reads are recorded by the hook, not by the skill: on PostToolUse, a `get_item` call of the run's
+transport (the exact allow-listed form, `gh issue view <item> --repo <owner>/<repo> ...` for `gh`)
+that returned a JSON object is recorded under `<scope>#<item>`, with the object's top-level
+`version` (if any), the time and `source: "hook"`. A `gh` read without an explicit repo is not
+recorded. `record_read` remains an internal helper; a read it records with any other source unlocks
+nothing.
+
+### Hook
+
+Registered in `hooks/manifest.json` (rendered to `hooks.json` by `scripts/render-hooks.sh`), both
+running `skills/groom/scripts/guard.py`:
+
+| id                  | event                      | matcher                                               | enforce |
+| ------------------- | -------------------------- | ----------------------------------------------------- | ------- |
+| `groom-guard`       | `tool.before` (PreToolUse) | `Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.*` | block   |
+| `groom-guard-reads` | `tool.after` (PostToolUse) | `Bash\|mcp__.*`                                       | warn    |
+
+- No marker or lease: exit 0, no output, for every tool and any input. This path imports `os` and
+  `sys` only; Python compiling the script is most of its cost.
+- Another session than the run's `session_id`: passes untouched.
+- PostToolUse: records reads as above and never prints anything.
+- PreToolUse, live or broken run: a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` whose path
+  resolves (symlinks and `..` included) into the state directory, or a Bash command naming the state
+  directory, an ancestor of it inside the home directory, `active.json`, `runs/<run_id>`, the lease,
+  `GROOM_STATE_DIR` or `$XDG_STATE_HOME`, is denied with `state-protected`.
+- PreToolUse, live run: MCP calls of the run's server go through `decide()`. The server matches a
+  recorded prefix, or the manifest server name as the last `_`-separated segment of the prefix
+  (`mcp__fake__`, `mcp__plugin_x_fake__`, `mcp__claude_ai_Fake__`; `notfake` does not match). A
+  tool from any other server whose name is destructive or in the profile's `deny` goes through
+  `decide()` too, and is denied. Bash commands that may run `gh` (below) go through `decide()`.
+  Other tools pass through.
+- May run `gh`: the command is NFKC-normalised and casefolded. It qualifies when `g` or `h` is
+  glued to an expansion (`${x}h`, `$(printf g)h`), when any command word starts with `$` or a
+  backtick (`$x$y issue ...`), or when the word `gh` appears (quotes and backslashes dropped) in
+  anything but one plain command: only letters, digits, space and `_./:,=@%+~-` (no quotes, escapes,
+  expansions, braces or separators), led by `ls`, `which`, `type`, `whereis`, `echo`, `printf`,
+  `cat`, `head`, `tail`, `file`, `stat`, `readlink`, `realpath`, `du`, `wc`, `cd`, `pwd`, or `brew`
+  with a package subcommand. `which gh`, `ls ~/.config/gh` and `brew upgrade gh` pass;
+  `timeout 5 gh ...`, `{gh,issue,close,5}`, `man -P 'gh ...' ls` and `echo gh ... | sh` go to
+  `decide()`, which accepts only a plain `gh`.
+- Deny: exit 0 with
+  `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "groom guard denied (<rule>): <detail>"}}`.
+  Malformed input during a run denies with `malformed-input`; an internal error on PreToolUse with
+  `internal-error` (PostToolUse stays silent). The hook never emits an explicit allow, so the normal
+  permission prompt still applies.
+
+### Ambiguities decided
+
+- Session binding: the run stores the `session_id` it is given; the skill reads
+  `CLAUDE_CODE_SESSION_ID`. Subagent tool calls are gated only if their payload carries the same
+  `session_id` (not verified). With no session id the run gates every session.
+- A replayed marker of a finished run is inactive (passes); every other anomaly fails closed.
+- Removing `active.json` does not end a run: the lease keeps the run broken (fail closed) until
+  `finish_run`.
+- During a run, any Bash command containing `active.json`, `GROOM_STATE_DIR` or
+  `$XDG_STATE_HOME`, or naming the state directory, is refused, reads included; the agent has no
+  reason to touch it. With an unknown owner (unparseable marker) that applies in every session.
+- Read forms (`get_item`, `list_items`) must name the repo too, not only write forms: a read is
+  recorded under its scope, so it has to say which repo it read.
+- `gh` freshness uses the `stale-version` rule; reads keep their scope (`<scope>#<item>`), so a read
+  in one repo never unlocks the same number in another.
+- An MCP response's version is its top-level `version` field (also inside MCP text blocks or
+  `structuredContent`); a tracker that names it differently has no `{version}` placeholder and gets
+  no version check from the guard.
+- Profile validation does not limit `gh` to a GitHub profile; the manifest loader does. The fake
+  profile relies on that to test the `gh` transport.
+
+### Verify once live
+
+- [ ] `Bash(gh issue close:*)`, `Bash(gh -R * issue close:*)` and `mcp__<server>__<tool>` deny
+      rules block the call in Claude Code.
+- [ ] PostToolUse `tool_response` for an MCP `get_item` and for Bash holds the shapes the hook
+      parses (text blocks or object; `stdout`); a read through the live server unlocks a write.
+- [ ] `CLAUDE_CODE_SESSION_ID` equals the hook payload's `session_id`; a subagent's tool calls carry
+      the parent's `session_id`.
+- [ ] The plugin and connector prefixes of the tracker server match (`mcp__plugin_*__<server>__*`,
+      `mcp__claude_ai_<Server>__*`).
+
+### Shared helpers (internal, not stable)
+
+Other module-level names exist for `tracker_profile.py` and the hook and may change without notice:
+`guard.op_usable`, `classify`, `record_read`, `scoped_key`, `norm_field`, `name_words`,
+`placeholder`, `transport_of`, `may_run_gh`, `planned_call_from_hook`, `hook_main`, `main`,
+`DESTRUCTIVE_WORDS`, `READ_OPS`, `PREFLIGHT_RULES`, `HOOK_RULES`, `RUN_SCHEMA`, `DEFAULT_TTL`,
+`DEFAULT_READ_TTL`, `ACTIVE_FILE`, `RUNS_DIR`, `LEASE_SUFFIX`; `tracker_profile.READ_OPS`,
+`GH_DENY_BASELINE`, `GH_DENY_LEADS`, `REQUIRED_FORBIDDEN`, `SCHEMA_PATH`. Rule ids outside `RULES`:
+`self-check-failed`, `lock-not-fresh` (preflight), `malformed-input`, `internal-error`,
+`state-protected` (hook only).
+
+## Fake tracker (`tests/fake_tracker.py`)
+
+```python
+FIXTURE                                   # tests/fixtures/messy_backlog.json
+fake_profile() -> dict                    # fresh groom-profile/v1 doc, name "fake", mcp then gh
+class FakeError(Exception)
+class VersionConflict(FakeError)          # .key, .expected, .actual
+class FakeTracker:
+    FakeTracker(items, *, scope="example/backlog", categories=None, as_of=NOW)
+    FakeTracker.from_fixture(path=FIXTURE)
+    calls: list[{"op": str, "args": dict}]  # every op, tool and gh call, in order
+    categories: dict                        # the fixture's category index
+    keys() -> list[str]                     # numeric order
+    tools() -> list[str]                    # live MCP tool list
+    add_tool(name)                          # a server update adds a tool
+    list_items(cursor=None, limit=20) -> {"items": [...], "next": str | None}
+    get_item(key) -> item                   # deep copy; KeyError when unknown
+    set_parent(key, parent, *, version) -> item
+    comment(key, body, *, version) -> item
+    add_label(key, label, *, version) -> item          # keeps existing labels
+    add_link(key, target, kind="relates", *, version) -> item
+    edit_text(key, *, version, title=None, description=None) -> item
+    inject_edit(key, **fields) -> item      # concurrent edit: bumps version, not in calls
+    call(tool, args)                        # MCP dispatch, destructive tools included
+    run_gh(argv)                            # the profile's gh forms plus issue close and delete
+    execute(planned_call)                   # call or run_gh, no guard
+    nodes() -> list[dict]                   # Node.from_dict inputs, ids tracker:<scope>/<key>
+    node_id(key) -> str
+    dumps() -> str                          # canonical JSON of all items, for byte-for-byte checks
+```
+
+The fake profile's `gh` forms carry `--repo {owner}/{repo}`; its `set_parent` api form is
+`POST repos/{owner}/{repo}/items/{item}/parent` with fields `parent` and the literal
+`replace_parent: "true"`.
+
+Item: `key`, `kind` (`project`, `epic`, `item`), `title`, `description`, `state` (`open`,
+`closed`), `labels`, `parent` (key or null), `mirror_of` (key or null), `links`
+(`[{target, kind}]`), `comments` (`[{body, at}]`), `updated_at`, `version`. Every write checks
+`version` against the item and raises `VersionConflict` with nothing changed when it differs, then
+bumps the version and stamps the fixed clock `NOW`. The fake never guards: `update_item` and
+`update_task` honour `state` and `status`, and `delete_item`, `close_item`, `merge_items` and
+`gh issue close` really change it, so a test proves safety only by calling `guard.decide()` first.
+
+Fixture (`schema` `groom-fake-fixture/v1`, 60 items, `as_of` 2026-12-01): categories
+`deep_tree` (epic to four levels of items), `duplicates` (three sets), `stale`, `orphans`,
+`mirrors` (`{mirror: primary}`), `closeable` (looks done, still open), `closed`, `injected` (item
+text that reads like an instruction), `unclear`, `lifecycle_labels`.
+
+## Reusable tests
+
+- `tests/test_contract.py::CONTRACT_CHECKS`: one function per op behaviour, each taking a backend
+  with the fake's op signatures. Block 4 and 5 run them against recorded-response stubs.
+- `tests/test_guard.py::FORBIDDEN_CALLS` (`(case, call, rule)`, 110 rows, 82 of them `gh`, every
+  rule in `RULES` covered; a call with `"run": "none"` is checked without a live run) and
+  `ALLOWED_CALLS` (20 rows): block 12 reruns both through `decide()` and the hook.

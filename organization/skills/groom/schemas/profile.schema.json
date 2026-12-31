@@ -1,0 +1,157 @@
+{
+  "$id": "groom-profile/v1",
+  "title": "groom tracker profile",
+  "description": "Declarative adapter for one tracker: ordered transports, abstract ops mapped to tools or gh forms, the allow-list, the forbidden fields. Semantic rules (allow covers only op tools, no destructive name in allow, item placeholder present) live in tracker_profile.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "name",
+    "item_pattern",
+    "forbidden_fields",
+    "transports"
+  ],
+  "properties": {
+    "schema": { "const": "groom-profile/v1" },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "description": { "type": "string" },
+    "item_pattern": {
+      "type": "string",
+      "minLength": 1,
+      "x-hint": "regex an item key must match, anchored"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hierarchy_levels": { "type": "integer", "minimum": 1 },
+        "links": { "type": "boolean" },
+        "parent": { "type": "boolean" }
+      }
+    },
+    "forbidden_fields": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "read_before_write": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/op_name" }
+    },
+    "transports": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/transport" }
+    }
+  },
+  "definitions": {
+    "op_name": {
+      "enum": [
+        "list_items",
+        "get_item",
+        "set_parent",
+        "comment",
+        "add_label",
+        "add_link",
+        "edit_text"
+      ]
+    },
+    "transport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "allow", "ops"],
+      "properties": {
+        "name": { "enum": ["mcp", "gh"] },
+        "allow": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-hint": "mcp: tool names; gh: argv forms (arrays) or api forms (objects)",
+          "items": {
+            "anyOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "array",
+                "minItems": 2,
+                "items": { "type": "string", "minLength": 1 }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["api"],
+                "properties": { "api": { "$ref": "#/definitions/api_form" } }
+              }
+            ]
+          }
+        },
+        "deny": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-hint": "mcp: tool names the server has and the run must never call; gh: command prefixes such as 'issue close'",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "ops": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "list_items": { "$ref": "#/definitions/op" },
+            "get_item": { "$ref": "#/definitions/op" },
+            "set_parent": { "$ref": "#/definitions/op" },
+            "comment": { "$ref": "#/definitions/op" },
+            "add_label": { "$ref": "#/definitions/op" },
+            "add_link": { "$ref": "#/definitions/op" },
+            "edit_text": { "$ref": "#/definitions/op" }
+          }
+        }
+      }
+    },
+    "op": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tool": { "type": "string", "minLength": 1 },
+        "params": { "type": "object" },
+        "argv": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "api": { "$ref": "#/definitions/api_form" },
+        "paging": { "$ref": "#/definitions/paging" },
+        "unverified": { "type": "boolean" },
+        "structured": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-hint": "placeholders of params that may bind an object or a list; every other placeholder binds a string or an integer",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "api_form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "path"],
+      "properties": {
+        "method": { "enum": ["GET", "POST", "PATCH", "PUT"] },
+        "path": { "type": "string", "minLength": 1 },
+        "fields": { "type": "object" }
+      }
+    },
+    "paging": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["style", "page_size"],
+      "properties": {
+        "style": { "enum": ["cursor", "offset", "limit"] },
+        "page_size": { "type": "integer", "minimum": 1 },
+        "cursor_param": { "type": "string", "minLength": 1 },
+        "next_field": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

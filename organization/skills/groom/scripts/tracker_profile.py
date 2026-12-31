@@ -1,0 +1,333 @@
+"""Block 3: load and validate tracker profiles (`groom-profile/v1`).
+
+A profile is data: ordered transports (`mcp`, and `gh` for GitHub), the seven abstract ops mapped to a
+tool with a parameter template or to a `gh` argv or `gh api` form, paging, capabilities, the
+allow-list, the classified deny list and the forbidden fields. This module validates a profile,
+picks the transport for a run, renders an op to a planned call for `guard.decide`, runs the startup
+tool self-check and emits permission deny rules. The format is documented in
+`references/adapter-contract.md`.
+
+Top-level imports are stdlib only; PyYAML and the schema validator load lazily, so the hook
+(`guard.py`) never needs them.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import guard  # noqa: E402
+
+SCHEMA_ID = "groom-profile/v1"
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "profile.schema.json"
+OPS = ("list_items", "get_item", "set_parent", "comment", "add_label", "add_link", "edit_text")
+READ_OPS = guard.READ_OPS
+REQUIRED_FORBIDDEN = ("state", "status")
+# Deny rules for gh, emitted for any profile with a gh transport, on top of its own `deny` list.
+GH_DENY_BASELINE = (
+    "issue close", "issue delete", "issue reopen", "issue transfer", "issue lock", "issue unlock",
+    "issue pin", "issue unpin", "pr merge", "pr close", "pr reopen", "repo delete", "repo archive",
+    "repo rename", "label delete", "release delete", "project item-delete", "project item-archive",
+    "project close", "project delete",
+    "api graphql", "api -X DELETE", "api -XDELETE", "api -X delete", "api --method DELETE",
+    "api --method=DELETE", "api -X PATCH", "api -XPATCH", "api -X patch", "api --method PATCH",
+    "api --method=PATCH",
+)
+# Each prefix is also denied after a repo flag and spelled `GH` (a case-insensitive file system runs it).
+GH_DENY_LEADS = ("gh", "gh -R *", "gh --repo *", "GH")
+
+is_destructive_name = guard.is_destructive_name
+
+
+class ProfileError(ValueError):
+    """The profile is invalid, or an op or transport cannot be used. `errors` lists every problem."""
+
+    def __init__(self, errors: list[str] | str, name: str | None = None):
+        self.errors = [errors] if isinstance(errors, str) else list(errors)
+        head = f"profile {name}: " if name else ""
+        super().__init__(head + "; ".join(self.errors))
+
+
+# ---- loading and validation -----------------------------------------------------------------------
+
+
+def load_profile(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Parse a YAML or JSON profile file and validate it."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise ProfileError(f"profile file not readable: {path}") from None
+    try:
+        if path.suffix in (".yaml", ".yml"):
+            import yaml
+
+            doc = yaml.safe_load(text)
+        else:
+            doc = json.loads(text)
+    except Exception:  # noqa: BLE001 - parser messages may quote file content
+        raise ProfileError(f"profile file does not parse: {path}") from None
+    return validate_profile(doc)
+
+
+def _schema_errors(doc: Any) -> list[str]:
+    import manifest  # lazy: the small schema validator lives there (and imports PyYAML)
+
+    return manifest.validate(doc, json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
+
+
+def _strings(value: Any) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _has_item(spec: Mapping[str, Any]) -> bool:
+    return any("{item}" in s for s in _strings({k: spec.get(k) for k in ("params", "argv", "api")}))
+
+
+def _template_keys(value: Any) -> Iterable[str]:
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            yield str(k)
+            yield from _template_keys(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _template_keys(v)
+
+
+def _gh_argv_errors(argv: list[str]) -> list[str]:
+    """A gh form starts `gh <group> <verb>` with literal, non-destructive words and names its repo."""
+    errors = []
+    if argv[0] != "gh":
+        errors.append("a gh form starts with gh")
+    words = argv[1:3]
+    if len(words) < 2 or any("{" in w or w.startswith("-") for w in words):
+        errors.append("gh command words 1 and 2 must be literal subcommands, not placeholders or flags")
+    elif any(guard.is_destructive_name(w) for w in words):
+        errors.append(f"gh {' '.join(words)} is never allowed")
+    if not any(a in ("--repo", "-R") and b == "{owner}/{repo}" for a, b in zip(argv, argv[1:])):
+        errors.append("a gh form must name the repo as --repo {owner}/{repo}")
+    return errors
+
+
+def _api_names_repo(api: Mapping[str, Any]) -> bool:
+    parts = api["path"].strip("/").split("/")
+    return any(a == "{owner}" and b == "{repo}" for a, b in zip(parts, parts[1:]))
+
+
+def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    forbidden = {guard.norm_field(f) for f in doc["forbidden_fields"]}
+    missing = [f for f in REQUIRED_FORBIDDEN if f not in forbidden]
+    if missing:
+        errors.append(f"forbidden_fields: must include {', '.join(missing)}")
+    try:
+        re.compile(doc["item_pattern"])
+    except re.error:
+        errors.append("item_pattern: not a valid regular expression")
+    names = [t["name"] for t in doc["transports"]]
+    if len(set(names)) != len(names):
+        errors.append("transports: each transport may appear once")
+
+    for t in doc["transports"]:
+        where = f"transports.{t['name']}"
+        allow, deny = t["allow"], t.get("deny", [])
+        for op, spec in t["ops"].items():
+            here = f"{where}.ops.{op}"
+            kinds = [k for k in ("tool", "argv", "api") if k in spec]
+            expected = ["tool"] if t["name"] == "mcp" else ["argv", "api"]
+            if len(kinds) != 1 or kinds[0] not in expected:
+                errors.append(f"{here}: needs exactly one of {' or '.join(expected)}")
+                continue
+            if "tool" in spec and not isinstance(spec.get("params"), Mapping):
+                errors.append(f"{here}: an mcp op needs a params template")
+            if op not in READ_OPS and not _has_item(spec):
+                errors.append(f"{here}: a write op needs an {{item}} placeholder")
+            if "paging" in spec and op != "list_items":
+                errors.append(f"{here}: paging belongs to list_items only")
+            bad = sorted({k for k in _template_keys(spec.get("params", {})) if guard.norm_field(k) in forbidden}
+                         | {k for k in _template_keys((spec.get("api") or {}).get("fields", {}))
+                            if guard.norm_field(k) in forbidden})
+            if bad:
+                errors.append(f"{here}: template sets forbidden field {', '.join(bad)}")
+            if "argv" in spec:
+                errors += [f"{here}: {e}" for e in _gh_argv_errors(spec["argv"])]
+            if "api" in spec and not _api_names_repo(spec["api"]):
+                errors.append(f"{here}: a gh api path must name the repo as {{owner}}/{{repo}}")
+            holders = {guard.placeholder(v) for v in _strings(spec.get("params", {}))} - {None}
+            for name in spec.get("structured", []):
+                if name not in holders:
+                    errors.append(f"{here}: structured placeholder {name} is not in the params template")
+        if t["name"] == "mcp":
+            op_tools = {s.get("tool") for s in t["ops"].values()}
+            for tool in allow:
+                if not isinstance(tool, str):
+                    errors.append(f"{where}.allow: mcp entries are tool names")
+                elif guard.is_destructive_name(tool):
+                    errors.append(f"{where}.allow: {tool} is a delete, close or merge tool and is never allowed")
+                elif tool not in op_tools:
+                    errors.append(f"{where}.allow: {tool} serves no op (only op tools may be allowed)")
+            both = sorted(set(a for a in allow if isinstance(a, str)) & set(deny))
+            if both:
+                errors.append(f"{where}: {', '.join(both)} is both allowed and denied")
+        else:
+            forms = [s["argv"] if "argv" in s else {"api": s["api"]} for s in t["ops"].values() if "argv" in s or "api" in s]
+            for entry in allow:
+                if isinstance(entry, str):
+                    errors.append(f"{where}.allow: gh entries are argv or api forms")
+                    continue
+                if isinstance(entry, list):
+                    words = [w for w in entry[1:3] if not w.startswith("-")]
+                    if any(guard.is_destructive_name(w) for w in words):
+                        errors.append(f"{where}.allow: gh {' '.join(words)} is never allowed")
+                        continue
+                if entry not in forms:
+                    errors.append(f"{where}.allow: a form serves no op (only op forms may be allowed)")
+    return errors
+
+
+def validate_profile(doc: Any) -> dict[str, Any]:
+    """Validate a profile document and return a deep copy. Raises ProfileError listing every problem."""
+    if not isinstance(doc, Mapping):
+        raise ProfileError("a profile is a mapping at the top level")
+    name = doc.get("name") if isinstance(doc.get("name"), str) else None
+    errors = _schema_errors(doc)
+    if not errors:
+        errors = _semantic_errors(doc)
+    if errors:
+        raise ProfileError(errors, name)
+    return copy.deepcopy(dict(doc))
+
+
+# ---- transports and ops ---------------------------------------------------------------------------
+
+
+def gh_ready() -> bool:
+    """True when `gh` is on PATH and `gh auth status` succeeds (uses gh's own stored login, INV-2)."""
+    exe = shutil.which("gh")
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "auth", "status"], capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def pick_transport(
+    profile: Mapping[str, Any],
+    *,
+    server: str | None,
+    connected_servers: Iterable[str],
+    gh_ready: bool,
+    order: Iterable[str] | None = None,
+) -> str:
+    """The first available transport in `order` (the manifest's), else the profile's order."""
+    have = [t["name"] for t in profile["transports"]]
+    wanted = [n for n in (list(order) if order else have) if n in have]
+    connected = set(connected_servers)
+    for name in wanted:
+        if name == "mcp" and server and server in connected:
+            return "mcp"
+        if name == "gh" and gh_ready:
+            return "gh"
+    why = [f"MCP server '{server}' is not connected" if "mcp" in wanted else "the profile offers no mcp transport",
+           "gh is not installed and logged in" if "gh" in wanted else "the profile offers no gh transport"]
+    raise ProfileError(f"no transport available, refusing to run: {'; '.join(why)}", profile.get("name"))
+
+
+def op_available(profile: Mapping[str, Any], transport: str, op: str) -> bool:
+    """False when the transport lacks the op, marks it unverified or does not allow its tool or form.
+
+    A missing op degrades to "suggest only", never to a failure (proposal section 4, step 2).
+    """
+    t = guard.transport_of(profile, transport)
+    spec = (t or {}).get("ops", {}).get(op)
+    return bool(spec) and guard.op_usable(t, spec)
+
+
+def _fill(template: Any, values: Mapping[str, Any], op: str) -> Any:
+    if isinstance(template, Mapping):
+        return {k: _fill(v, values, op) for k, v in template.items()}
+    if isinstance(template, list):
+        return [_fill(v, values, op) for v in template]
+    if not isinstance(template, str):
+        return template
+    whole = guard.placeholder(template)
+    if whole is not None:
+        if whole not in values:
+            raise ProfileError(f"op {op}: value for {{{whole}}} missing")
+        return values[whole]
+
+    def one(m: re.Match[str]) -> str:
+        if m.group(1) not in values:
+            raise ProfileError(f"op {op}: value for {{{m.group(1)}}} missing")
+        return str(values[m.group(1)])
+
+    return re.sub(r"\{([a-z_]+)\}", one, template)
+
+
+def render_call(profile: Mapping[str, Any], transport: str, op: str, **values: Any) -> dict[str, Any]:
+    """Resolve an abstract op to a planned call for `guard.decide` and the transport."""
+    if op not in OPS:
+        raise ProfileError(f"unknown op {op}")
+    if not op_available(profile, transport, op):
+        raise ProfileError(f"op {op} is not available through {transport}; suggest it instead", profile.get("name"))
+    spec = guard.transport_of(profile, transport)["ops"][op]
+    if "tool" in spec:
+        return {"transport": "mcp", "op": op, "tool": spec["tool"], "args": _fill(spec["params"], values, op)}
+    if "argv" in spec:
+        argv = [str(_fill(tok, values, op)) for tok in spec["argv"]]
+    else:
+        api = spec["api"]
+        argv = ["gh", "api", "-X", api["method"], _fill(api["path"], values, op)]
+        for key, val in api.get("fields", {}).items():
+            argv += ["-f", f"{key}={_fill(val, values, op)}"]
+    return {"transport": "gh", "op": op, "argv": argv, "command": shlex.join(argv)}
+
+
+# ---- self-check and deny rules --------------------------------------------------------------------
+
+
+def self_check(profile: Mapping[str, Any], live_tools: Iterable[str], *, transport: str = "mcp") -> None:
+    """Fail the run when the live tool list has a tool the profile does not classify (allow or deny),
+    or lacks an allowed tool (renamed or removed). Raises ProfileError naming each tool."""
+    t = guard.transport_of(profile, transport)
+    if t is None:
+        raise ProfileError(f"no {transport} transport to check", profile.get("name"))
+    live = set(live_tools)
+    allow = {a for a in t["allow"] if isinstance(a, str)}
+    classified = allow | set(t.get("deny", []))
+    errors = [f"live tool {x} is not classified by the profile" for x in sorted(live - classified)]
+    errors += [f"allowed tool {x} is missing from the live server (renamed or removed?)" for x in sorted(allow - live)]
+    if errors:
+        raise ProfileError(errors, profile.get("name"))
+
+
+def deny_rules(profile: Mapping[str, Any], *, server: str, live_tools: Iterable[str] = ()) -> list[str]:
+    """Permission deny rules (settings `permissions.deny` syntax) for every delete, close and merge tool:
+    the profile's `deny` list plus any live tool with a destructive name, and the gh forms."""
+    rules: set[str] = set()
+    mcp = guard.transport_of(profile, "mcp")
+    if mcp is not None:
+        tools = set(mcp.get("deny", [])) | {t for t in live_tools if guard.is_destructive_name(t)}
+        rules |= {f"mcp__{server}__{t}" for t in tools}
+    gh = guard.transport_of(profile, "gh")
+    if gh is not None:
+        rules |= {f"Bash({lead} {p}:*)" for lead in GH_DENY_LEADS for p in (*GH_DENY_BASELINE, *gh.get("deny", []))}
+    return sorted(rules)

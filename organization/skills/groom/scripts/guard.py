@@ -1,0 +1,1007 @@
+#!/usr/bin/env python3
+"""Block 3: the groom write guard and its hook (INV-1, INV-3, INV-4, INV-7, INV-8, INV-10).
+
+`decide(call, profile, run_state)` checks one planned tracker call against a validated profile and
+the run state and returns `{"decision": "allow"|"deny", "rule": <id or None>, "detail": <text>}`.
+The detail names tools, fields and rules, never an argument value (INV-9).
+
+A planned call is `{"transport": "mcp", "tool": <bare tool name>, "args": {...}}` or
+`{"transport": "gh", "command": <shell command>}` (or `"argv": [...]`), optionally with
+`"op"` (ignored by the guard) and `"target"`, the node dict of the item being written. Evaluation
+order, first match wins:
+
+  gh only: chained-command, forbidden-command, forbidden-field (flags), api-not-allowlisted
+  unlisted-tool, forbidden-field, scope-mismatch, no-guard-marker (writes), doc-readonly,
+  mirror-readonly, read-before-write, stale-version
+
+Run state lives under the state directory (`GROOM_STATE_DIR`, else `$XDG_STATE_HOME/groom`, else
+`~/.local/state/groom`): `runs/<run_id>.json` holds the marker fields, the embedded profile, the
+scope, the read-set and the read-only map; `runs/<run_id>.live` is the run's lease; `active.json`
+points at the live run. As a script the module is the hook: PreToolUse gates calls, PostToolUse
+records reads into the read-set. The format and the limits are in `references/adapter-contract.md`.
+Stdlib only: the hook runs under whatever `python3` is on PATH.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+
+def _state_dir_str(env) -> str:
+    if env.get("GROOM_STATE_DIR"):
+        return env["GROOM_STATE_DIR"]
+    base = env.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "groom")
+
+
+def _no_run(sd: str) -> bool:
+    """True when neither a marker nor a lease exists: the hook's fast path (os only)."""
+    if os.path.lexists(os.path.join(sd, "active.json")):
+        return False
+    try:
+        return not any(n.endswith(".live") for n in os.listdir(os.path.join(sd, "runs")))
+    except OSError:
+        return True
+
+
+if __name__ == "__main__" and _no_run(_state_dir_str(os.environ)):
+    sys.exit(0)  # no run: pass every call through before paying for the imports below
+
+import contextlib  # noqa: E402
+import hmac  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+import shlex  # noqa: E402
+import tempfile  # noqa: E402
+import unicodedata  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any, Iterator, Mapping  # noqa: E402
+
+RULES = (
+    "unlisted-tool",
+    "forbidden-field",
+    "forbidden-command",
+    "chained-command",
+    "api-not-allowlisted",
+    "scope-mismatch",
+    "mirror-readonly",
+    "doc-readonly",
+    "read-before-write",
+    "stale-version",
+    "no-guard-marker",
+)
+PREFLIGHT_RULES = ("no-guard-marker", "self-check-failed", "lock-not-fresh")
+HOOK_RULES = ("malformed-input", "internal-error", "state-protected")
+READ_OPS = ("list_items", "get_item")
+RUN_SCHEMA = "groom-run/v1"
+ACTIVE_FILE = "active.json"
+RUNS_DIR = "runs"
+LEASE_SUFFIX = ".live"
+DEFAULT_TTL = 8 * 3600
+DEFAULT_READ_TTL = 600
+HOOK_SOURCE = "hook"
+
+# Words that mark a tool or a `gh` verb as destructive: never allowed, always in the deny rules.
+DESTRUCTIVE_WORDS = frozenset(
+    {"delete", "destroy", "close", "merge", "archive", "unarchive", "cancel", "transfer", "lock", "unlock",
+     "reopen", "trash", "complete", "purge", "pin", "unpin", "rename"}
+)
+# Outside quotes a gh command may hold only these characters, so bash and shlex split it the same
+# way: no chaining, pipes, redirection, substitution, globbing, comments or escapes.
+_UNQUOTED_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=@%+- \t")
+# A command may name `gh` as a plain argument during a run (`which gh`) only when it is one simple
+# command (`_GH_ARG_PLAIN`: no quotes, escapes, expansions, braces or separators) whose first word is
+# listed here. Anything else that names `gh` goes to decide(), which accepts only a plain gh.
+_GH_ARG_OK = frozenset({"ls", "which", "type", "whereis", "echo", "printf", "cat", "head", "tail", "file", "stat",
+                        "readlink", "realpath", "du", "wc", "cd", "pwd"})
+_GH_ARG_BREW = frozenset({"install", "reinstall", "upgrade", "uninstall", "info", "list", "outdated", "update"})
+_GH_ARG_PLAIN = re.compile(r"^[A-Za-z0-9_./:,=@%+~ \t-]+$")
+# `g` or `h` glued to an expansion: `${x}h`, `$(printf g)h`, `g$(echo h)`.
+_GH_SPLIT_RE = re.compile(
+    r"(?:\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[a-z_][a-z0-9_]*)[\"'\\]*h(?![a-z0-9_])"
+    r"|(?<![a-z0-9_])g[\"'\\]*(?:\$[{(a-z_]|`)"
+)
+_SEGMENT_RE = re.compile(r"[;&|\n(){}!]")
+_ASSIGN_RE = re.compile(r"^[a-z_][a-z0-9_]*\+?=")
+_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_REPO_SCOPE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_PLACEHOLDER = re.compile(r"^\{([a-z_]+)\}$")
+_EMBEDDED = re.compile(r"\{([a-z_]+)\}")
+_FIELD_KEYS = frozenset({"field", "path", "attribute", "property", "key"})
+
+
+class GuardError(RuntimeError):
+    """Run state cannot be created, read or updated, or cannot be trusted."""
+
+
+# ---- shared helpers (tracker_profile.py imports these) -------------------------------------------
+
+
+def norm_field(name: str) -> str:
+    """Spelling-insensitive field name: `stateId`, `state_id` and `State-ID` all become `stateid`."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def name_words(name: str) -> list[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(name))
+    return [w.lower() for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
+
+
+def is_destructive_name(name: str) -> bool:
+    return any(w in DESTRUCTIVE_WORDS for w in name_words(name))
+
+
+def placeholder(value: Any) -> str | None:
+    """`"{item}"` -> `"item"`; anything else -> None (a literal)."""
+    m = _PLACEHOLDER.match(value) if isinstance(value, str) else None
+    return m.group(1) if m else None
+
+
+def transport_of(profile: Mapping[str, Any], name: str) -> dict[str, Any] | None:
+    return next((t for t in profile.get("transports", []) if t.get("name") == name), None)
+
+
+def scoped_key(scope: str, item: Any) -> str:
+    """Read-set key: the scope entry and the item key, `owner/repo#12`."""
+    return f"{scope}#{item}"
+
+
+def _safe(token: Any) -> str:
+    return str(token) if _SAFE_TOKEN.match(str(token)) else "<value>"
+
+
+def _verdict(decision: str, rule: str | None, detail: str) -> dict[str, Any]:
+    return {"decision": decision, "rule": rule, "detail": detail}
+
+
+def _deny(rule: str, detail: str) -> dict[str, Any]:
+    return _verdict("deny", rule, detail)
+
+
+# ---- decide --------------------------------------------------------------------------------------
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_time(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def _is_active(run_state: Mapping[str, Any] | None, now: datetime | None = None) -> bool:
+    """Active, unfinished and inside a parseable `expires_at` (a run without one is never active)."""
+    if not isinstance(run_state, Mapping) or run_state.get("status") != "active" or run_state.get("finished_at"):
+        return False
+    expires = _parse_time(run_state.get("expires_at"))
+    return expires is not None and expires > (now or _now())
+
+
+def _forbidden_in(value: Any, forbidden: frozenset[str]) -> str | None:
+    """The first forbidden field set anywhere in `value`: as a key, or named by a field/path entry."""
+    if isinstance(value, Mapping):
+        for key, sub in value.items():
+            if norm_field(key) in forbidden:
+                return norm_field(key)
+            if norm_field(key) in _FIELD_KEYS and isinstance(sub, str):
+                last = re.split(r"[/.]", sub.strip("/"))[-1]
+                if norm_field(last) in forbidden:
+                    return norm_field(last)
+            found = _forbidden_in(sub, forbidden)
+            if found:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for sub in value:
+            found = _forbidden_in(sub, forbidden)
+            if found:
+                return found
+    return None
+
+
+def _is_scalar(value: Any) -> bool:
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
+
+
+def op_usable(transport: Mapping[str, Any], spec: Mapping[str, Any]) -> bool:
+    if spec.get("unverified"):
+        return False
+    if "tool" in spec:
+        return spec["tool"] in transport.get("allow", [])
+    form = spec["argv"] if "argv" in spec else {"api": spec["api"]}
+    return form in transport.get("allow", [])
+
+
+def _classify_mcp(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden: frozenset[str]):
+    t = transport_of(profile, "mcp")
+    tool = call.get("tool")
+    if t is None or not isinstance(tool, str) or tool not in t.get("allow", []):
+        return None, {}, _deny("unlisted-tool", f"tool {_safe(tool)} is not in the profile allow-list")
+    ops = [(op, spec) for op, spec in t["ops"].items() if spec.get("tool") == tool and op_usable(t, spec)]
+    if not ops:
+        return None, {}, _deny("unlisted-tool", f"tool {tool} serves no available op")
+    args = call.get("args", {})
+    if not isinstance(args, Mapping):
+        return None, {}, _deny("forbidden-field", f"tool {tool}: arguments are not an object")
+    hit = _forbidden_in(args, forbidden)
+    if hit:
+        return None, {}, _deny("forbidden-field", f"tool {tool}: field {hit} is never written")
+    known = {k for _, spec in ops for k in spec.get("params", {})}
+    extra = sorted(set(args) - known)
+    if extra:
+        return None, {}, _deny("forbidden-field", f"tool {tool}: parameter {_safe(extra[0])} is not in the op template")
+    for op, spec in ops:
+        params = spec.get("params", {})
+        if not all(placeholder(v) is not None or k not in args or args[k] == v for k, v in params.items()):
+            continue
+        structured = set(spec.get("structured", []))
+        bound = {}
+        for k, v in params.items():
+            name = placeholder(v)
+            if name is None or k not in args:
+                continue
+            if name not in structured and not _is_scalar(args[k]):
+                return None, {}, _deny("forbidden-field", f"tool {tool}: parameter {_safe(k)} must be a string or an integer")
+            bound[name] = args[k]
+        return op, bound, None
+    return None, {}, _deny("forbidden-field", f"tool {tool}: a fixed parameter differs from the profile")
+
+
+def _match_token(form: str, actual: str, item_rx: re.Pattern[str], bound: dict[str, str]) -> bool:
+    """Match one template word; whole placeholders bind any word, embedded ones a slash-free part."""
+    name = placeholder(form)
+    if name is not None:
+        if name == "item" and not item_rx.fullmatch(actual):
+            return False
+        pairs = [(name, actual)]
+    elif "{" in form:
+        names = _EMBEDDED.findall(form)
+        rx = "".join(re.escape(p) if i % 2 == 0 else "([^/]+)" for i, p in enumerate(_EMBEDDED.split(form)))
+        m = re.fullmatch(rx, actual)
+        if not m:
+            return False
+        pairs = list(zip(names, m.groups()))
+    else:
+        return form == actual
+    for key, value in pairs:
+        if bound.setdefault(key, value) != value:
+            return False
+    return True
+
+
+def _match_argv(form: list[str], argv: list[str], item_rx: re.Pattern[str]) -> dict[str, str] | None:
+    if len(form) != len(argv):
+        return None
+    bound: dict[str, str] = {}
+    return bound if all(_match_token(f, a, item_rx, bound) for f, a in zip(form, argv)) else None
+
+
+def _match_path(form: str, path: str, item_rx: re.Pattern[str]) -> dict[str, str] | None:
+    return _match_argv(form.strip("/").split("/"), path.strip("/").split("/"), item_rx)
+
+
+_API_METHOD = ("-X", "--method")
+_API_RAW = ("-f", "--raw-field")
+_API_TYPED = ("-F", "--field")
+
+
+def _parse_api(args: list[str]) -> tuple[str | None, str | None, dict[str, str], str | None]:
+    """(method, path, fields, problem) for the tokens after `gh api`. Forms send raw `-f` fields only."""
+    method, path, fields = None, None, {}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        value = None
+        if tok in _API_METHOD + _API_RAW + _API_TYPED:
+            if i + 1 >= len(args):
+                return None, None, {}, f"flag {tok} has no value"
+            value, flag = args[i + 1], tok
+            i += 2
+        elif tok.startswith("--") and "=" in tok and tok.split("=", 1)[0] in _API_METHOD + _API_RAW + _API_TYPED:
+            flag, value = tok.split("=", 1)
+            i += 1
+        elif tok.startswith("-X") and len(tok) > 2:
+            flag, value = "-X", tok[2:]
+            i += 1
+        elif tok[:2] in ("-f", "-F") and len(tok) > 2:
+            flag, value = tok[:2], tok[2:]
+            i += 1
+        elif tok.startswith("-"):
+            return None, None, {}, f"flag {_safe(tok.split('=', 1)[0])} is not allowed"
+        else:
+            if path is not None:
+                return None, None, {}, "more than one path"
+            path = tok
+            i += 1
+            continue
+        if flag in _API_METHOD:
+            method = value.upper()
+            continue
+        if flag in _API_TYPED:
+            return None, None, {}, "a typed field (-F); profile forms send raw -f fields"
+        if "=" not in value:
+            return None, None, {}, "a field without key=value"
+        key, val = value.split("=", 1)
+        if key in fields:
+            return None, None, {}, "a field given twice"
+        fields[key] = val
+    if path is None:
+        return None, None, {}, "no path"
+    return (method or ("POST" if fields else "GET")), path, fields, None
+
+
+def _match_api(api: Mapping[str, Any], method: str, path: str, fields: dict[str, str],
+               item_rx: re.Pattern[str]) -> dict[str, str] | None:
+    if api["method"] != method:
+        return None
+    bound = _match_path(api["path"], path, item_rx)
+    want = api.get("fields", {})
+    if bound is None or set(fields) != set(want):
+        return None
+    for key, tmpl in want.items():
+        if not _match_token(str(tmpl), fields[key], item_rx, bound):
+            return None
+    return bound
+
+
+def _shell_problem(command: str) -> str | None:
+    """Why bash would read `command` as more than one plain command, or None.
+
+    Single-quoted text is literal in bash, so a multi-line comment body or a `;` inside single quotes
+    passes. Double quotes may not hold `$`, a backtick, a backslash or `!`. Outside quotes only
+    `_UNQUOTED_OK` characters pass, so `&&`, `;`, `|`, newlines, `$(`, backticks and `<(` are denied.
+    """
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return "unterminated quote"
+            i = end + 1
+        elif c == '"':
+            end = i + 1
+            while end < n and command[end] != '"':
+                if command[end] in "$`\\!":
+                    return "substitution or escape inside double quotes"
+                end += 1
+            if end >= n:
+                return "unterminated quote"
+            i = end + 1
+        elif c in _UNQUOTED_OK:
+            i += 1
+        else:
+            return "chaining, pipe, redirection, substitution or other shell syntax outside quotes"
+    return None
+
+
+def _classify_gh(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden: frozenset[str]):
+    command = call.get("command")
+    if not isinstance(command, str):
+        argv = call.get("argv")
+        if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+            return None, {}, _deny("forbidden-command", "no gh command given")
+        command = shlex.join(argv)
+    problem = _shell_problem(command)
+    if problem:
+        return None, {}, _deny("chained-command", f"a gh command must be one plain command: {problem}")
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None, {}, _deny("forbidden-command", "the command does not parse")
+    if not re.match(r"gh[ \t]", command) or not argv or argv[0] != "gh":
+        return None, {}, _deny("forbidden-command", "gh must be called directly as the first word, in lowercase")
+    rest = argv[1:]
+    while rest and (rest[0] in ("-R", "--repo") or rest[0].startswith("--repo=")):
+        rest = rest[2:] if "=" not in rest[0] else rest[1:]
+    t = transport_of(profile, "gh")
+    item_rx = re.compile(profile.get("item_pattern", "^$"))
+
+    if rest[:1] == ["api"]:
+        method, path, fields, problem = _parse_api(rest[1:])
+        if problem:
+            return None, {}, _deny("api-not-allowlisted", f"gh api: {problem}")
+        hit = next((norm_field(k) for k in fields if norm_field(k) in forbidden), None)
+        if hit:
+            return None, {}, _deny("forbidden-field", f"gh api: field {hit} is never written")
+        for form in (t or {}).get("allow", []):
+            if not isinstance(form, Mapping):
+                continue
+            bound = _match_api(form["api"], method, path, fields, item_rx)
+            if bound is not None:
+                op = next((o for o, s in t["ops"].items() if s.get("api") == form["api"] and op_usable(t, s)), None)
+                if op:
+                    return op, bound, None
+        return None, {}, _deny("api-not-allowlisted", f"gh api {_safe(method)}: method, path and fields are not in the profile")
+
+    words = [w for w in rest[:2] if not w.startswith("-")]
+    if any(is_destructive_name(w) for w in words):
+        return None, {}, _deny("forbidden-command", f"gh {' '.join(_safe(w) for w in words)} is never run")
+    for tok in argv[1:]:
+        if tok.startswith("-") and norm_field(tok.lstrip("-").split("=", 1)[0]) in forbidden:
+            return None, {}, _deny("forbidden-field", f"gh flag {_safe(tok.split('=', 1)[0])} is never set")
+    for form in (t or {}).get("allow", []):
+        if isinstance(form, list):
+            bound = _match_argv(form, argv, item_rx)
+            if bound is not None:
+                op = next((o for o, s in t["ops"].items() if s.get("argv") == form and op_usable(t, s)), None)
+                if op:
+                    return op, bound, None
+    return None, {}, _deny("unlisted-tool", f"gh {' '.join(_safe(w) for w in words)}: no allow-listed form matches")
+
+
+def classify(call: Mapping[str, Any], profile: Mapping[str, Any]):
+    """(op, bound placeholders, deny verdict or None) for a planned call, before any run check."""
+    forbidden = frozenset(norm_field(f) for f in profile.get("forbidden_fields", []))
+    transport = call.get("transport") if isinstance(call, Mapping) else None
+    if transport == "mcp":
+        return _classify_mcp(call, profile, forbidden)
+    if transport == "gh":
+        return _classify_gh(call, profile, forbidden)
+    return None, {}, _deny("unlisted-tool", "unknown transport")
+
+
+def _scope_of(bound: Mapping[str, Any], run_state: Mapping[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """The run's scope entry the call addresses, or a scope-mismatch verdict."""
+    scope = [s for s in run_state.get("scope") or [] if isinstance(s, str)]
+    owner, repo = bound.get("owner"), bound.get("repo")
+    if owner is not None or repo is not None:
+        pair = f"{owner}/{repo}".casefold()
+        hit = next((s for s in scope if s.casefold() == pair), None)
+        if hit is None:
+            return None, _deny("scope-mismatch", "the call names an owner or repo outside the run's scope")
+        return hit, None
+    if len(scope) == 1:
+        return scope[0], None
+    return None, _deny("scope-mismatch", "the call names no scope and the run does not have exactly one")
+
+
+def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mapping[str, Any] | None, *,
+           now: datetime | None = None) -> dict[str, Any]:
+    """Guard decision for one planned call. `profile` is a validated profile; `run_state` a run dict or None."""
+    now = now or _now()
+    active = _is_active(run_state, now)
+    transport = call.get("transport") if isinstance(call, Mapping) else None
+    if active and run_state.get("transport") and transport != run_state["transport"]:
+        return _deny("unlisted-tool", f"transport {_safe(transport)} is not the one this run selected")
+    op, bound, verdict = classify(call, profile)
+    if verdict:
+        return verdict
+    scope = None
+    if active:
+        scope, verdict = _scope_of(bound, run_state)
+        if verdict:
+            return verdict
+    if op in READ_OPS:
+        return _verdict("allow", None, f"{op} is a read")
+    if not active:
+        return _deny("no-guard-marker", f"{op} needs write mode: no active groom run")
+
+    item = bound.get("item")
+    bare = "" if item is None else str(item)
+    key = scoped_key(scope, bare)
+    target = call.get("target") if isinstance(call.get("target"), Mapping) else {}
+    readonly = run_state.get("readonly") or {}
+    marks = {readonly.get(key), readonly.get(bare)}
+    if (target.get("kind") == "doc" or target.get("source") == "local-doc" or str(target.get("id", "")).startswith("doc:")
+            or bare.startswith("doc:") or "doc" in marks):
+        return _deny("doc-readonly", f"{op}: local doc nodes are read-only")
+    if target.get("mirror_of") or "mirror" in marks:
+        return _deny("mirror-readonly", f"{op}: item {_safe(bare)} is a synced mirror")
+    item_rx = re.compile(profile.get("item_pattern", "^$"))
+    entry = (run_state.get("read_set") or {}).get(key)
+    if not item_rx.fullmatch(bare) or not isinstance(entry, Mapping) or entry.get("source") != HOOK_SOURCE:
+        return _deny("read-before-write", f"{op}: item {_safe(bare)} was not read in this run")
+    if "version" in bound and str(bound["version"]) != str(entry.get("version")):
+        return _deny("stale-version", f"{op}: item {_safe(bare)} changed since it was read; read it again")
+    if transport == "gh":
+        read_at = _parse_time(entry.get("at"))
+        ttl = run_state.get("read_ttl_seconds") or DEFAULT_READ_TTL
+        if read_at is None or now - read_at > timedelta(seconds=ttl):
+            return _deny("stale-version", f"{op}: the read of item {_safe(bare)} is older than {int(ttl)} seconds")
+    return _verdict("allow", None, f"{op} on item {_safe(bare)}")
+
+
+def write_mode_preflight(run_state: Mapping[str, Any] | None, *, self_check_ok: bool, lock_fresh: bool) -> dict[str, Any]:
+    """INV-7: write mode needs a live marker, a passed tool self-check and a fresh run lock."""
+    if not _is_active(run_state):
+        return _deny("no-guard-marker", "no active groom run marker; read-only mode only")
+    if not self_check_ok:
+        return _deny("self-check-failed", "the tool self-check has not passed")
+    if not lock_fresh:
+        return _deny("lock-not-fresh", "the run lock is not fresh")
+    return _verdict("allow", None, "write mode")
+
+
+# ---- run state -----------------------------------------------------------------------------------
+
+
+def resolve_state_dir(env: Mapping[str, str] | None = None) -> Path:
+    return Path(_state_dir_str(os.environ if env is None else env))
+
+
+def _dir(state_dir: str | os.PathLike[str] | None) -> Path:
+    return Path(state_dir) if state_dir is not None else resolve_state_dir()
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, sort_keys=True, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        raise GuardError(f"groom run state {path.name} is unreadable") from None
+
+
+@contextlib.contextmanager
+def _locked(sd: Path) -> Iterator[None]:
+    sd.mkdir(parents=True, exist_ok=True)
+    with open(sd / ".lock", "a+") as fh:
+        try:
+            import fcntl
+
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        except ImportError:  # no flock on this platform: single writer assumed
+            pass
+        yield
+
+
+def _owner(*docs: Any) -> dict[str, Any]:
+    """Session and MCP prefixes of a run, from the first document that has them (run file, pointer, lease)."""
+    for doc in docs:
+        if isinstance(doc, dict) and ("session_id" in doc or "server_prefixes" in doc):
+            prefixes = doc.get("server_prefixes")
+            return {"session_id": doc.get("session_id") if isinstance(doc.get("session_id"), str) else None,
+                    "server": doc.get("server") if isinstance(doc.get("server"), str) else None,
+                    "server_prefixes": [p for p in prefixes if isinstance(p, str)] if isinstance(prefixes, list) else []}
+    return {"session_id": None, "server": None, "server_prefixes": []}
+
+
+def _run_problem(run: Any, run_id: str, nonce: Any) -> str | None:
+    if not isinstance(run, dict) or run.get("schema") != RUN_SCHEMA or run.get("run_id") != run_id:
+        return "the run file is missing or malformed"
+    if not hmac.compare_digest(str(run.get("nonce", "")), str(nonce or "")):
+        return "the marker nonce does not match the run"
+    if run.get("status") not in ("active", "finished"):
+        return "the run status is unknown"
+    if not (isinstance(run.get("profile"), dict) and isinstance(run.get("read_set"), dict)
+            and isinstance(run.get("readonly"), dict) and run.get("transport") in ("mcp", "gh")
+            and isinstance(run.get("scope"), list) and run["scope"] and isinstance(run.get("server_prefixes"), list)):
+        return "the run file is malformed"
+    return None
+
+
+def _load_state(sd: Path, now: datetime | None = None) -> tuple[str, dict[str, Any] | None, dict[str, Any], str]:
+    """(status, run, owner, reason). Status: `none` (no marker), `inactive` (finished run), `live`, or
+    `broken` (a marker or lease exists but cannot be trusted: the hook fails closed)."""
+    try:
+        pointer = _read_json(sd / ACTIVE_FILE)
+    except GuardError:
+        return "broken", None, _owner(), "the groom active marker is unreadable"
+    lease_only = pointer is None
+    if lease_only:
+        try:
+            leases = sorted(n for n in os.listdir(sd / RUNS_DIR) if n.endswith(LEASE_SUFFIX))
+        except OSError:
+            leases = []
+        if not leases:
+            return "none", None, _owner(), ""
+        try:
+            pointer = _read_json(sd / RUNS_DIR / leases[0])
+        except GuardError:
+            pointer = None
+        if not isinstance(pointer, dict):
+            pointer = {"run_id": leases[0][: -len(LEASE_SUFFIX)]}
+    if not isinstance(pointer, dict) or not isinstance(pointer.get("run_id"), str) or not _RUN_ID.match(pointer["run_id"]):
+        return "broken", None, _owner(pointer), "the groom active marker is malformed"
+    run_id = pointer["run_id"]
+    try:
+        run = _read_json(sd / RUNS_DIR / f"{run_id}.json")
+    except GuardError:
+        run = None
+    owner = _owner(run, pointer)
+    problem = _run_problem(run, run_id, pointer.get("nonce"))
+    if problem:
+        return "broken", None, owner, problem
+    if run["status"] == "finished" or run.get("finished_at"):
+        return "inactive", None, owner, ""
+    if lease_only:
+        return "broken", None, owner, "the groom active marker was removed while the run is unfinished"
+    expires = _parse_time(run.get("expires_at"))
+    if expires is None:
+        return "broken", None, owner, "the run has no valid expires_at"
+    if expires <= (now or _now()):
+        return "broken", None, owner, "the run expired unfinished; finish it"
+    return "live", run, owner, ""
+
+
+def load_active_run(state_dir: str | os.PathLike[str] | None = None, *, now: datetime | None = None) -> dict[str, Any] | None:
+    """The live run, or None when there is no marker or its run is finished.
+
+    Raises GuardError when a marker or lease exists but cannot be trusted: missing or malformed run
+    file, bad run id, nonce mismatch, missing `expires_at`, or expired while unfinished.
+    """
+    status, run, _, reason = _load_state(_dir(state_dir), now)
+    if status == "broken":
+        raise GuardError(reason)
+    return run
+
+
+def start_run(
+    profile: Mapping[str, Any],
+    *,
+    transport: str,
+    server: str | None = None,
+    scope: str | list[str] | None = None,
+    session_id: str | None = None,
+    server_prefixes: list[str] | None = None,
+    read_ttl_seconds: int = DEFAULT_READ_TTL,
+    state_dir: str | os.PathLike[str] | None = None,
+    run_id: str | None = None,
+    readonly: Mapping[str, str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Create the run file, its lease and the active marker. Refuses while another run is live or broken."""
+    sd = _dir(state_dir)
+    if transport_of(profile, transport) is None:
+        raise GuardError(f"profile {profile.get('name')} has no {transport} transport")
+    if not isinstance(server, str) or not server:
+        raise GuardError("a run needs the tracker's MCP server name, for the gh transport too")
+    scope = [scope] if isinstance(scope, str) else list(scope or [])
+    if not scope or not all(isinstance(s, str) and s and not any(c.isspace() or c == "#" for c in s) for s in scope):
+        raise GuardError("a run needs a scope: the owner/repo list or the workspace")
+    if transport == "gh" and not all(_REPO_SCOPE.match(s) for s in scope):
+        raise GuardError("a gh run's scope entries are owner/repo")
+    prefixes = list(server_prefixes or [f"mcp__{server}__"])
+    if not all(isinstance(p, str) and p.startswith("mcp__") and p.endswith("__") and len(p) > 7 for p in prefixes):
+        raise GuardError("server_prefixes are full MCP tool prefixes such as mcp__<server>__")
+    if session_id is not None and not (isinstance(session_id, str) and session_id):
+        raise GuardError("session_id is a non-empty string or None")
+    if not (isinstance(read_ttl_seconds, int) and read_ttl_seconds > 0 and isinstance(ttl_seconds, int) and ttl_seconds > 0):
+        raise GuardError("ttl_seconds and read_ttl_seconds are positive integers")
+    readonly = dict(readonly or {})
+    if any(v not in ("mirror", "doc") for v in readonly.values()):
+        raise GuardError("readonly values are 'mirror' or 'doc'")
+    now = now or _now()
+    run_id = run_id or f"{now.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+    if not _RUN_ID.match(run_id):
+        raise GuardError("run_id may hold letters, digits, dot, dash and underscore only")
+    with _locked(sd):
+        status, live, _, reason = _load_state(sd, now)
+        if status == "live":
+            raise GuardError(f"groom run {live['run_id']} is still active; finish it first")
+        if status == "broken":
+            raise GuardError(f"groom run state is broken ({reason}); finish the run or remove the marker by hand")
+        run = {
+            "schema": RUN_SCHEMA,
+            "run_id": run_id,
+            "nonce": secrets.token_hex(16),
+            "status": "active",
+            "started_at": now.isoformat(timespec="seconds"),
+            "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(timespec="seconds"),
+            "finished_at": None,
+            "transport": transport,
+            "server": server,
+            "server_prefixes": prefixes,
+            "scope": scope,
+            "session_id": session_id,
+            "read_ttl_seconds": read_ttl_seconds,
+            "profile": json.loads(json.dumps(profile)),
+            "read_set": {},
+            "readonly": {str(k): v for k, v in readonly.items()},
+            "lock": None,
+        }
+        pointer = {"run_id": run_id, "nonce": run["nonce"], "session_id": session_id, "server": server,
+                   "server_prefixes": prefixes}
+        _write_json(sd / RUNS_DIR / f"{run_id}.json", run)
+        _write_json(sd / RUNS_DIR / f"{run_id}{LEASE_SUFFIX}", pointer)
+        _write_json(sd / ACTIVE_FILE, pointer)
+    return run
+
+
+def _update_run(run_id: str, state_dir: str | os.PathLike[str] | None, change) -> dict[str, Any]:
+    sd = _dir(state_dir)
+    if not _RUN_ID.match(run_id):
+        raise GuardError("bad run_id")
+    path = sd / RUNS_DIR / f"{run_id}.json"
+    with _locked(sd):
+        run = _read_json(path)
+        if not isinstance(run, dict):
+            raise GuardError(f"groom run {run_id} not found")
+        change(run)
+        _write_json(path, run)
+    return run
+
+
+def record_read(run_id: str, key: str, version: Any, *, state_dir: str | os.PathLike[str] | None = None,
+                source: str = "skill", now: datetime | None = None) -> dict[str, Any]:
+    """Add a read (scope-qualified key, the version seen, when, by whom) to a live run's read-set.
+
+    Internal: the hook's PostToolUse path records with `source="hook"`; only those reads unlock a write.
+    """
+    now = now or _now()
+
+    def change(run: dict[str, Any]) -> None:
+        if not _is_active(run, now):
+            raise GuardError(f"groom run {run_id} is not active")
+        run["read_set"][str(key)] = {"version": version, "at": now.isoformat(timespec="seconds"), "source": source}
+
+    return _update_run(run_id, state_dir, change)
+
+
+def finish_run(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    """Mark the run finished, then remove its lease and the active marker if it points at this run."""
+
+    def change(run: dict[str, Any]) -> None:
+        run["status"] = "finished"
+        run["finished_at"] = _now().isoformat(timespec="seconds")
+
+    run = _update_run(run_id, state_dir, change)
+    sd = _dir(state_dir)
+    with _locked(sd):
+        with contextlib.suppress(GuardError):
+            pointer = _read_json(sd / ACTIVE_FILE)
+            if isinstance(pointer, dict) and pointer.get("run_id") == run_id:
+                (sd / ACTIVE_FILE).unlink(missing_ok=True)
+        (sd / RUNS_DIR / f"{run_id}{LEASE_SUFFIX}").unlink(missing_ok=True)
+    return run
+
+
+# ---- hook ----------------------------------------------------------------------------------------
+
+
+def _norm_command(command: str) -> str:
+    return unicodedata.normalize("NFKC", command).casefold()
+
+
+def may_run_gh(command: str) -> bool:
+    """True when a Bash command may run `gh`, so the hook sends it to decide().
+
+    The command is casefolded and NFKC-normalised. It may run gh when `g` or `h` is glued to an
+    expansion (`${x}h`), when any command word starts with `$` or a backtick, or when the word `gh`
+    appears (quotes and backslashes dropped) in anything but one plain command led by `_GH_ARG_OK`.
+    """
+    norm = _norm_command(command)
+    if _GH_SPLIT_RE.search(norm):
+        return True
+    for segment in _SEGMENT_RE.split(norm):
+        words = segment.split()
+        while words and _ASSIGN_RE.match(words[0]):
+            words.pop(0)
+        if words and words[0][:1] in ("$", "`"):
+            return True
+    flat = re.sub(r"[\"'\\]", "", norm)
+    if not re.search(r"(?:^|[^a-z0-9_.-])gh(?:$|[^a-z0-9_.-])", flat):
+        return False
+    words = norm.split()
+    if not _GH_ARG_PLAIN.match(norm) or not words:
+        return True
+    if words[0] == "brew":
+        return len(words) < 2 or words[1] not in _GH_ARG_BREW
+    return words[0] not in _GH_ARG_OK
+
+
+def _mcp_parts(tool_name: str) -> tuple[str, str, str] | None:
+    """(`mcp__<server>__`, server part, tool) or None."""
+    if not tool_name.startswith("mcp__"):
+        return None
+    rest = tool_name[5:]
+    cut = rest.find("__")
+    if cut <= 0 or not rest[cut + 2:]:
+        return None
+    return f"mcp__{rest[:cut]}__", rest[:cut], rest[cut + 2:]
+
+
+def _server_norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")
+
+
+def _is_tracker(prefix: str, server_part: str, owner: Mapping[str, Any]) -> bool:
+    """The run's own server: a recorded prefix, or the server name as the last `_` segment of the
+    prefix (`mcp__fake__`, `mcp__plugin_x_fake__`, `mcp__claude_ai_Fake__`)."""
+    if prefix in (owner.get("server_prefixes") or []):
+        return True
+    server = owner.get("server")
+    if not server:
+        return False
+    a, b = _server_norm(server_part), _server_norm(server)
+    return bool(b) and (a == b or a.endswith("_" + b))
+
+
+def planned_call_from_hook(tool_name: str, tool_input: Mapping[str, Any], run: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The planned call a hook payload represents, or None when the guard does not cover it.
+
+    MCP: every tool of the run's server, and a destructive or denied tool of any other server.
+    Bash: a command that may run gh (`may_run_gh`).
+    """
+    parts = _mcp_parts(tool_name)
+    if parts:
+        prefix, server_part, tool = parts
+        if _is_tracker(prefix, server_part, run):
+            return {"transport": "mcp", "tool": tool, "args": tool_input}
+        denied = set((transport_of(run.get("profile") or {}, "mcp") or {}).get("deny", []))
+        if is_destructive_name(tool) or tool in denied:
+            return {"transport": "mcp", "tool": tool, "args": tool_input}
+        return None
+    if tool_name == "Bash":
+        command = tool_input.get("command")
+        if isinstance(command, str) and may_run_gh(command):
+            return {"transport": "gh", "command": command}
+    return None
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def _state_touch(tool_name: str, tool_input: Mapping[str, Any], sd: Path, run_id: str | None) -> bool:
+    """True when a file tool or Bash command names the state directory or the run files."""
+    roots_cf = {os.path.normpath(os.path.abspath(sd)).casefold(), _real(str(sd)).casefold()}
+
+    def inside(path: str) -> bool:
+        cands = {os.path.normpath(os.path.abspath(os.path.expanduser(path))).casefold(), _real(path).casefold()}
+        return any(c == r or c.startswith(r + os.sep) for c in cands for r in roots_cf)
+
+    if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        path = tool_input.get("file_path", tool_input.get("notebook_path"))
+        return isinstance(path, str) and inside(path)
+    if tool_name != "Bash" or not isinstance(tool_input.get("command"), str):
+        return False
+    norm = _norm_command(tool_input["command"])
+    needles = [ACTIVE_FILE, "groom_state_dir", "$xdg_state_home", "${xdg_state_home"]
+    if run_id:
+        needles += [f"{RUNS_DIR}/{run_id}".casefold(), f"{run_id}{LEASE_SUFFIX}".casefold()]
+    if any(n in norm for n in needles):
+        return True
+    home = os.path.expanduser("~").casefold()
+    for word in re.split(r"[\s\"'=;&|()<>`]+", norm):
+        if not word.startswith(("/", "~")):
+            continue
+        if inside(word):
+            return True
+        full = os.path.normpath(os.path.expanduser(word))
+        if full.startswith(home + os.sep) and any(r.startswith(full + os.sep) for r in roots_cf):
+            return True  # an ancestor of the state directory inside the home directory
+    return False
+
+
+def _response_object(resp: Any, depth: int = 0) -> dict[str, Any] | None:
+    """The JSON object a tool returned: a dict, MCP text blocks, a JSON string, or Bash stdout."""
+    if depth > 4:
+        return None
+    if isinstance(resp, str):
+        try:
+            resp = json.loads(resp)
+        except (ValueError, RecursionError):
+            return None
+        return resp if isinstance(resp, dict) and resp else None
+    if isinstance(resp, list):
+        for block in resp:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                found = _response_object(block["text"], depth + 1)
+                if found:
+                    return found
+        return None
+    if not isinstance(resp, dict) or not resp or resp.get("isError"):
+        return None
+    if isinstance(resp.get("stdout"), str):
+        return _response_object(resp["stdout"], depth + 1)
+    for inner in ("structuredContent", "content"):
+        if inner in resp:
+            found = _response_object(resp[inner], depth + 1)
+            if found:
+                return found
+    return resp
+
+
+def _record_hook_read(tool_name: str, tool_input: Mapping[str, Any], response: Any, run: Mapping[str, Any],
+                      sd: Path) -> None:
+    """PostToolUse: a get_item read of the run's transport and scope that returned an object."""
+    call = planned_call_from_hook(tool_name, tool_input, run)
+    if call is None or call["transport"] != run.get("transport"):
+        return
+    op, bound, verdict = classify(call, run["profile"])
+    if verdict or op != "get_item":
+        return
+    scope, verdict = _scope_of(bound, run)
+    item = bound.get("item")
+    if verdict or item is None or not re.fullmatch(run["profile"].get("item_pattern", "^$"), str(item)):
+        return
+    if call["transport"] == "gh" and "owner" not in bound:
+        return  # without an explicit repo, gh reads whatever repo the working directory names
+    obj = _response_object(response)
+    if obj is None:
+        return
+    record_read(run["run_id"], scoped_key(scope, item), obj.get("version"), state_dir=sd, source=HOOK_SOURCE)
+
+
+def _deny_output(rule: str, detail: str) -> str:
+    return json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"groom guard denied ({rule}): {detail}",
+        }
+    })
+
+
+def hook_main(stdin_text: str, env: Mapping[str, str] | None = None) -> str:
+    """Return the hook's stdout ('' passes the call through untouched)."""
+    sd = resolve_state_dir(env)
+    if _no_run(str(sd)):
+        return ""
+    status, run, owner, _ = _load_state(sd)
+    if status in ("none", "inactive"):
+        return ""
+    try:
+        payload = json.loads(stdin_text)
+    except (ValueError, RecursionError):
+        payload = None
+    payload = payload if isinstance(payload, dict) else {}
+    session = payload.get("session_id")
+    if owner["session_id"] and session is not None and session != owner["session_id"]:
+        return ""  # another session: the run gates only the session that started it
+    tool_name, tool_input = payload.get("tool_name"), payload.get("tool_input")
+    if payload.get("hook_event_name") == "PostToolUse":
+        if status == "live" and isinstance(tool_name, str) and isinstance(tool_input, dict):
+            with contextlib.suppress(GuardError):
+                _record_hook_read(tool_name, tool_input, payload.get("tool_response"), run, sd)
+        return ""
+    if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
+        return _deny_output("malformed-input", "a groom run is active and the hook input is not a tool call")
+    if _state_touch(tool_name, tool_input, sd, run["run_id"] if run else None):
+        return _deny_output("state-protected", "the groom run state is changed only by the guard itself")
+    if status == "broken":
+        command = tool_input.get("command") if tool_name == "Bash" else None
+        parts = _mcp_parts(tool_name)
+        if (isinstance(command, str) and may_run_gh(command)) or (parts and _is_tracker(parts[0], parts[1], owner)):
+            return _deny_output("no-guard-marker", "the groom run state cannot be trusted; finish or remove the run")
+        return ""
+    call = planned_call_from_hook(tool_name, tool_input, run)
+    if call is None:
+        return ""
+    verdict = decide(call, run["profile"], run)
+    return "" if verdict["decision"] == "allow" else _deny_output(verdict["rule"], verdict["detail"])
+
+
+def main() -> int:
+    try:
+        text = sys.stdin.read()
+    except (OSError, ValueError):
+        text = ""
+    try:
+        out = hook_main(text)
+    except Exception:  # noqa: BLE001 - a crash must not let a tracker call through while a run exists
+        try:
+            post = json.loads(text).get("hook_event_name") == "PostToolUse"
+        except Exception:  # noqa: BLE001
+            post = False
+        out = "" if post or _no_run(str(resolve_state_dir())) else _deny_output(
+            "internal-error", "the groom guard failed; the call is refused")
+    if out:
+        sys.stdout.write(out + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

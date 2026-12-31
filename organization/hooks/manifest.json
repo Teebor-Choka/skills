@@ -14,6 +14,22 @@
       "script": "hooks/visual-nudge.py",
       "timeout": 10,
       "enforce": "warn"
+    },
+    {
+      "id": "groom-guard",
+      "event": "tool.before",
+      "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+      "script": "skills/groom/scripts/guard.py",
+      "timeout": 10,
+      "enforce": "block"
+    },
+    {
+      "id": "groom-guard-reads",
+      "event": "tool.after",
+      "matcher": "Bash|mcp__.*",
+      "script": "skills/groom/scripts/guard.py",
+      "timeout": 10,
+      "enforce": "warn"
     }
   ]
 }
