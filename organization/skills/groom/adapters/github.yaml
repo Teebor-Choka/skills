@@ -211,6 +211,10 @@ transports:
           --remove-label,
           "{label}",
         ]
+      - api:
+          method: GET
+          path: repos/{owner}/{repo}/issues/{item}/events
+          paginate: true
     deny:
       - issue close
       - issue delete
@@ -251,6 +255,15 @@ transports:
             --json,
             "{fields}",
           ]
+      # A revert reads the item's label history before it removes a label (revert.py): a GET, no fields, every
+      # page (`--paginate` prints one JSON array per page). tracker_profile.py accepts this exact form only. It is a
+      # read: never recorded as one that unlocks a write, and GitHub's events carry no way to tell groom from a
+      # person (both use the same login), so the revert decides by time window, not by actor.
+      label_events:
+        api:
+          method: GET
+          path: repos/{owner}/{repo}/issues/{item}/events
+          paginate: true
       comment:
         argv:
           [

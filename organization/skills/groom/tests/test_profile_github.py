@@ -546,8 +546,9 @@ def test_labels_are_replace_style_and_declared_read_before_write(profile):
 
 @pytest.mark.parametrize("transport,available,unavailable", [
     ("mcp", ["list_items", "get_item", "comment", "add_label", "edit_text"],
-     ["set_parent", "clear_parent", "remove_label", "add_link"]),
-    ("gh", ["list_items", "get_item", "comment", "add_label", "edit_text", "set_parent", "clear_parent", "remove_label"],
+     ["set_parent", "clear_parent", "remove_label", "add_link", "label_events"]),
+    ("gh", ["list_items", "get_item", "label_events", "comment", "add_label", "edit_text", "set_parent", "clear_parent",
+            "remove_label"],
      ["add_link"]),
 ])
 def test_op_availability(profile, transport, available, unavailable):
@@ -755,7 +756,8 @@ def test_the_shipped_allow_lists_hold_no_destructive_word(profile):
     for tool in _transport(profile, "mcp")["allow"]:
         assert not pf.is_destructive_name(tool)
     for form in _transport(profile, "gh")["allow"]:
-        assert not any(pf.is_destructive_name(w) for w in form[1:3])
+        words = form["api"]["path"].split("/") if isinstance(form, dict) else form[1:3]
+        assert not any(pf.is_destructive_name(w) for w in words)
 
 
 def test_planned_issue_write_with_state_is_denied_and_the_issue_stays_open(tmp_path, profile):
@@ -918,7 +920,7 @@ def test_clear_parent_takes_the_one_exact_flag_and_nothing_else(tail):
 def test_gh_set_parent_form_is_by_number_and_the_old_api_form_is_gone(profile):
     spec = _transport(profile, "gh")["ops"]["set_parent"]
     assert spec["argv"][:3] == ["gh", "issue", "edit"] and "--parent" in spec["argv"] and "api" not in spec
-    assert not any(isinstance(f, dict) for f in _transport(profile, "gh")["allow"])
+    assert [f for f in _transport(profile, "gh")["allow"] if isinstance(f, dict)] == [{"api": pf.LABEL_EVENTS_FORM}]  # the events read only
 
 
 def test_parent_by_number_into_the_id_slot_fails_closed_at_the_server():

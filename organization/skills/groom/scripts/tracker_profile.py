@@ -30,8 +30,8 @@ import guard  # noqa: E402
 
 SCHEMA_ID = "groom-profile/v1"
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "profile.schema.json"
-OPS = ("list_items", "get_item", "set_parent", "clear_parent", "remove_label", "comment", "add_label", "add_link",
-       "edit_text")
+OPS = ("list_items", "get_item", "label_events", "set_parent", "clear_parent", "remove_label", "comment", "add_label",
+       "add_link", "edit_text")
 READ_OPS = guard.READ_OPS
 REQUIRED_FORBIDDEN = ("state", "status")
 # Each known tracker's own spellings of the fields that end an item's life, required on top of the above.
@@ -128,6 +128,10 @@ REMOVE_LABEL_FORM = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}"
 REMOVING_FORMS = {"clear_parent": (CLEAR_PARENT_FORM, "a parent"), "remove_label": (REMOVE_LABEL_FORM, "a label")}
 
 
+# The one read that lists an issue's label history for a revert: a paged GET of the issue events, as a gh api form.
+LABEL_EVENTS_FORM = {"method": "GET", "path": "repos/{owner}/{repo}/issues/{item}/events", "paginate": True}
+
+
 def _gh_argv_errors(argv: list[str], op: str | None = None) -> list[str]:
     """A gh form starts `gh <group> <verb>` with literal, non-destructive words and names its repo. No form
     removes anything (`--remove-` is refused), except that the ops in REMOVING_FORMS are exactly their form."""
@@ -183,6 +187,11 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             if op in REMOVING_FORMS and not (t["name"] == "gh" and kinds == ["argv"]):
                 errors.append(f"{here}: {op} is a gh argv form only (it is one of the two ops that remove)")
                 continue
+            if op == "label_events" and not (t["name"] == "gh" and kinds == ["api"] and spec["api"] == LABEL_EVENTS_FORM):
+                errors.append(f"{here}: label_events is exactly the gh api form {LABEL_EVENTS_FORM}")
+                continue
+            if "paginate" in spec.get("api", {}) and not isinstance(spec["api"]["paginate"], bool):
+                errors.append(f"{here}: paginate is true or false")
             if len(kinds) != 1 or kinds[0] not in expected:
                 errors.append(f"{here}: needs exactly one of {' or '.join(expected)}")
                 continue
@@ -331,6 +340,8 @@ def render_call(profile: Mapping[str, Any], transport: str, op: str, **values: A
     else:
         api = spec["api"]
         argv = ["gh", "api", "-X", api["method"], _fill(api["path"], values, op)]
+        if api.get("paginate"):
+            argv.append("--paginate")
         for key, val in api.get("fields", {}).items():
             argv += ["-f", f"{key}={_fill(val, values, op)}"]
     return {"transport": "gh", "op": op, "argv": argv, "command": shlex.join(argv)}

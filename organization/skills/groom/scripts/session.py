@@ -481,6 +481,66 @@ def _paging(run: Run) -> dict[str, Any]:
     return dict(spec.get("paging") or {"style": "limit", "page_size": 100})
 
 
+LABEL_EVENT_KINDS = ("labeled", "unlabeled")
+
+
+def _pages(raw: Any) -> list[Any] | None:
+    """The entries of every JSON array in `raw`: `gh --paginate` prints one array per page, back to back. None
+    for anything else, and for no array at all."""
+    if isinstance(raw, list):
+        return list(raw)
+    if not isinstance(raw, str):
+        return None
+    decoder, pos, found, out = json.JSONDecoder(), 0, False, []
+    try:
+        while True:
+            while pos < len(raw) and raw[pos].isspace():
+                pos += 1
+            if pos >= len(raw):
+                return out if found else None
+            page, pos = decoder.raw_decode(raw, pos)
+            if not isinstance(page, list):
+                return None
+            found, out = True, out + page
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_label_events(raw: Any) -> list[dict[str, str]] | None:
+    """The `labeled` and `unlabeled` events of an issue-events reply as `{event, label, at}`, in reply order
+    (`at` ISO 8601 with an offset). Events of other kinds are skipped without a look at their shape. None when the
+    reply is not JSON arrays of objects, or a label event has no label name or no readable time: a history that
+    cannot be read whole says nothing about who left a label. Only the extracted names and times are kept (the
+    raw reply holds ids and urls the secret scan would flag); a secret-shaped label name is unreadable too."""
+    events = _pages(raw)
+    if events is None:
+        return None
+    out = []
+    for e in events:
+        if not isinstance(e, Mapping) or not isinstance(e.get("event"), str):
+            return None
+        if e["event"] not in LABEL_EVENT_KINDS:
+            continue
+        name, at = _dig(e, "label.name"), _activity(e.get("created_at"))
+        if not isinstance(name, str) or not name.strip() or at is None or secretscan.scan_text(name):
+            return None
+        out.append({"event": e["event"], "label": name, "at": at})
+    return out
+
+
+def label_events_reader(run: Run, execute: Callable[[dict], Any]) -> Callable[[str], list[dict[str, str]] | None]:
+    """`item key -> label events or None` for `revert.plan_revert`: the `label_events` read of the run's one
+    scope, through the guard and `execute`. None (so nothing is removed) when the op is not there, the guard or
+    the transport refuses, or the reply does not parse. It is a read: it writes nothing and is not recorded."""
+    def read(key: str) -> list[dict[str, str]] | None:
+        try:
+            return parse_label_events(_read(run, _render(run, "label_events", run.scope[0], item=str(key)), execute))
+        except (SessionError, tracker_profile.ProfileError):
+            return None
+
+    return read
+
+
 def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
     """List every item of the run's scope through the profile, page by page within the manifest budget,
     then read missing parents one by one. Returns normalized items with `scope` and `node_id` added.

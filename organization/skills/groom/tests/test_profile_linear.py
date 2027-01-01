@@ -30,7 +30,7 @@ from test_profile_github import (  # noqa: E402
     Backend, Store, WireError, env_for, mcp, paging_of, rev_of, stamp, start_run,
 )
 
-GH_ONLY = ("clear_parent", "remove_label")  # revert-only ops, gh argv forms only
+GH_ONLY = ("clear_parent", "remove_label", "label_events")  # revert-only ops and the gh-only events read
 PROFILE_PATH = GROOM_DIR / "adapters" / "linear.yaml"
 SERVER = "linear"
 SCOPE = "example-workspace"
@@ -231,7 +231,7 @@ def test_mcp_ops_use_the_documented_tools(profile):
     }
     assert ops["list_items"]["paging"] == {"style": "offset", "page_size": 50, "cursor_param": "skip"}
     assert "parent" in ops["set_parent"]["structured"]  # null is allowed: it clears the parent
-    assert all(pf.op_available(profile, "mcp", op) for op in pf.OPS if op not in GH_ONLY)  # clear_parent and remove_label are gh-only
+    assert all(pf.op_available(profile, "mcp", op) for op in pf.OPS if op not in GH_ONLY)  # clear_parent, remove_label and label_events are gh-only
 
 
 def test_every_template_names_the_item_the_same_way(profile):
@@ -251,7 +251,7 @@ def test_contract_suite_through_mcp(check):
     check(backend())
 
 
-@pytest.mark.parametrize("op", [op for op in pf.OPS if op not in GH_ONLY])  # gh-only: clear_parent, remove_label
+@pytest.mark.parametrize("op", [op for op in pf.OPS if op not in GH_ONLY])  # gh-only: clear_parent, remove_label, label_events
 def test_every_available_op_renders_to_an_allowed_call(tmp_path, profile, op):
     run = live_run(tmp_path, profile)
     values = {"item": ident("20"), "parent": ident("3"), "body": "note", "labels": ["triaged"],
