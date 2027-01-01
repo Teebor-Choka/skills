@@ -1,5 +1,5 @@
 {
   "name": "organization",
-  "version": "8.9.0",
+  "version": "8.9.1",
   "description": "Run work, independent of the domain: the workflow skill holds an organization of workflows in the Open Workflow Specification with governance metadata, a validator, an interpreter and a run ledger; the status skill serves a local live site of the organization, its runs and its build; the atlas skill ships visual-first schematics, terminal-safe rendering, /tmp offline pan/zoom HTML views, the visual-first output style and /visual-mode toggle; the delegate skills (present, visualize, consult, frame-decision) put what is open before the human stakeholder in a form they can decide from."
 }

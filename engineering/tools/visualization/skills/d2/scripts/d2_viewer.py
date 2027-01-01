@@ -36,6 +36,7 @@ SAFE_SVG_TAGS: frozenset[str] = frozenset(
         "defs",
         "style",
         "marker",
+        "mask",
         "clippath",
         "lineargradient",
         "radialgradient",

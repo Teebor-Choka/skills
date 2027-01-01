@@ -84,9 +84,10 @@ The CLI discovery chain resolves the executable prefix in order:
 Always inspect rendered output after authoring or modifying D2 diagrams:
 
 1. Run `d2_tool.py check <file.d2>` to catch syntax and formatting issues.
-2. Compile with `d2_tool.py render-html <file.d2> --out /tmp/.../<slug>.html`.
-3. Follow the inspection checklist in `references/verification.md` to verify container boundaries, theme contrast, and multi-board tabs.
-4. If `d2` is not available on the host, report an explicit `skipped-no-d2` notice rather than a silent pass.
+2. Compile with `d2_tool.py render-svg <file.d2> --out /tmp/.../<slug>.svg` and `d2_tool.py render-html <file.d2> --out /tmp/.../<slug>.html`.
+3. Rasterize the compiled SVG to PNG (`rsvg-convert <file.svg> -o <file.png>` or `nix run nixpkgs#librsvg -- <file.svg> -o <file.png>`) and open the PNG with the host's image reader before sharing or embedding.
+4. Follow the inspection checklist in `references/verification.md` to verify zero arrow-through-text overlaps, clean container headers, zero avoidable edge crossings, theme contrast, and multi-board tabs. Iterate on labels (`\n` 2-line wrap, <=30 chars/line) or node ordering until the rendered PNG is clean.
+5. If `d2` is not available on the host, report an explicit `skipped-no-d2` notice rather than a silent pass.
 
 ## Reference guides
 
