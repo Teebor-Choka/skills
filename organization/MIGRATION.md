@@ -1,3 +1,9 @@
+# Migration to organization 8.9.2: groom revert label check and gh version floor
+
+`groom` closes two edges. A revert removes a label only when the item's own event history (`label_events`, a new gh-only read op, one paged `gh api` GET of the issue events) shows groom's add as the last change to it, inside the run's apply window plus or minus 120 seconds (`revert.LABEL_WINDOW_TOLERANCE`): a label a person took off and put back is listed for a manual look, as is any label whose history cannot be read. The change engine now stamps each log line as it is written (the record keeps the batch stamp), so a long batch keeps its window. `set_parent` and `clear_parent` declare `min_version: 2.94.0` (the first gh with issue parents; only 2.106.1 was tested); `start` reads `gh --version` and turns both off for the run below the floor or when the version cannot be read, with a warning, no proposed moves, and a denial before any gh call. `session.json` gains an optional `run.unsupported_ops`; a file without it still loads. Cross-repo parents are never proposed, so the cross-repo `--parent` URL form is intentionally unused. A profile op may set `min_version` (gh ops only), and a gh `api` form may set `paginate`.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.9.1: D2 visual verification and label mask preservation
 
 `atlas` and `visualize` require rasterizing rendered D2 diagrams to PNG and inspecting them visually before delivery, and `atlas/scripts/render_view.py` preserves D2 SVG label masks in offline HTML views. No workflow execution core behavior changes.
