@@ -29,7 +29,8 @@ COMPACTION_LIMIT = 2
 TAIL_BYTES = 2_000_000
 
 HANDOFF = ("write a handoff file of at most 15 lines (goal, state, decisions, next steps, open PRs and "
-           "branches, file paths) next to the work and tell the user its path. Avoid arming new persistent "
+           "branches, file paths) in ~/.config/agents/handoffs/ as HANDOFF-<session-name>-<YYYY-MM-DD>.md "
+           "and tell the user its path. Avoid arming new persistent "
            "watchers in this context, and rotate to a fresh session at the next PR or unit boundary.")
 MESSAGES = {
     "500k": "Context is past 500K tokens. Finish the current unit, then " + HANDOFF,

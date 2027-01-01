@@ -60,6 +60,8 @@ class Thresholds(Base):
         self.assertIn("500K", ctx)
         self.assertIn("handoff", ctx)
         self.assertIn("15 lines", ctx)
+        self.assertIn("~/.config/agents/handoffs/", ctx)
+        self.assertNotIn("next to the work", ctx)
         self.assertIn("rotate", ctx)
 
     def test_each_nudge_fires_once(self):

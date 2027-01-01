@@ -13,8 +13,8 @@ The `harness` session hooks add context when a session needs attention. Act on e
 
 Cost per turn rises with context size. At 500K / 700K tokens, or after a second compaction:
 
-1. Write a handoff file of at most 15 lines next to the work: goal, state, decisions, next steps,
-   open PRs and branches, file paths.
+1. Write a handoff file of at most 15 lines to `~/.config/agents/handoffs/HANDOFF-<session-name>-<YYYY-MM-DD>.md`:
+   goal, state, decisions, next steps, open PRs and branches, file paths.
 2. Tell the user the path.
 3. Avoid arming new persistent watchers in this context, and rotate to a fresh session at the next
    PR or unit boundary.
