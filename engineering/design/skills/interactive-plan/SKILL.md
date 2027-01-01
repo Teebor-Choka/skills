@@ -18,7 +18,9 @@ machine unless the optional hosted adapter is turned on (`references/adapters.md
 
 ## Start
 
-1. Copy `assets/content.sample.json` to a working directory (`scripts/bridge.py init DIR`), or write
+1. Pick DIR inside the harness' plan directory (where it keeps its plans list), one subdirectory per
+   plan. If the harness has none, use a fresh directory under the system temp dir. Never put DIR in the
+   repo under review. Copy `assets/content.sample.json` there (`scripts/bridge.py init DIR`), or write
    the plan straight into the content format (`references/content.md`). Keep section ids stable.
 2. Run `python3 scripts/bridge.py serve --content DIR/plan.json` in the background. It prints one JSON
    line with the page URL (it carries a per-run token). Give the user that URL; the bridge never opens a
