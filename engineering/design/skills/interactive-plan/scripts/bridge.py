@@ -6,6 +6,7 @@ Python 3 standard library only. One file.
   bridge.py init DIR                         copy the sample content to DIR/plan.json
   bridge.py serve --content FILE             serve the page; prints one JSON line with the URL
   bridge.py events  [--run RUN] [--since N] [--wait S] [--kinds a,b] [--source page|agent]
+  bridge.py watch   [--run RUN] [--since N] [--idle S]   one JSON line per page event; ends when no page is open
   bridge.py threads [--run RUN]              every review thread (the sidecar document)
   bridge.py state   [--run RUN]              latest pointer, selection, mode and typing flag
   bridge.py reply   [--run RUN] --to eN [--done] TEXT
@@ -327,6 +328,8 @@ class Bridge:
         self.threads = []
         self.state = {"pointer": None, "selection": None, "presence": None}
         self._presence_at = 0.0
+        self._page_seen = time.monotonic()   # last request with the page token (or start-up)
+        self._page_conns = 0                 # open page event streams
         self._state_dirty = False
         self._last_ephemeral = {}
         self._lint = _load_sibling("lint")
@@ -440,6 +443,11 @@ class Bridge:
                     return [], self.seq
                 self.cond.wait(min(remaining, 1.0))
 
+    def touch_page(self, delta=0):
+        with self.cond:
+            self._page_seen = time.monotonic()
+            self._page_conns += delta
+
     def snapshot(self):
         with self.cond:
             presence = self.state["presence"]
@@ -448,7 +456,9 @@ class Bridge:
                     "pointer": self.state["pointer"], "selection": self.state["selection"],
                     "presence": presence,
                     "mode": presence["mode"] if presence else "editing",
-                    "typing": bool(presence and presence["typing"] and fresh)}
+                    "typing": bool(presence and presence["typing"] and fresh),
+                    "page_connections": self._page_conns,
+                    "page_idle_s": 0.0 if self._page_conns else round(time.monotonic() - self._page_seen, 1)}
 
     def _restore_log(self):
         path = self.state_dir / "events.jsonl"
@@ -730,6 +740,8 @@ def _make_handler(bridge):
             if role is None:
                 self._fail(401, "missing or wrong token")
                 return None, None
+            if role == "page":
+                bridge.touch_page()
             return role, (url.path, query)
 
         # ---- routes
@@ -758,7 +770,7 @@ def _make_handler(bridge):
             if path == "/poll":
                 return self._poll(query)
             if path == "/events":
-                return self._sse(query)
+                return self._sse(query, role)
             self._fail(404, "not found")
 
         def do_POST(self):
@@ -812,7 +824,7 @@ def _make_handler(bridge):
             evs, nxt = bridge.wait_events(since, self._kinds(query, DURABLE), max(wait, 0.0), source)
             self._json(200, {"events": evs, "next": nxt})
 
-        def _sse(self, query):
+        def _sse(self, query, role):
             kinds = self._kinds(query, ALL_KINDS + ("content", "content_error", "template"))
             last = bridge.seq
             raw_last = self.headers.get("Last-Event-ID") or (query.get("since") or [""])[0]
@@ -823,11 +835,14 @@ def _make_handler(bridge):
             self._headers_common()
             self.send_header("Connection", "close")
             self.end_headers()
+            counted = role == "page"   # an open page stream means a tab is looking at the plan
+            if counted:
+                bridge.touch_page(+1)
             try:
                 self.wfile.write(b": ok\n\n")
                 self.wfile.flush()
                 while not bridge.stopping:
-                    evs, _ = bridge.wait_events(last, kinds, 15.0)
+                    evs, _ = bridge.wait_events(last, kinds, 5.0)   # short: a write to a closed tab fails within two beats
                     if not evs:
                         self.wfile.write(b": keepalive\n\n")
                     for ev in evs:
@@ -837,6 +852,9 @@ def _make_handler(bridge):
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
+            finally:
+                if counted:
+                    bridge.touch_page(-1)
 
     return Handler
 
@@ -896,6 +914,22 @@ def _suggest_event(info, a):
     return ev
 
 
+def _watch(info, since, idle):
+    """Print each page event as one JSON line; end when nobody has requested the page for `idle` s.
+
+    Meant to run as a background task whose stdout lines wake the agent. The last line says why it ended."""
+    while True:
+        out = _http(info, "GET", f"/poll?since={since}&wait=25&source=page", wait=25)
+        since = out["next"]
+        for ev in out["events"]:
+            print(json.dumps(ev, separators=(",", ":")), flush=True)
+        st = _http(info, "GET", "/state")
+        if st.get("page_idle_s", 0.0) >= idle:   # an older bridge has no field: never ends
+            print(json.dumps({"watch": "ended", "reason": f"no page request for {idle:g}s", "next": since}),
+                  flush=True)
+            return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -910,7 +944,7 @@ def main(argv=None):
     p.add_argument("--state-dir")
     p.add_argument("--port", type=int, default=0)
 
-    for name in ("events", "threads", "state", "reply", "suggest", "status"):
+    for name in ("events", "watch", "threads", "state", "reply", "suggest", "status"):
         p = sub.add_parser(name)
         p.add_argument("--run")
         if name == "events":
@@ -918,6 +952,10 @@ def main(argv=None):
             p.add_argument("--wait", type=float, default=0)
             p.add_argument("--kinds", default="")
             p.add_argument("--source", choices=("page", "agent"))
+        if name == "watch":
+            p.add_argument("--since", type=int, default=0)
+            p.add_argument("--idle", type=float, default=90,
+                           help="end after this many seconds with no page request and no open page stream")
         if name == "reply":
             p.add_argument("--to", required=True)
             p.add_argument("--done", action="store_true", help='prefix the text with "done: "')
@@ -962,6 +1000,8 @@ def main(argv=None):
         q += f"&kinds={a.kinds}" if a.kinds else ""
         q += f"&source={a.source}" if a.source else ""
         out = _http(info, "GET", q, wait=a.wait)
+    elif a.cmd == "watch":
+        return _watch(info, a.since, a.idle)
     elif a.cmd == "threads":
         out = _http(info, "GET", "/threads")
     elif a.cmd == "state":

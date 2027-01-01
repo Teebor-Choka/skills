@@ -833,3 +833,44 @@ def test_edit_between_startup_read_and_watcher_start_is_not_missed(tmp_path, mon
         assert out["events"] and out["events"][0]["kind"] == "content_error"
     finally:
         br.stop()
+
+
+# ---- page presence (feeds `bridge.py watch`) -------------------------------------------
+
+def test_page_idle_resets_on_a_page_request_not_on_an_agent_request(b):
+    b._page_seen -= 100
+    _, st = jcall(b, "GET", "/state", token=b.agent_token)
+    assert st["page_idle_s"] >= 100 and st["page_connections"] == 0
+    _, st = jcall(b, "GET", "/state", token=b.page_token)
+    _, st = jcall(b, "GET", "/state", token=b.agent_token)
+    assert st["page_idle_s"] < 5
+
+
+def test_open_page_stream_counts_as_present_until_it_closes(b):
+    b._page_seen -= 100
+    conn = http.client.HTTPConnection("127.0.0.1", b.port, timeout=10)
+    conn.request("GET", "/events", headers={"Host": f"127.0.0.1:{b.port}", "X-Plan-Token": b.page_token})
+    resp = conn.getresponse()
+    assert resp.status == 200
+    resp.fp.readline()   # ": ok"
+    _, st = jcall(b, "GET", "/state", token=b.agent_token)
+    assert st["page_connections"] == 1 and st["page_idle_s"] == 0
+    resp.close()   # the response holds a dup of the socket; close both or the peer stays open
+    conn.close()
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        _, st = jcall(b, "GET", "/state", token=b.agent_token)
+        if st["page_connections"] == 0:
+            break
+        time.sleep(0.3)
+    assert st["page_connections"] == 0
+
+
+def test_agent_stream_does_not_count_as_a_page(b):
+    conn = http.client.HTTPConnection("127.0.0.1", b.port, timeout=10)
+    conn.request("GET", "/events", headers={"Host": f"127.0.0.1:{b.port}", "X-Plan-Token": b.agent_token})
+    resp = conn.getresponse()
+    resp.fp.readline()
+    _, st = jcall(b, "GET", "/state", token=b.agent_token)
+    assert st["page_connections"] == 0
+    conn.close()

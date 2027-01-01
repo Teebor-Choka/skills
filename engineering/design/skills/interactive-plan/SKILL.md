@@ -26,7 +26,8 @@ machine unless the optional hosted adapter is turned on (`references/adapters.md
    line with the page URL (it carries a per-run token). Give the user that URL; the bridge never opens a
    browser or a tab. The first visit sets a session cookie, so a refresh or the bare URL works afterwards.
    After a restart the port is the same but the token is new, so send the new URL once.
-3. Check the content any time with `python3 scripts/lint.py content DIR/plan.json`.
+3. Arm the watcher in the same turn, before you say anything else to the user (see **Watch** below).
+4. Check the content any time with `python3 scripts/lint.py content DIR/plan.json`.
 
 State sits next to the content file: `plan.threads.json` (all threads, versioned sidecar) and
 `.plan-run/` (`run.json`, `events.jsonl`, `state.json`; the agent token is in `run.json`).
@@ -38,11 +39,25 @@ two-line preview per thread, the selected one opened in place as a conversation,
 tracked suggestions inline in the plan. Wait for them, act, answer. Every step uses `scripts/bridge.py` or the same HTTP calls
 (`references/protocol.md`; the full loop is in `references/workflow.md`).
 
-1. Wait: `bridge.py events --since N --wait 30 --source page`. It returns new comments, suggestions,
-   replies, resolves and decisions, or nothing after 30 s. Keep `N` from the last `next`.
+1. Wait: the watch wakes you. For a one-off read, `bridge.py events --since N --wait 30 --source page` returns new
+   comments, suggestions, replies, resolves and decisions, or nothing after 30 s. Keep `N` from the last `next`.
 2. Read what you need: `bridge.py threads` (full conversations), `bridge.py state` (what the user
    points at and has selected, whether they are typing, which mode they are in).
 3. Do the work, then answer in the thread (rules below).
+
+## Watch
+
+Opening the page starts a watch. Without one nobody reads the page between your turns, and the user's notes
+sit unanswered. Run `python3 scripts/bridge.py watch --run DIR/.plan-run` as a background task whose stdout
+lines wake you (the harness primitive for this is in `references/adapters.md`).
+
+- Each line is one page event (comment, suggest, reply, resolve, decide, status) as compact JSON. On a line,
+  run the loop below: read the thread, change the file, reply. Do not wait for the user to tell you.
+- The watch ends by itself when nothing has requested the page for `--idle` seconds (default 90): the tab is
+  closed and no page stream is open. Its last line is `{"watch":"ended",...}` with the `next` event number.
+  Tell the user the watch ended; arm it again with `--since <next>` when they reopen the page.
+- A harness timeout also ends it. If the page is still open, re-arm with `--since <last next>`.
+- Never start a second watch on the same run: list running tasks first.
 
 ## Rules
 

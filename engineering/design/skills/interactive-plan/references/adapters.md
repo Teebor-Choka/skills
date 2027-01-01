@@ -27,11 +27,11 @@ from `.plan-run/run.json`.
 These show where the generic loop attaches. They are examples, not requirements; check each tool's current
 documentation for exact options.
 
-| Harness     | Run the server                | Wait for events                                                                                           |
-| ----------- | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Claude Code | a background shell command    | a background command that runs `events --wait 30`, or a monitor on the log; the result re-enters the turn |
-| Codex       | a background terminal session | the same `events --wait` loop between steps, or `tail -F` on the log                                      |
-| OpenCode    | a background shell command    | the same `events --wait` loop between steps                                                               |
+| Harness     | Run the server                | Wait for events                                                                                                                   |
+| ----------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | a background shell command    | the Monitor tool on `bridge.py watch`, `timeout_ms` at its maximum (one notification per page event; it ends when the tab closes) |
+| Codex       | a background terminal session | `bridge.py watch` as a background session, or the `events --wait` loop between steps                                              |
+| OpenCode    | a background shell command    | the same `events --wait` loop between steps                                                                                       |
 
 In each, the loop is: wait, read the threads, edit the content file or post suggestions, reply in the thread, wait
 again. If the harness has hooks that run on a user prompt, a hook can print `bridge.py events --wait 0` so each turn
