@@ -106,6 +106,7 @@
           "properties": {
             "list_items": { "$ref": "#/definitions/op" },
             "get_item": { "$ref": "#/definitions/op" },
+            "label_events": { "$ref": "#/definitions/op" },
             "set_parent": { "$ref": "#/definitions/op" },
             "clear_parent": { "$ref": "#/definitions/op" },
             "remove_label": { "$ref": "#/definitions/op" },
@@ -131,6 +132,11 @@
         "api": { "$ref": "#/definitions/api_form" },
         "paging": { "$ref": "#/definitions/paging" },
         "unverified": { "type": "boolean" },
+        "min_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "x-hint": "the first gh version with the op's flag (gh transport only); `start` turns the op off for a run below it, or when gh --version cannot be read"
+        },
         "sequence": {
           "type": "array",
           "minItems": 2,
@@ -169,7 +175,11 @@
       "properties": {
         "method": { "enum": ["GET", "POST", "PATCH", "PUT"] },
         "path": { "type": "string", "minLength": 1 },
-        "fields": { "type": "object" }
+        "fields": { "type": "object" },
+        "paginate": {
+          "type": "boolean",
+          "x-hint": "send --paginate: gh prints every page, one JSON array after the other"
+        }
       }
     },
     "paging": {

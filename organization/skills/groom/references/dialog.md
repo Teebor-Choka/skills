@@ -52,6 +52,12 @@ none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` i
 comments as. `--now` fixes the clock of the quality checks. `start --write` passes the agent session id
 from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the manifest even for a `gh` run
 (the hook gates that server's tools too).
+On a `gh` run `start` also reads `gh --version`: below an op's `min_version` in the profile (for GitHub, 2.94.0 for
+`set_parent` and `clear_parent`), or when it cannot be read, those ops are off for the run. A warning names the version,
+the clusters list the orphans with a note to move them by hand instead of proposing a move, and the rest of the run is
+unchanged. A session saved before this check existed has no `unsupported_ops` key: `apply` and `revert` ask
+`gh --version` the first time they run on it and keep the answer (an explicit empty list means the check already
+passed and is not redone).
 
 The session that ran `start` owns the run: it records `CLAUDE_CODE_SESSION_ID`, and every later command
 from another session is refused with one line. A run started without a session id has no owner and is
@@ -153,7 +159,10 @@ log does not back is listed for the human, never reverted. Revert moves are appr
 whole batch with the one summary hash. A label removal and a move that replaces a parent are per-item records too. With the
 CLI, `revert --groom-author LOGIN` (and `start --groom-author`) in a write run is refused unless it is
 the token's own login (`gh api user`, compared casefolded); a read-only run allows another login and
-labels the plan "blocks trusted from author X (token login Y)".
+labels the plan "blocks trusted from author X (token login Y)". A label is planned for removal only when the
+item's event history (`session.label_events_reader`, passed as `label_events=`) shows groom's add as its last change,
+inside the apply window (`references/change-log.md`); without the reader, or when it returns nothing readable, the
+label goes to `manual` ("label history could not be read; left as is").
 
 ## Handing an item to triage
 

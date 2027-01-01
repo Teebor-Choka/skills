@@ -55,7 +55,8 @@ gives JSON). A refusal exits 1 with one line saying why; report it and stop.
 
 Revert: `revert RUN_ID` plans the inverse batch of a past run as one more decision; then `summary` and
 `apply --approve HASH` in a write run. Text, parent and label changes are reverted (a label only from the
-local log, only one groom added, and only while the item still carries it); links and comments are listed for the
+local log, only one groom added, only while the item still carries it, and only when the item's own event history
+shows groom's add as the last change to that label; one a person took off and put back is listed, not removed); links and comments are listed for the
 human. Without the local log only comment blocks by the groom login
 count: the token's login. In a write run `--groom-author LOGIN` is refused unless it is that login; a
 read-only run labels the plan with the author it trusted.

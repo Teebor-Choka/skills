@@ -70,3 +70,21 @@ def test_the_cli_refuses_a_revert_of_a_run_made_in_another_scope(capsys, gh, mon
     assert code == 1 and "other-owner/other-repo" in err and "scope" in err and len(err.strip().splitlines()) == 1
     assert "groom-reviewed" in labels(gh, key) and not [a for a in gh.calls() if "--remove-label" in a]
     cli(capsys, "finish")
+
+
+def test_a_label_a_person_took_off_and_put_back_is_left_and_listed(capsys, gh, monkeypatch):
+    """The history shows a later change to the label: the revert lists it with the reason and removes nothing."""
+    from datetime import datetime, timedelta, timezone
+
+    run_a, key = add_a_label_in_run_a(capsys, gh, monkeypatch)
+    now = datetime.now(timezone.utc)
+    gh.add_event(key, "unlabeled", "groom-reviewed", (now + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    gh.add_event(key, "labeled", "groom-reviewed", (now + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    start(capsys, "--write")
+    code, plan, err = cli_json(capsys, "revert", run_a)
+    assert code == 0, err
+    assert plan["proposals"] == []
+    assert [(m["item"], m["op"], m["reason"]) for m in plan["manual"]] == [
+        (key, "add_label", "label was changed after groom added it; left as is")]
+    assert not [a for a in gh.calls() if "--remove-label" in a] and "groom-reviewed" in labels(gh, key)
+    cli(capsys, "finish")

@@ -75,6 +75,13 @@ mode = load("mode.json", {})
 how = mode.get("behaviour")
 if argv[:2] == ["auth", "status"] and how != "spawn-child":
     sys.exit(0)
+if argv[:1] == ["--version"]:  # `version.txt` beside the script sets the text; FAIL makes it exit 1
+    text = open(os.path.join(HERE, "version.txt")).read() if os.path.exists(os.path.join(HERE, "version.txt")) else None
+    if text == "FAIL":
+        sys.stderr.write("boom\n")
+        sys.exit(1)
+    sys.stdout.write(text if text is not None else "gh version 2.106.1 (2026-06-30)\nhttps://github.com/cli/cli/releases/tag/v2.106.1\n")
+    sys.exit(0)
 if how == "sleep":
     time.sleep(30)
 elif how == "big":  # in chunks, then a marker: a reader that stops early leaves no marker behind
@@ -111,6 +118,25 @@ if how == "fail-writes-after" and argv[:2] in (["issue", "comment"], ["issue", "
 if argv[:2] == ["api", "user"]:
     sys.stdout.write(store["login"] + "\n")
     sys.exit(0)
+if argv[:1] == ["api"] and "--paginate" in argv:  # the issue events read: GET repos/{scope}/issues/{n}/events
+    parts = [a for a in argv[1:] if a.startswith("repos/")][0].split("/")
+    method = argv[argv.index("-X") + 1] if "-X" in argv else "GET"
+    if (method != "GET" or len(parts) != 6 or parts[1:3] != store["scope"].split("/") or parts[3] != "issues"
+            or parts[5] != "events" or parts[4] not in store["issues"]):
+        sys.stderr.write("HTTP 404\n")
+        sys.exit(1)
+    if how == "events-fail":
+        sys.stderr.write("HTTP 502\n")
+        sys.exit(1)
+    if how == "events-garbage":
+        sys.stdout.write("<html>not json</html>")
+        sys.exit(0)
+    events = store.get("events", {}).get(parts[4], [])
+    size = store.get("events_page") or max(len(events), 1)
+    # like gh --paginate: one JSON array per page, printed one after the other
+    for n in range(0, max(len(events), 1), size):
+        sys.stdout.write(json.dumps(events[n:n + size]))
+    sys.exit(0)
 if argv[:1] != ["issue"] or len(argv) < 2:
     sys.stderr.write("unknown command\n")
     sys.exit(1)
@@ -120,6 +146,14 @@ if opts.get("--repo") != store["scope"]:
     sys.stderr.write("could not resolve to a repository\n")
     sys.exit(1)
 issues = store["issues"]
+
+
+def event(store, number, kind, label):
+    """What GitHub records for a label change: the time is the real clock, as the change engine's is."""
+    import datetime
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    store.setdefault("events", {}).setdefault(number, []).append(
+        {"id": 1, "event": kind, "created_at": at, "actor": {"login": store["login"]}, "label": {"name": label}})
 
 
 def view(issue, fields):
@@ -143,6 +177,7 @@ if verb == "comment":
 elif verb == "edit" and "--add-label" in opts:
     if opts["--add-label"] not in [l["name"] for l in issue["labels"]]:
         issue["labels"].append({"name": opts["--add-label"]})
+        event(store, pos[0], "labeled", opts["--add-label"])
 elif verb == "edit" and "--title" in opts and "--body" in opts and len(opts) == 3:
     issue["title"], issue["body"] = opts["--title"], opts["--body"]
 elif verb == "edit" and "--parent" in opts and len(opts) == 2:
@@ -150,6 +185,8 @@ elif verb == "edit" and "--parent" in opts and len(opts) == 2:
 elif verb == "edit" and "--remove-parent" in opts and len(opts) == 2:
     issue["parent"] = None
 elif verb == "edit" and "--remove-label" in opts and len(opts) == 2:
+    if opts["--remove-label"] in [l["name"] for l in issue["labels"]]:
+        event(store, pos[0], "unlabeled", opts["--remove-label"])
     issue["labels"] = [l for l in issue["labels"] if l["name"] != opts["--remove-label"]]
 else:
     sys.stderr.write("not simulated\n")
@@ -185,7 +222,7 @@ class FakeGh:
 
     def calls(self) -> list[list[str]]:
         """Every argv except `auth status` (the readiness probe)."""
-        return [e["argv"] for e in self.entries() if e["argv"][:2] != ["auth", "status"]]
+        return [e["argv"] for e in self.entries() if e["argv"][:2] != ["auth", "status"] and e["argv"][:1] != ["--version"]]
 
     def verbs(self) -> list[str]:
         return [" ".join(a[:2]) for a in self.calls()]
@@ -200,6 +237,27 @@ class FakeGh:
         store = self.store()
         store["issues"][str(number)].update(fields)
         (self.bindir / "store.json").write_text(json.dumps(store), encoding="utf-8")
+
+    def events(self, number) -> list[dict]:
+        return self.store().get("events", {}).get(str(number), [])
+
+    def set_events(self, number, events: list[dict], page: int | None = None) -> None:
+        """Replace the issue's event history; `page` sets how many events one page of the read holds."""
+        store = self.store()
+        store.setdefault("events", {})[str(number)] = events
+        store["events_page"] = page
+        (self.bindir / "store.json").write_text(json.dumps(store), encoding="utf-8")
+
+    def add_event(self, number, kind: str, label: str, at: str) -> None:
+        """Append a label event at `at` (an ISO 8601 time), as another actor's change would leave it."""
+        self.set_events(number, self.events(number) + [
+            {"id": 2, "event": kind, "created_at": at, "actor": {"login": "someone"}, "label": {"name": label}}],
+            self.store().get("events_page"))
+
+    def set_version(self, text: str | None) -> None:
+        """What `gh --version` prints (None: the default, 2.106.1); `FAIL` makes it exit 1."""
+        path = self.bindir / "version.txt"
+        path.unlink(missing_ok=True) if text is None else path.write_text(text, encoding="utf-8")
 
     def behave(self, behaviour: str | None, **extra) -> None:
         (self.bindir / "mode.json").write_text(json.dumps(dict(extra, behaviour=behaviour)), encoding="utf-8")

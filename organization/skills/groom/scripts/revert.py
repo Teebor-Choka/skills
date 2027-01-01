@@ -16,8 +16,10 @@ settles it first.
 The inverse proposals carry the revert run's id and the original tiers, so they go through the same
 approvals and guard as any batch. A revert move has no cluster, so a cluster approval never covers it:
 each needs its own per-item approval. A label groom added is removed again (`remove_label`) only when the local
-log shows it, the run was made in the scope being reverted, the item still carries the label and no earlier
-revert removed it. Links and comments have no inverse op in the contract; they are listed for a manual undo.
+log shows it, the run was made in the scope being reverted, the item still carries the label, no earlier
+revert removed it, and the item's own event history shows groom's `add_label` as the last change to that label
+(`label_events`, a time window: see `_label_kept`). A history that cannot be read, or that shows a later change,
+leaves the label to a manual look. Links and comments have no inverse op in the contract; they are listed for a manual undo.
 See `references/change-log.md`.
 """
 
@@ -25,14 +27,24 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from datetime import timedelta
+from typing import Any, Callable, Iterable, Mapping
 
 import changelog
 import guard
+import nodes
 from changes import Proposal, ProposalError, reverted_already
 
 INVERTIBLE = ("edit_text", "set_parent", "clear_parent")
 NO_LOG_RECORD = "block without a log record"
+# A label is removed only when the item's last event for it is a `labeled` one inside the window of the run's apply of
+# that change, widened by this many seconds each side (clock skew between the tracker and this machine, and the
+# seconds a write takes). GitHub's events do not say who labeled, so the window is the test, not the actor.
+LABEL_WINDOW_TOLERANCE = 120
+LABEL_CHANGED = "label was changed after groom added it; left as is"
+LABEL_UNREADABLE = "label history could not be read; left as is"
+LABEL_NO_EVENT = "no label event found for it; left as is"
+LABEL_UNVERIFIED = "label time cannot be checked against a log stamped at batch start; left as is"
 
 
 class RevertError(RuntimeError):
@@ -153,12 +165,82 @@ def _from_comment(key: str, item: Mapping[str, Any], blocks: list, authors: set[
     return records, ""
 
 
+def _window(run_id: str, proposal: Any, state_dir) -> tuple[Any, Any, bool] | None:
+    """`(start, end, write_stamped)` for one applied change, or None when the log holds no readable time for it.
+    The span is the record's stamp (the start of its apply batch) and the FIRST `pending` line of the change (when
+    its write started), widened by the tolerance each side; no `applied` line bounds it, because a resumed apply or a
+    reconcile of a later run stamps one days later. Without a `pending` line the record stamp stands alone.
+    `write_stamped` is False when the pending line carries the batch stamp too (a log of 8.9.1 or earlier, or a write
+    in the same second), so the time of the write itself is not known."""
+    try:
+        events = changelog.read_log(run_id, state_dir=state_dir)
+    except (changelog.ChangeLogError, OSError):
+        return None
+    mine = [e for e in events if e.get("event") in ("pending", "applied") and e["record"].get("proposal") == proposal]
+    first = next((e for e in mine if e["event"] == "pending"), None)
+    source = first or next(iter(mine), None)
+    if source is None:
+        return None
+    try:
+        batch = nodes.parse_timestamp(source["record"].get("at"))
+        wrote = nodes.parse_timestamp(first["at"]) if first else batch
+    except (ValueError, TypeError, IndexError, KeyError):
+        return None
+    slack = timedelta(seconds=LABEL_WINDOW_TOLERANCE)
+    return min(batch, wrote) - slack, max(batch, wrote) + slack, wrote != batch
+
+
+def _same_label(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()  # GitHub label names are case-insensitive
+
+
+def _label_kept(events: Any, label: str, window: tuple[Any, Any, bool] | None) -> str | None:
+    """Why groom's label is left alone (the manual reason), or None when it may be removed: the last event for
+    `label` in `events` is a `labeled` one inside `window`. `events`: `[{event, label, at}]`, in any order. The reason
+    names what was found: no event, a removal or a late label in a log that stamps the write (a change), or a late
+    label in a log stamped at batch start with no removal (nothing says anyone changed it: unverifiable)."""
+    if not isinstance(events, list) or window is None:
+        return LABEL_UNREADABLE
+    mine = []
+    for n, e in enumerate(events):
+        if (not isinstance(e, Mapping) or e.get("event") not in ("labeled", "unlabeled")
+                or not isinstance(e.get("label"), str) or not isinstance(e.get("at"), str)):
+            return LABEL_UNREADABLE
+        try:
+            at = nodes.parse_timestamp(e["at"])
+        except ValueError:
+            return LABEL_UNREADABLE
+        if _same_label(e["label"], label):
+            mine.append((at, n, e["event"]))
+    if not mine:
+        return LABEL_NO_EVENT
+    at, _, kind = max(mine)
+    if kind == "labeled" and window[0] <= at <= window[1]:
+        return None
+    if kind == "unlabeled" or any(k == "unlabeled" and t >= window[0] for t, _, k in mine) or window[2] or at < window[0]:
+        return LABEL_CHANGED  # taken off since, before the apply began, or the log stamps the write and it is not there
+    return LABEL_UNVERIFIED
+
+
 def _plan_label_removals(run_id: str, key: str, item: Mapping[str, Any], records: list[Mapping[str, Any]],
-                         revert_run_id: str, plan: RevertPlan, state_dir) -> set[str]:
+                         revert_run_id: str, plan: RevertPlan, state_dir,
+                         label_events: Callable[[str], Any] | None = None) -> set[str]:
     """`remove_label` for each label the run's own log shows groom added to this item, while the item still
-    carries it. Only labels the log names are ever removed: never one the item holds from other automation or
-    a person. A label that is already gone is noted as satisfied. Returns the ids of the `add_label` records that
-    need no manual undo (removed or already gone)."""
+    carries it and its event history (`label_events`, read once per item and only when a removal would be planned)
+    shows groom's add as the last change to it. Only labels the log names are ever removed: never one the item holds
+    from other automation or a person, or one a person took off and put back. A label that is already gone is noted
+    as satisfied; one changed since, or whose history cannot be read, is listed for a manual look. Returns the ids of
+    the `add_label` records that need no manual undo (removed, already gone, or listed here)."""
+    history: list[Any] = []
+
+    def events() -> Any:
+        if not history:
+            try:
+                history.append(label_events(key) if label_events is not None else None)
+            except Exception:  # noqa: BLE001 - whatever the reader raised, an unreadable history removes nothing
+                history.append(None)
+        return history[0]
+
     done: set[str] = set()
     planned: set[str] = set()
     for rec in records:
@@ -179,6 +261,12 @@ def _plan_label_removals(run_id: str, key: str, item: Mapping[str, Any], records
         elif label in planned:
             done.add(rec.get("proposal"))
         else:
+            why = _label_kept(events(), label, _window(run_id, rec.get("proposal"), state_dir))
+            if why:
+                plan.manual.append({"item": key, "op": "add_label", "field": "labels",
+                                    "proposal": rec.get("proposal"), "reason": why})
+                done.add(rec.get("proposal"))
+                continue
             try:
                 plan.proposals.append(Proposal.new(
                     run_id=revert_run_id, item=key, op="remove_label", field="labels",
@@ -193,7 +281,8 @@ def _plan_label_removals(run_id: str, key: str, item: Mapping[str, Any], records
 
 def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_run_id: str,
                 state_dir: str | os.PathLike[str] | None = None,
-                author_ids: Iterable[str] | None = None, scope: str | None = None) -> RevertPlan:
+                author_ids: Iterable[str] | None = None, scope: str | None = None,
+                label_events: Callable[[str], Any] | None = None) -> RevertPlan:
     """Inverse proposals for `run_id` on `items` (key to item as read now, `comments[].author` set).
 
     `author_ids`: groom's own comment author ids (session `Run.groom_author`); needed only when the
@@ -201,6 +290,8 @@ def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_r
     `scope`: the one repo of `items` (the revert run's scope entry). When the source run's guard file names other
     scopes only, the revert is refused: item numbers repeat across repos, so its records prove nothing here. When the
     file is gone, no label is removed (the labels go to `manual`); other changes revert as before.
+    `label_events`: item key to the item's label events (`[{event, label, at}]`, `session.label_events_reader`), or
+    None when they cannot be read. Without it no label is removed: each goes to `manual` as unreadable.
     """
     log = _applied_from_log(run_id, state_dir)
     authors = {a for a in (author_ids or ()) if isinstance(a, str) and a}
@@ -248,7 +339,7 @@ def plan_revert(run_id: str, items: Mapping[str, Mapping[str, Any]], *, revert_r
                 run_id=revert_run_id, item=key, op="set_parent" if op == "clear_parent" else op, field=f,
                 before=last, after=first, cluster=None,
                 reason=f"revert of run {run_id}", evidence=(f"source: {plan.sources[key]}",)))
-        undone = (_plan_label_removals(run_id, key, item, records, revert_run_id, plan, state_dir)
+        undone = (_plan_label_removals(run_id, key, item, records, revert_run_id, plan, state_dir, label_events)
                   if labels_ok else set())
         plan.manual += [{"item": key, "op": r.get("op"), "field": r.get("field"), "proposal": r.get("proposal"),
                          "reason": ("a label is removed only from the local log, in a known scope"

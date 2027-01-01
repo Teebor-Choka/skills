@@ -76,7 +76,7 @@ RULES = (
 )
 PREFLIGHT_RULES = ("no-guard-marker", "self-check-failed", "lock-not-fresh")
 HOOK_RULES = ("malformed-input", "internal-error", "state-protected")
-READ_OPS = ("list_items", "get_item")
+READ_OPS = ("list_items", "get_item", "label_events")
 RUN_SCHEMA = "groom-run/v1"
 ACTIVE_FILE = "active.json"
 RUNS_DIR = "runs"
@@ -311,16 +311,23 @@ _API_RAW = ("-f", "--raw-field")
 _API_TYPED = ("-F", "--field")
 
 
-def _parse_api(args: list[str]) -> tuple[str | None, str | None, dict[str, str], str | None]:
-    """(method, path, fields, problem) for the tokens after `gh api`. Forms send raw `-f` fields only."""
-    method, path, fields = None, None, {}
+def _parse_api(args: list[str]) -> tuple[str | None, str | None, dict[str, str], bool, str | None]:
+    """(method, path, fields, paginate, problem) for the tokens after `gh api`. Forms send raw `-f` fields only,
+    and `--paginate` (once, as the bare flag) is the one other flag: a form names it or it is denied."""
+    method, path, fields, paginate = None, None, {}, False
     i = 0
     while i < len(args):
         tok = args[i]
         value = None
+        if tok == "--paginate":
+            if paginate:
+                return None, None, {}, False, "--paginate given twice"
+            paginate = True
+            i += 1
+            continue
         if tok in _API_METHOD + _API_RAW + _API_TYPED:
             if i + 1 >= len(args):
-                return None, None, {}, f"flag {tok} has no value"
+                return None, None, {}, False, f"flag {tok} has no value"
             value, flag = args[i + 1], tok
             i += 2
         elif tok.startswith("--") and "=" in tok and tok.split("=", 1)[0] in _API_METHOD + _API_RAW + _API_TYPED:
@@ -333,10 +340,10 @@ def _parse_api(args: list[str]) -> tuple[str | None, str | None, dict[str, str],
             flag, value = tok[:2], tok[2:]
             i += 1
         elif tok.startswith("-"):
-            return None, None, {}, f"flag {_safe(tok.split('=', 1)[0])} is not allowed"
+            return None, None, {}, False, f"flag {_safe(tok.split('=', 1)[0])} is not allowed"
         else:
             if path is not None:
-                return None, None, {}, "more than one path"
+                return None, None, {}, False, "more than one path"
             path = tok
             i += 1
             continue
@@ -344,21 +351,21 @@ def _parse_api(args: list[str]) -> tuple[str | None, str | None, dict[str, str],
             method = value.upper()
             continue
         if flag in _API_TYPED:
-            return None, None, {}, "a typed field (-F); profile forms send raw -f fields"
+            return None, None, {}, False, "a typed field (-F); profile forms send raw -f fields"
         if "=" not in value:
-            return None, None, {}, "a field without key=value"
+            return None, None, {}, False, "a field without key=value"
         key, val = value.split("=", 1)
         if key in fields:
-            return None, None, {}, "a field given twice"
+            return None, None, {}, False, "a field given twice"
         fields[key] = val
     if path is None:
-        return None, None, {}, "no path"
-    return (method or ("POST" if fields else "GET")), path, fields, None
+        return None, None, {}, False, "no path"
+    return (method or ("POST" if fields else "GET")), path, fields, paginate, None
 
 
-def _match_api(api: Mapping[str, Any], method: str, path: str, fields: dict[str, str],
+def _match_api(api: Mapping[str, Any], method: str, path: str, fields: dict[str, str], paginate: bool,
                item_rx: re.Pattern[str]) -> dict[str, str] | None:
-    if api["method"] != method:
+    if api["method"] != method or bool(api.get("paginate")) != paginate:
         return None
     bound = _match_path(api["path"], path, item_rx)
     want = api.get("fields", {})
@@ -424,7 +431,7 @@ def _classify_gh(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden:
     item_rx = re.compile(profile.get("item_pattern", "^$"))
 
     if rest[:1] == ["api"]:
-        method, path, fields, problem = _parse_api(rest[1:])
+        method, path, fields, paginate, problem = _parse_api(rest[1:])
         if problem:
             return None, {}, _deny("api-not-allowlisted", f"gh api: {problem}")
         hit = next((norm_field(k) for k in fields if norm_field(k) in forbidden), None)
@@ -433,7 +440,7 @@ def _classify_gh(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden:
         for form in (t or {}).get("allow", []):
             if not isinstance(form, Mapping):
                 continue
-            bound = _match_api(form["api"], method, path, fields, item_rx)
+            bound = _match_api(form["api"], method, path, fields, paginate, item_rx)
             if bound is not None:
                 op = next((o for o, s in t["ops"].items() if s.get("api") == form["api"] and op_usable(t, s)), None)
                 if op:

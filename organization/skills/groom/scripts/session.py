@@ -155,6 +155,7 @@ class Run:
     now: str | None
     groom_author: str | None = None
     gh_path: str | None = None  # the gh realpath pinned at prepare (`resolve_gh`); every gh call runs it
+    unsupported_ops: dict = field(default_factory=dict)  # {op: note}: ops the gh version is too old for (`min_version`)
     steps: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -209,6 +210,10 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
         raise SessionError(str(err), "no-transport") from None
     steps.append("self-check")
     warnings = list(manifest.warnings)
+    unsupported: dict[str, str] = {}
+    if transport == "gh":
+        unsupported = tracker_profile.floor_unsupported(profile, "gh", gh_version_text(gh_path))
+        warnings += dict.fromkeys(unsupported.values())
     self_check_ok = False
     if live_tools is None:
         warnings.append("tool self-check skipped: no live tool list given; write mode will refuse")
@@ -226,7 +231,8 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
         run_id = _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings)
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
-               now=now, groom_author=groom_author, gh_path=gh_path, steps=steps, warnings=warnings)
+               now=now, groom_author=groom_author, gh_path=gh_path, unsupported_ops=unsupported, steps=steps,
+               warnings=warnings)
 
 
 def _new_run_id(mode: str) -> str:
@@ -481,6 +487,66 @@ def _paging(run: Run) -> dict[str, Any]:
     return dict(spec.get("paging") or {"style": "limit", "page_size": 100})
 
 
+LABEL_EVENT_KINDS = ("labeled", "unlabeled")
+
+
+def _pages(raw: Any) -> list[Any] | None:
+    """The entries of every JSON array in `raw`: `gh --paginate` prints one array per page, back to back. None
+    for anything else, and for no array at all."""
+    if isinstance(raw, list):
+        return list(raw)
+    if not isinstance(raw, str):
+        return None
+    decoder, pos, found, out = json.JSONDecoder(), 0, False, []
+    try:
+        while True:
+            while pos < len(raw) and raw[pos].isspace():
+                pos += 1
+            if pos >= len(raw):
+                return out if found else None
+            page, pos = decoder.raw_decode(raw, pos)
+            if not isinstance(page, list):
+                return None
+            found, out = True, out + page
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_label_events(raw: Any) -> list[dict[str, str]] | None:
+    """The `labeled` and `unlabeled` events of an issue-events reply as `{event, label, at}`, in reply order
+    (`at` ISO 8601 with an offset). Events of other kinds are skipped without a look at their shape. None when the
+    reply is not JSON arrays of objects, or a label event has no label name or no readable time: a history that
+    cannot be read whole says nothing about who left a label. Only the extracted names and times are kept (the
+    raw reply holds ids and urls the secret scan would flag); a secret-shaped label name is unreadable too."""
+    events = _pages(raw)
+    if events is None:
+        return None
+    out = []
+    for e in events:
+        if not isinstance(e, Mapping) or not isinstance(e.get("event"), str):
+            return None
+        if e["event"] not in LABEL_EVENT_KINDS:
+            continue
+        name, at = _dig(e, "label.name"), _activity(e.get("created_at"))
+        if not isinstance(name, str) or not name.strip() or at is None or secretscan.scan_text(name):
+            return None
+        out.append({"event": e["event"], "label": name, "at": at})
+    return out
+
+
+def label_events_reader(run: Run, execute: Callable[[dict], Any]) -> Callable[[str], list[dict[str, str]] | None]:
+    """`item key -> label events or None` for `revert.plan_revert`: the `label_events` read of the run's one
+    scope, through the guard and `execute`. None (so nothing is removed) when the op is not there, the guard or
+    the transport refuses, or the reply does not parse. It is a read: it writes nothing and is not recorded."""
+    def read(key: str) -> list[dict[str, str]] | None:
+        try:
+            return parse_label_events(_read(run, _render(run, "label_events", run.scope[0], item=str(key)), execute))
+        except (SessionError, tracker_profile.ProfileError):
+            return None
+
+    return read
+
+
 def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
     """List every item of the run's scope through the profile, page by page within the manifest budget,
     then read missing parents one by one. Returns normalized items with `scope` and `node_id` added.
@@ -685,16 +751,23 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
                                         dismissed={k: set(v) for k, v in memory.dismissed.items()})
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
-    blind = 0
+    blind, off = 0, 0
     unread = _mapping(run.profile["name"], run.transport).get("comments") is None
     for cluster in built["clusters"]:
-        kept = []
+        kept, held = [], None
         for p in cluster["proposals"]:
             if p["op"] == "comment" and unread:
                 blind += 1
+            elif p["op"] in run.unsupported_ops:  # the gh is too old for the op: no proposal, the items stay listed
+                off, held = off + 1, run.unsupported_ops[p["op"]]
             elif not changes.satisfied(_proposal(run, cluster["id"], p), by_node[p["item"]]):
                 kept.append(p)
         cluster["proposals"] = kept
+        if held:
+            cluster["note"] = " ".join(x for x in (cluster.get("note"), f"{held}; do this by hand.") if x)
+    if off:
+        run.warnings.append(f"{off} proposal(s) dropped: an op this gh is too old for is off for the run; the items are "
+                            "listed in their clusters to act on by hand")
     if blind:
         run.warnings.append(f"{blind} comment proposal(s) dropped: profile {run.profile['name']} reads no comments, so "
                             "idempotency and revert from the comment degrade to the local log only")
@@ -959,6 +1032,8 @@ def _check_edit(run: Run, cluster: Mapping[str, Any], proposals: list[dict[str, 
         if p.get("op") not in allowed:
             raise SessionError(f"an edit may use only the ops {', '.join(allowed)}; never a close or "
                                "state change (INV-1), and clear_parent and remove_label only come from a revert", "unknown-op")
+        if p["op"] in run.unsupported_ops:
+            raise SessionError(run.unsupported_ops[p["op"]], "unsupported")
         if p.get("item") not in members:
             raise SessionError(f"{nodes.label(p.get('item'))} is not in cluster {cluster['id']}", "outside-cluster")
         if p["op"] == "edit_text" and p.get("field") not in ("title", "description"):
@@ -1222,6 +1297,10 @@ def apply_decisions(run: Run, decisions: Sequence[Mapping[str, Any]], execute: C
                                         "rule": "wrong-source", "detail": "a label is removed only by the revert of the "
                                         "run that added it"})
                 continue
+            if p.op in run.unsupported_ops:  # no gh call is made for an op this gh cannot run
+                result.outcomes.append({"id": p.id, "item": p.item, "op": p.op, "tier": p.tier, "status": "denied",
+                                        "rule": "unsupported", "detail": run.unsupported_ops[p.op]})
+                continue
             node = snap.get(by_key[(scope, p.item)]["node_id"])
             try:
                 nodes.assert_editable(node or {})
@@ -1419,6 +1498,18 @@ def resolve_gh(source_env: Mapping[str, str] | None = None, *,
     return real
 
 
+def gh_version_text(exe: str | None, source_env: Mapping[str, str] | None = None) -> str | None:
+    """The output of `<exe> --version` (a read, scrubbed environment, bounded like the readiness probe), or None when
+    there is no gh or it fails: an unknown version, which turns the ops with a `min_version` off."""
+    if not exe:
+        return None
+    try:
+        return _run_gh([exe, "--version"], gh_env(source_env), "gh --version", timeout=GH_READY_TIMEOUT,
+                       max_bytes=GH_VERSION_MAX_BYTES)
+    except SessionError:
+        return None
+
+
 def gh_ready(source_env: Mapping[str, str] | None = None, *, exe: str | None = None) -> bool:
     """`tracker_profile.gh_ready` with the scrubbed environment: gh found as `resolve_gh` finds it (or the
     pinned `exe`) and `gh auth status` passing."""
@@ -1431,7 +1522,8 @@ def gh_ready(source_env: Mapping[str, str] | None = None, *, exe: str | None = N
 
 
 GH_KILL_GRACE = 2.0  # seconds between SIGTERM and SIGKILL to gh's process group
-GH_READY_TIMEOUT = 15  # seconds for `gh auth status`
+GH_READY_TIMEOUT = 15  # seconds for `gh auth status` and `gh --version`
+GH_VERSION_MAX_BYTES = 64 * 1024
 
 
 def _kill_group(proc: Any) -> None:
