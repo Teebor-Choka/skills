@@ -79,7 +79,9 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
   `--repo {owner}/{repo}` (or `-R`), every api path holds `{owner}/{repo}`: without it `gh` takes the
   repo from the working directory, and a second repo flag would override it. `deny` lists command prefixes such as
   `issue close` for the deny rules. `api` methods are `GET`, `POST`, `PATCH`, `PUT`; `DELETE` cannot
-  be declared. `api` fields are sent raw (`-f`); a literal field value must match exactly.
+  be declared. `api` fields are sent raw (`-f`); a literal field value must match exactly. An `api` form may set
+`paginate: true`, which sends `--paginate` (gh prints every page, one JSON array after the other); the guard accepts
+that bare flag once, on a form that names it, and no other gh flag on an `api` call.
 
 An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `paging` (list_items only:
 `style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified` and
@@ -96,7 +98,8 @@ revert. `clear_parent` is exactly `gh issue edit {item} --repo {owner}/{repo} --
 refuses it in any other shape (`--remove-parent=false`, extra flags, another `--remove-*`). `remove_label` is
 exactly `gh issue edit {item} --repo {owner}/{repo} --remove-label {label}`, with the same refusals. Only
 `revert.plan_revert` makes them: `clear_parent` undoes a move that gave an orphan its first parent, `remove_label`
-undoes a label this run's own local log shows groom added, while the item still carries it. No cluster proposes
+undoes a label this run's own local log shows groom added, while the item still carries it and its event history
+(`label_events`, below) shows groom's add as the last change to it. No cluster proposes
 either, a proposal of either takes no cluster, an `edit` answer is refused, the validator accepts each only as its
 gh argv form, and the guard denies each (`revert-only`) on the hook channel, the agent's own call: only the
 session's executor runs them. `remove_label` adds more rules: it is a per-item approval record (tier `rewrite`; the
@@ -106,6 +109,16 @@ otherwise, so no flag-like or shell text), it belongs to the revert decision of 
 (`<run id>:<proposal id>`) logged that `add_label` on that item as applied, in a scope the active run holds
 (`not-added-by-groom`), the read shows a label list (`no-labels`) and no earlier revert already removed it
 (`already-reverted`). Neither op exists through MCP: there the revert is a suggestion.
+
+`label_events` is the one read besides `list_items` and `get_item` (it is in `guard.READ_OPS`): the revert's look at
+an item's label history. It is gh only and exactly `{method: GET, path: repos/{owner}/{repo}/issues/{item}/events,
+paginate: true}` with no fields; the validator refuses any other shape, and any other `gh api` call, a
+`--paginate` on a form that does not declare it, or a flag such as `--slurp`, `--jq`, `--input` or `-H` is denied
+(`api-not-allowlisted`). It writes nothing, is never recorded in the read set (only `get_item` is, so it unlocks no
+write), and the session reads it through the guard with the executor's output cap and timeout. Only `labeled` and
+`unlabeled` events are kept, as `{event, label, at}`; the raw reply is never shown, and a reply that is not JSON
+arrays, a label event without a name or an offset time, or a secret-shaped label name makes the whole history
+unreadable.
 
 How an op's values bind to the placeholders is the change engine's `changes.write_values`, keyed by
 (profile name, transport) in `changes.VALUE_BINDING` next to the session's response normalization:
@@ -121,8 +134,8 @@ degrades to a suggestion (`op_available()` is false, `render_call()` raises).
 
 ```python
 SCHEMA_ID = "groom-profile/v1"
-OPS = ("list_items", "get_item", "set_parent", "clear_parent", "remove_label", "comment", "add_label", "add_link",
-       "edit_text")
+OPS = ("list_items", "get_item", "label_events", "set_parent", "clear_parent", "remove_label", "comment", "add_label",
+       "add_link", "edit_text")
 class ProfileError(ValueError)            # .errors: list[str]
 load_profile(path) -> dict                # YAML or JSON, validated
 validate_profile(doc) -> dict             # deep copy; raises ProfileError listing every problem

@@ -116,7 +116,8 @@ def revert_run(tmp_path, source_run):
     ex = session.GhExecutor(undo)
     session.analyze(undo, session.collect(undo, ex))
     items = {i["id"]: i for i in undo.state["items"].values()}
-    plan = revert.plan_revert(source_run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN})
+    plan = revert.plan_revert(source_run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN},
+                              label_events=session.label_events_reader(undo, ex))
     return undo, ex, plan
 
 
@@ -206,7 +207,8 @@ def test_with_the_log_gone_no_label_is_removed_and_the_label_is_listed_for_a_man
         ex = session.GhExecutor(undo)
         session.analyze(undo, session.collect(undo, ex))
         items = {i["id"]: i for i in undo.state["items"].values()}
-        plan = revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN})
+        plan = revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN},
+                                  label_events=session.label_events_reader(undo, ex))
         assert plan.proposals == []
         assert sorted(m["proposal"] for m in plan.manual if m["op"] == "add_label") == sorted(p.id for p in props)
         # and the engine refuses a hand-built one: the log is the proof
@@ -343,7 +345,8 @@ def test_a_revert_in_another_scope_removes_no_label(tmp_path, gh):
         session.analyze(undo, session.collect(undo, ex))
         items = {i["id"]: i for i in undo.state["items"].values()}
         with pytest.raises(revert.RevertError, match="scope"):
-            revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN}, scope=SCOPE)
+            revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN}, scope=SCOPE,
+                                  label_events=session.label_events_reader(undo, ex))
         p = remove(run_id=undo.run_id, before=f"{run.run_id}:{props[0].id}")  # a hand-built one meets the engine
         _, result = apply_revert(undo, ex, [p])
         assert [(o["status"], o["rule"]) for o in result.outcomes] == [("refused", "not-added-by-groom")]
@@ -360,7 +363,8 @@ def test_a_source_run_whose_scope_is_unknown_plans_no_removal_and_lists_the_labe
         ex = session.GhExecutor(undo)
         session.analyze(undo, session.collect(undo, ex))
         items = {i["id"]: i for i in undo.state["items"].values()}
-        plan = revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN}, scope=SCOPE)
+        plan = revert.plan_revert(run.run_id, items, revert_run_id=undo.run_id, author_ids={LOGIN}, scope=SCOPE,
+                                  label_events=session.label_events_reader(undo, ex))
         assert plan.proposals == [] and {m["proposal"] for m in plan.manual if m["op"] == "add_label"} == {p.id for p in props}
     finally:
         session.finish(undo)

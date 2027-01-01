@@ -396,9 +396,9 @@ def _scrub(record: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
 
 
 class _Engine:
-    def __init__(self, profile, transport, execute, state_dir, bind, conflict_errors, at):
+    def __init__(self, profile, transport, execute, state_dir, bind, conflict_errors, at, live=False):
         self.profile, self.transport, self.execute = profile, transport, execute
-        self.state_dir, self.bind, self.at = state_dir, dict(bind or {}), at
+        self.state_dir, self.bind, self.at, self.live = state_dir, dict(bind or {}), at, live
         self.conflicts = (StaleWrite, *conflict_errors)
         self.max_chars = int(profile.get("max_comment_chars") or DEFAULT_MAX_COMMENT_CHARS)
 
@@ -431,7 +431,10 @@ class _Engine:
         return guard.decide(call, self.profile, self.run())
 
     def log(self, run_id: str, event: str, record: Mapping[str, Any]) -> None:
-        changelog.append(run_id, event, record, at=self.at, state_dir=self.state_dir)
+        # the record keeps the batch's stamp; the log line is stamped as it is written (a fixed `now` stays fixed), so a
+        # revert can tell when a long batch wrote each change (`revert._window`)
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds") if self.live else self.at
+        changelog.append(run_id, event, record, at=at, state_dir=self.state_dir)
 
 
 class _Denied(Exception):
@@ -442,7 +445,7 @@ class _Denied(Exception):
 
 def _engine(profile, transport, execute, state_dir, bind, conflict_errors, now) -> _Engine:
     at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    return _Engine(profile, transport, execute, state_dir, bind, conflict_errors, at)
+    return _Engine(profile, transport, execute, state_dir, bind, conflict_errors, at, live=now is None)
 
 
 def apply(proposals: Iterable[Proposal], approvals: Iterable[Mapping[str, Any]], *, profile: Mapping[str, Any],

@@ -153,7 +153,10 @@ log does not back is listed for the human, never reverted. Revert moves are appr
 whole batch with the one summary hash. A label removal and a move that replaces a parent are per-item records too. With the
 CLI, `revert --groom-author LOGIN` (and `start --groom-author`) in a write run is refused unless it is
 the token's own login (`gh api user`, compared casefolded); a read-only run allows another login and
-labels the plan "blocks trusted from author X (token login Y)".
+labels the plan "blocks trusted from author X (token login Y)". A label is planned for removal only when the
+item's event history (`session.label_events_reader`, passed as `label_events=`) shows groom's add as its last change,
+inside the apply window (`references/change-log.md`); without the reader, or when it returns nothing readable, the
+label goes to `manual` ("label history could not be read; left as is").
 
 ## Handing an item to triage
 

@@ -181,7 +181,22 @@ reverted. A label has one when the run's local log exists: for each `add_label` 
 while the item still carries the label, the plan holds `remove_label` (tier `rewrite`, `before` is
 `<run id>:<proposal id>` of the `add_label`, `after` the label), a per-item approval record (the human approves the
 one summary hash, as for any revert move), through GitHub `gh issue edit --remove-label`. A label the item no longer
-carries is noted as already gone and sent nothing. A label an earlier revert already removed is noted as already
+carries is noted as already gone and sent nothing. Before it plans a removal the revert reads the item's event
+history (`label_events`, the gh `api` GET of `repos/{owner}/{repo}/issues/{item}/events`, every page) and removes the
+label only when the LAST event for it (names matched trimmed and casefolded, as GitHub does) is a `labeled` event
+inside the run's apply window for that change: from the earliest to the latest time the log gives it (the record's
+stamp, which is the start of its apply batch, and its `pending` and `applied` lines, which are stamped as the write
+happened), widened by `revert.LABEL_WINDOW_TOLERANCE` (120 seconds) each side. GitHub's events carry no way to tell
+groom from a person (both use the same login), so the test is time, not actor. A later `labeled` (a person put it
+back), an `unlabeled` last, no event for it, or a history that cannot be read or parsed (a failed read, a reply that
+is not JSON arrays, a label event without a name or a readable time, a secret-shaped name, or no `label_events` op
+on the run's transport) plans no removal: the label goes to `manual` with the reason `label was changed after groom
+added it; left as is` (`label history could not be read; left as is` when unreadable). An older run's `labeled`
+event before the window does not count as this run's. A person who re-labels within the tolerance of groom's write
+cannot be told apart and is treated as groom. The log lines are stamped as each write happens, so a long batch
+keeps its window; an event outside it is left as is, the safe side. The engine's
+own apply-time checks (below) do not read the history again: a change between the plan and the approval is not seen.
+A label an earlier revert already removed is noted as already
 reverted and left alone, so whoever put it back is not undone twice. A label that is not a plain name, every label
 when the log is gone (a comment is not proof of what groom added), and every label when the source run's guard
 file no longer names its scope, is listed in `manual`. `plan_revert(scope=...)` refuses a source run made in another
