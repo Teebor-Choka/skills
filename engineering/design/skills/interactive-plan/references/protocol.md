@@ -92,7 +92,7 @@ All routes need a token (header, `?t=`, or for the page role the cookie below). 
 | `GET /`                                                 | the page (page role only); sets the cookie when the token came in `?t=`                                                           |
 | `GET /content`                                          | `{rev, content}`                                                                                                                  |
 | `GET /threads`                                          | the sidecar document                                                                                                              |
-| `GET /state`                                            | `{pointer, selection, presence, mode, typing, rev, seq}`                                                                          |
+| `GET /state`                                            | `{pointer, selection, presence, mode, typing, rev, seq, page_connections, page_idle_s}`                                           |
 | `GET /poll?since=N&wait=S&kinds=a,b&source=page\|agent` | long poll, `wait` up to 30 s. Default kinds: the durable ones                                                                     |
 | `GET /events`                                           | server-sent events ([spec](https://html.spec.whatwg.org/multipage/server-sent-events.html)); each event has `id`, `event`, `data` |
 | `POST /event`                                           | one event as JSON, at most 16 KiB, `Content-Type: application/json`                                                               |
@@ -102,6 +102,10 @@ Bridge-originated kinds, readable on `/poll` and `/events`: `content` (`rev`), `
 `template` (`rev`). Ephemeral kinds are rate limited to about 20 per second per kind (429).
 
 ## State, typing and mode
+
+`page_connections` counts open page event streams (an agent-token stream does not count). `page_idle_s` is 0 while
+one is open, else the seconds since the last request that carried the page token (since start-up if none yet).
+`bridge.py watch` ends when it reaches `--idle`.
 
 `presence` carries `typing` and `mode` (`editing` or `suggesting`). `state.typing` falls back to false when the
 page stops refreshing it for 10 seconds. The page also waits for an idle moment before a full reload.

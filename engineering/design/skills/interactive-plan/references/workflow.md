@@ -31,7 +31,9 @@ wants edits proposed (`suggesting`) or applied (`editing`).
 
 ## One turn
 
-1. `events --since N --wait 30 --source page` returns what the user did since `N`. Keep the returned `next`.
+1. The `watch` task prints what the user did, one JSON line per event, and wakes you. `events --since N --wait 30 --source page`
+   is the one-off form. Keep the returned `next`. Arm `watch` as soon as the page is open and re-arm it after any end
+   while the page is open; it ends itself once no page has been requested for `--idle` seconds (default 90).
 2. For each new `comment`, `reply` or `suggest` event, read its thread (`threads`) and decide the change.
 3. `state` tells you what they are pointing at and whether they are typing. Wait while `typing` is true if the edit
    is large; the page does not need you to, because it patches in place.
