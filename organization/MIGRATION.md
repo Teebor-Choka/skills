@@ -1,3 +1,9 @@
+# Migration to organization 8.9.1: D2 visual verification and label mask preservation
+
+`atlas` and `visualize` require rasterizing rendered D2 diagrams to PNG and inspecting them visually before delivery, and `atlas/scripts/render_view.py` preserves D2 SVG label masks in offline HTML views. No workflow execution core behavior changes.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.9.0: groom open items
 
 `groom` fixes the open items of 8.8.0. A verdict has one status (active, lifted, expired or absent), and only an active one is counted, noted in the snapshot or applied; `verdicts` shows the status. A `needs-epic` group suggests its epic from the repo holding most of the group. `session.json` from 8.7.0 is read by every command (tests pin it). Quality checks build their reference index once, so analyze on 2,000 items drops from about 10 s to about 4 s. A revert can now undo a label groom added, through the new gh-only, revert-only op `remove_label` (`--remove-label`, per-item approval, only from the run's local log, only while the item carries the label). A run on a scratch repo showed that `gh issue edit --parent` replaces an existing parent silently, so a move onto an item that has a parent shows as `REPLACES parent X` and needs a per-item approval, never a cluster one. The docs now say what ran on gh 2.106.1 and what did not (a cross-repo URL, the first gh version with the flag); MCP `set_parent` stays unverified.
