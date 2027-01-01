@@ -84,8 +84,10 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
 that bare flag once, on a form that names it, and no other gh flag on an `api` call.
 
 An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `paging` (list_items only:
-`style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified` and
-`structured`. A template value `"{name}"` is a placeholder; a word may also embed placeholders
+`style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified`, `structured` and, on a gh
+op, `min_version` (`X.Y.Z`, three numbers: the first gh release with the op's flag; `start` reads `gh --version` and
+turns the op off for the run when it is below, or cannot be read, with a warning naming both; the validator refuses a
+malformed value and one on an mcp op). A template value `"{name}"` is a placeholder; a word may also embed placeholders
 (`{owner}/{repo}`, each binding a slash-free part); any other value is a literal the call must match.
 A placeholder binds a string or an integer only; an op lists in `structured` the params placeholders
 that may bind an object or a list. In a `gh` form, `{item}` and `{parent}` bind only a value matching

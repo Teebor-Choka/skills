@@ -128,6 +128,49 @@ REMOVE_LABEL_FORM = ["gh", "issue", "edit", "{item}", "--repo", "{owner}/{repo}"
 REMOVING_FORMS = {"clear_parent": (CLEAR_PARENT_FORM, "a parent"), "remove_label": (REMOVE_LABEL_FORM, "a label")}
 
 
+_GH_VERSION = re.compile(r"gh version ([0-9]+)\.([0-9]+)\.([0-9]+)(?:\s|$)")
+_FLOOR = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def parse_gh_version(text: Any) -> tuple[int, int, int] | None:
+    """The version of `gh --version` output (`gh version 2.106.1 (2026-06-30)`), or None. A pre-release
+    (`2.94.0-rc.1`) or any other form is None: it is not known to hold a flag the release does."""
+    m = _GH_VERSION.match(text) if isinstance(text, str) else None
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def parse_floor(value: Any) -> tuple[int, int, int] | None:
+    """An op's `min_version` (`2.94.0`: three numbers, nothing else) as a tuple, or None when it is malformed."""
+    if not isinstance(value, str) or not _FLOOR.fullmatch(value):
+        return None
+    a, b, c = (int(n) for n in value.split("."))
+    return a, b, c
+
+
+def floor_unsupported(profile: Mapping[str, Any], transport: str, version_text: Any) -> dict[str, str]:
+    """`{op: note}` for each op of the transport whose `min_version` the `gh --version` output (`version_text`) is
+    below, or whose version cannot be read. The note says what is off and why; ops of one floor share it."""
+    t = guard.transport_of(profile, transport)
+    floors: dict[str, list[str]] = {}
+    for op, spec in ((t or {}).get("ops") or {}).items():
+        if "min_version" in spec:
+            floors.setdefault(spec["min_version"], []).append(op)
+    seen = parse_gh_version(version_text)
+    out: dict[str, str] = {}
+    for floor, ops in floors.items():
+        if seen is not None and seen >= parse_floor(floor):
+            continue
+        names = " and ".join(ops) if len(ops) < 3 else ", ".join(ops[:-1]) + " and " + ops[-1]
+        are = "it is" if len(ops) == 1 else "both are" if len(ops) == 2 else "all are"
+        if seen is None:
+            note = (f"gh version could not be read (`gh --version` failed or printed an unknown form): {names} "
+                    f"(minimum {floor}) {'is' if len(ops) == 1 else 'are'} off for this run")
+        else:
+            note = f"gh {'.'.join(map(str, seen))} is older than {floor}, the minimum for {names}: {are} off for this run"
+        out.update({op: note for op in ops})
+    return out
+
+
 # The one read that lists an issue's label history for a revert: a paged GET of the issue events, as a gh api form.
 LABEL_EVENTS_FORM = {"method": "GET", "path": "repos/{owner}/{repo}/issues/{item}/events", "paginate": True}
 
@@ -190,6 +233,8 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
             if op == "label_events" and not (t["name"] == "gh" and kinds == ["api"] and spec["api"] == LABEL_EVENTS_FORM):
                 errors.append(f"{here}: label_events is exactly the gh api form {LABEL_EVENTS_FORM}")
                 continue
+            if "min_version" in spec and (t["name"] != "gh" or parse_floor(spec["min_version"]) is None):
+                errors.append(f"{here}: min_version is a gh version of three numbers (2.94.0) on a gh op")
             if "paginate" in spec.get("api", {}) and not isinstance(spec["api"]["paginate"], bool):
                 errors.append(f"{here}: paginate is true or false")
             if len(kinds) != 1 or kinds[0] not in expected:

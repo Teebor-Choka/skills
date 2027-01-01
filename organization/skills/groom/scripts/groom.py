@@ -215,6 +215,7 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
             mode=r["mode"], run_id=r["run_id"], manifest=manifest, profile=profile, transport=r["transport"],
             workspace=Path(r["workspace"]), state_dir=None, scope=tuple(r["scope"]), server=r["server"],
             self_check_ok=r["self_check_ok"], now=r["now"], groom_author=r["groom_author"], gh_path=r["gh_path"],
+            unsupported_ops=dict(r.get("unsupported_ops") or {}),  # absent in a session an older version saved
             steps=list(state["steps"]), decisions=[_decision_in(d) for d in state["decisions"]],
             warnings=list(state["warnings"]))
     except Refused:
@@ -238,7 +239,8 @@ def _state_of(run: session.Run, *, summary: Mapping[str, Any] | None, last_apply
                 "workspace": str(run.workspace.resolve()),
                 "transport": run.transport, "server": run.server, "scope": list(run.scope),
                 "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author,
-                "gh_path": run.gh_path, "session_id": run.state.get("session_id")},
+                "gh_path": run.gh_path, "unsupported_ops": dict(run.unsupported_ops),
+                "session_id": run.state.get("session_id")},
         "steps": list(run.steps), "warnings": list(dict.fromkeys(run.warnings)),
         "items": run.state["items"], "analysis": analysis,
         "decisions": [_decision_out(d) for d in run.decisions],

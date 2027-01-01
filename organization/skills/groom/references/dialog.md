@@ -52,6 +52,10 @@ none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` i
 comments as. `--now` fixes the clock of the quality checks. `start --write` passes the agent session id
 from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the manifest even for a `gh` run
 (the hook gates that server's tools too).
+On a `gh` run `start` also reads `gh --version`: below an op's `min_version` in the profile (for GitHub, 2.94.0 for
+`set_parent` and `clear_parent`), or when it cannot be read, those ops are off for the run. A warning names the version,
+the clusters list the orphans with a note to move them by hand instead of proposing a move, and the rest of the run is
+unchanged.
 
 The session that ran `start` owns the run: it records `CLAUDE_CODE_SESSION_ID`, and every later command
 from another session is refused with one line. A run started without a session id has no owner and is

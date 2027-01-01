@@ -1157,7 +1157,7 @@ def test_the_shipped_gh_parent_forms_are_enabled_and_the_file_says_what_ran_and_
     assert "unverified" not in gh_ops["set_parent"] and "unverified" not in gh_ops["clear_parent"]
     text = " ".join(PROFILE_PATH.read_text(encoding="utf-8").split())
     assert "REPLACES it silently" in text and "scratch repo with gh 2.106.1" in text  # what was seen
-    assert "NOT tested: a cross-repo URL, and the first gh version with the flag" in text  # INV-13: what was not
+    assert "Not tested, and never sent: a cross-repo URL" in text and "needs gh 2.94.0" in text  # INV-13: what was not
     assert "NOT run against a live repo" not in text and "is unconfirmed" not in text  # no stale claim
     assert guard.transport_of(pf.load_profile(PROFILE_PATH), "mcp")["ops"]["set_parent"]["unverified"] is True
 

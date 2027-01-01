@@ -132,6 +132,11 @@
         "api": { "$ref": "#/definitions/api_form" },
         "paging": { "$ref": "#/definitions/paging" },
         "unverified": { "type": "boolean" },
+        "min_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "x-hint": "the first gh version with the op's flag (gh transport only); `start` turns the op off for a run below it, or when gh --version cannot be read"
+        },
         "sequence": {
           "type": "array",
           "minItems": 2,

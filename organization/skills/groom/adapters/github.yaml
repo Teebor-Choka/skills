@@ -305,12 +305,16 @@ transports:
           ]
       # Run on a scratch repo with gh 2.106.1 (references/adapters-github-linear.md): it sets the parent of an
       # item that has none; on an item that already has a parent it REPLACES it silently, with no error; a same-repo
-      # issue URL is accepted as the value. NOT tested: a cross-repo URL, and the first gh version with the flag.
+      # issue URL is accepted as the value. Not tested, and never sent: a cross-repo URL (a move stays in one scope). The
+# flag needs gh 2.94.0 (`min_version` below).
       # It names the child by number, which the guard binds. The guard binds {parent} to item_pattern, like {item}:
       # a bare issue number, never a URL. Groom proposes it for an item with no parent; an `edit` answer or a revert
       # can also send it for an item that has one, which replaces the parent: the summary says `REPLACES parent X`
       # and the move is approved per item, never by a cluster approval.
+      # min_version: the first gh release with issue parents (Issues 2.0 support, cli/cli#13057, 2026-06-10). Below it
+      # the flag is an unknown-flag error in the middle of an apply, so `start` turns the op off for the run.
       set_parent:
+        min_version: "2.94.0"
         argv:
           [
             gh,
@@ -327,6 +331,7 @@ transports:
       # one of the two `--remove-*` flags the profile allows (tracker_profile.py accepts the exact gh argv form only; the
       # guard denies it on the agent's own call and allows it on the session executor, a revert's channel).
       clear_parent:
+        min_version: "2.94.0"
         argv:
           [gh, issue, edit, "{item}", --repo, "{owner}/{repo}", --remove-parent]
       # Only a revert makes this: it undoes a label this run's change records show groom added, and only while the

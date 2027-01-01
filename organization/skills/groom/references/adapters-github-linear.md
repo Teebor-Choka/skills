@@ -43,7 +43,16 @@ enabled. It ran against a scratch repo with gh 2.106.1, and this is what was see
 - A same-repo issue URL is accepted as the value.
 - `--remove-parent` removes the parent. Repeating it when none is set is a harmless no-op.
 
-Not tested: what a cross-repo URL does, and the first gh version that has the flag. Groom proposes `--parent` for
+Version floor: the flags first ship in gh 2.94.0 (Issues 2.0 support, cli/cli#13057, released 2026-06-10), so the
+profile sets `min_version: 2.94.0` on `set_parent` and `clear_parent`. `start` reads `gh --version`; below the floor,
+or when the version cannot be read (`gh --version` fails, or prints a form other than `gh version X.Y.Z`, a
+pre-release included), both ops are off for the run with a warning that names the version and the floor, cluster
+planning proposes no move and lists the orphans to move by hand, an `edit` answer for either is refused, and a
+hand-built move or clear is denied before gh runs. The run goes on with every other op. Only 2.106.1 was tested: the
+flag behaviour above is what that version did, and an equal or newer version is assumed to match. The only `--parent`
+value groom ever sends is a bare issue number of the item's own repo, so the cross-repo `--parent` URL form is
+intentionally unused and untested: a move stays inside one tracker scope (`clusters.OTHER_SCOPE_NOTE`), and an epic in
+another repo is never proposed as a parent. Groom proposes `--parent` for
 an orphan (an item with no parent); an `edit` answer or a revert can also send it for an item that has one,
 which replaces the parent, so such a move is shown as `REPLACES parent X` in the summary and approved per item,
 never by a cluster approval (the revert that restores the old parent is one). The `{parent}` value is bound to
@@ -67,8 +76,16 @@ tests accepts it. MCP has no such form (and Linear and Kaneo none): there the re
 Every form carries `--repo {owner}/{repo}` and none carries `--state`. `list` returns open issues only
 (gh's default; `--state all` is a forbidden field), newest first, paged by growing `--limit`.
 `--add-label` only adds. `--remove-label` is allowed only in the revert-only `remove_label` form (above). Not allowed:
-every other `--remove-*` (assignee, milestone, project, reviewer), `issue close`, `delete`, `transfer`, `lock`, `pin`, `reopen`, `pr merge`, `pr close`, `gh api`. The
+every other `--remove-*` (assignee, milestone, project, reviewer), `issue close`, `delete`, `transfer`, `lock`, `pin`, `reopen`, `pr merge`, `pr close`, and every `gh api` call but the one read below. The
 `deny` list repeats the destructive forms for the permission deny rules.
+
+`label_events` (gh only) is `gh api -X GET repos/{owner}/{repo}/issues/{item}/events --paginate`, the one `gh api` form
+in the profile. It is a read of the item's event history, used by `revert` before it removes a label: the label is
+removed only when the last event for it is a `labeled` one inside the run's apply window (`revert.LABEL_WINDOW_TOLERANCE`,
+120 seconds each side). GitHub's events carry no way to tell groom from a person (both use the same login), so the test
+is time, not actor. It was not run against a live repo: the fake `gh` of the tests prints events in the documented shape
+(`event`, `created_at`, `label.name`), one JSON array per page as `--paginate` does. MCP has no such read: a revert
+through MCP is a suggestion anyway.
 
 ## Linear, `mcp`
 
@@ -130,7 +147,8 @@ connector's instructions and memory of the GitHub server's documented tools.
   `user.login` or `user.name` (assumed field names, from the stubs).
 - Closed: `gh` `--parent` and `--remove-parent` ran on a scratch repo with gh 2.106.1 (above): an existing parent is
   replaced silently, so a move onto an item that has a parent is shown as `REPLACES parent X` and approved per item.
-  Still open: a cross-repo URL value, and the first gh version with the flag. MCP `set_parent` stays unverified.
+  The first gh version with the flag is 2.94.0 (the profile's `min_version`); a cross-repo URL value is never sent.
+  MCP `set_parent` stays unverified.
 - `gh`: `--remove-label` (`remove_label`) has not run against a live repo.
 - Guard, for blocks 3 and 8: bind a child id to the issue number (above).
 - Neither tracker returns a top-level `version`, so no template has `{version}`: MCP writes get no
