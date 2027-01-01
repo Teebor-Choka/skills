@@ -264,3 +264,90 @@ def test_a_session_of_a_new_enough_gh_keeps_the_list_empty(capsys, gh):
     start(capsys)
     assert json.loads(groom._session_path().read_text(encoding="utf-8"))["run"]["unsupported_ops"] == {}
     cli(capsys, "finish")
+
+
+# ---- a session saved before the check existed ----------------------------------------------------------------------
+
+
+def as_saved_by_8_9_1() -> None:
+    """Take `unsupported_ops` out of the saved run, as a session an older version wrote has none, and sign it again."""
+    state = groom._load()
+    state["run"].pop("unsupported_ops")
+    state.pop("digest")
+    groom._save(state)
+
+
+def saved_ops():
+    return json.loads(groom._session_path().read_text(encoding="utf-8"))["run"].get("unsupported_ops", "absent")
+
+
+def move_ready_session(capsys, gh):
+    a, b, epic = epic_and_orphans(capsys, gh)
+    (moves,) = by_type(start(capsys, "--write"), "orphans")
+    assert moves["proposals"] == 2
+    as_saved_by_8_9_1()
+    assert saved_ops() == "absent"
+    assert cli(capsys, "decide", moves["n"], "accept")[0] == 0
+    return a, b, epic, cli_json(capsys, "summary")[1]["hash"]
+
+
+def test_a_session_from_before_the_check_is_checked_at_apply_and_a_gh_below_the_floor_denies_the_moves(capsys, gh):
+    a, b, epic, digest = move_ready_session(capsys, gh)
+    gh.set_version(gh_text("2.80.1"))
+    code, out, err = cli(capsys, "apply", "--approve", digest)
+    assert code == 0, err
+    assert "2 denied" in out and "[unsupported]" in out
+    assert not [c for c in gh.calls() if "--parent" in c]
+    assert gh.issue(a)["parent"] is None
+    assert sorted(saved_ops()) == PARENT_OPS  # kept: the next command does not ask again
+    cli(capsys, "finish")
+
+
+def test_a_session_from_before_the_check_applies_the_moves_when_gh_is_new_enough(capsys, gh):
+    a, b, epic, digest = move_ready_session(capsys, gh)
+    code, out, err = cli(capsys, "apply", "--approve", digest)
+    assert code == 0, err
+    assert "2 applied" in out and gh.issue(a)["parent"] == {"number": int(epic)}
+    assert saved_ops() == {}  # the check ran and passed
+    cli(capsys, "finish")
+
+
+def test_a_session_from_before_the_check_with_an_unreadable_version_denies_the_moves(capsys, gh):
+    a, b, epic, digest = move_ready_session(capsys, gh)
+    gh.set_version("FAIL")
+    code, out, err = cli(capsys, "apply", "--approve", digest)
+    assert code == 0, err
+    assert "2 denied" in out and not [c for c in gh.calls() if "--parent" in c]
+    cli(capsys, "finish")
+
+
+def test_a_session_from_before_the_check_is_checked_at_revert_too(capsys, gh):
+    a, b, epic = epic_and_orphans(capsys, gh)
+    (moves,) = by_type(start(capsys, "--write"), "orphans")
+    assert cli(capsys, "decide", moves["n"], "accept")[0] == 0
+    assert cli(capsys, "apply", "--approve", cli_json(capsys, "summary")[1]["hash"])[0] == 0
+    run_id = json.loads(groom._session_path().read_text(encoding="utf-8"))["run"]["run_id"]
+    assert cli(capsys, "finish")[0] == 0
+    start(capsys, "--write")
+    as_saved_by_8_9_1()
+    gh.set_version(gh_text("2.80.1"))
+    assert cli(capsys, "revert", run_id)[0] == 0
+    assert sorted(saved_ops()) == PARENT_OPS
+    code, out, err = cli(capsys, "apply", "--approve", cli_json(capsys, "summary")[1]["hash"])
+    assert code == 0, err
+    assert "denied" in out and "[unsupported]" in out
+    assert gh.issue(a)["parent"] == {"number": int(epic)}  # nothing was cleared
+    cli(capsys, "finish")
+
+
+def test_an_explicit_empty_list_means_the_check_passed_and_is_not_redone(capsys, gh):
+    a, b, epic = epic_and_orphans(capsys, gh)
+    (moves,) = by_type(start(capsys, "--write"), "orphans")
+    assert saved_ops() == {}
+    asked = len(versions_asked(gh))
+    gh.set_version(gh_text("2.80.1"))  # gh changed after start: the run keeps the answer it got
+    assert cli(capsys, "decide", moves["n"], "accept")[0] == 0
+    code, out, err = cli(capsys, "apply", "--approve", cli_json(capsys, "summary")[1]["hash"])
+    assert code == 0, err
+    assert "2 applied" in out and len(versions_asked(gh)) == asked
+    cli(capsys, "finish")

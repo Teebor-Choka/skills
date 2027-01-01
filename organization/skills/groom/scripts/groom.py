@@ -224,6 +224,8 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
         raise Refused(CORRUPT) from None
     run.state.update(items=dict(state["items"]), analysis=analysis, decision_seq=state["decision_seq"],
                      collect=state["collect"], session_id=r["session_id"])
+    if "unsupported_ops" not in r:
+        run.state["floor_unchecked"] = True  # a session an older version saved: see `_floor_check`
     if state["summary"]:
         run.state["summary"] = list(state["summary"]["ids"])
     return run
@@ -239,8 +241,8 @@ def _state_of(run: session.Run, *, summary: Mapping[str, Any] | None, last_apply
                 "workspace": str(run.workspace.resolve()),
                 "transport": run.transport, "server": run.server, "scope": list(run.scope),
                 "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author,
-                "gh_path": run.gh_path, "unsupported_ops": dict(run.unsupported_ops),
-                "session_id": run.state.get("session_id")},
+                "gh_path": run.gh_path, "session_id": run.state.get("session_id"),
+                **({} if run.state.get("floor_unchecked") else {"unsupported_ops": dict(run.unsupported_ops)})},
         "steps": list(run.steps), "warnings": list(dict.fromkeys(run.warnings)),
         "items": run.state["items"], "analysis": analysis,
         "decisions": [_decision_out(d) for d in run.decisions],
@@ -278,6 +280,18 @@ def _open() -> tuple[dict[str, Any], session.Run]:
     r = state["run"]
     _check_owner(r.get("run_id"), r.get("session_id"))
     return state, _run_from(state)
+
+
+def _floor_check(run: session.Run) -> None:
+    """A session saved before the gh version check existed has no `unsupported_ops` key (`_run_from` marks the run
+    `floor_unchecked`, and `_state_of` keeps the key absent until it is answered, whatever command saves the state in
+    between): ask `gh --version` now, before the first command that can send a parent op, and keep the answer. An
+    explicit empty list means the check ran at `start` and passed: it is not asked again."""
+    if not run.state.pop("floor_unchecked", False) or run.transport != "gh":
+        return
+    found = tracker_profile.floor_unsupported(run.profile, "gh", session.gh_version_text(run.gh_path))
+    run.unsupported_ops.update(found)
+    run.warnings.extend(dict.fromkeys(found.values()))
 
 
 def _keep_lock(run: session.Run) -> None:
@@ -535,6 +549,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
     if not hmac.compare_digest(str(args.approve), current):
         raise Refused("the approval hash does not match the summary shown; nothing applied")
     _keep_lock(run)
+    _floor_check(run)
     execute = session.GhExecutor(run)
     try:
         result = session.apply_decisions(run, run.decisions, execute)
@@ -586,6 +601,7 @@ def cmd_status(args: argparse.Namespace) -> None:
 def cmd_revert(args: argparse.Namespace) -> None:
     state, run = _open()
     _keep_lock(run)
+    _floor_check(run)
     if len(run.scope) != 1:
         raise Refused("revert takes a run with one scope entry; item keys mean nothing across repos")
     try:
