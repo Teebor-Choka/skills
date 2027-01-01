@@ -24,6 +24,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -125,9 +126,15 @@ def _flags(args: list[str]) -> dict[str, str] | None:
     return out
 
 
+def is_events_read(argv: list[str]) -> bool:
+    """The label history read of a revert: a paged GET of one issue's events."""
+    return (len(argv) == 5 and argv[:3] == ["api", "-X", "GET"] and argv[4] == "--paginate"
+            and re.fullmatch(r"repos/[^/]+/[^/]+/issues/[0-9]+/events", argv[3]) is not None)
+
+
 def gh_argv_ok(argv: list[str]) -> bool:
     """The gh forms groom may run, argv without the leading `gh`."""
-    if argv in (["auth", "status"], ["api", "user", "--jq", ".login"]):
+    if argv in (["auth", "status"], ["--version"], ["api", "user", "--jq", ".login"]) or is_events_read(argv):
         return True
     if argv[:1] != ["issue"] or len(argv) < 2:
         return False
@@ -749,7 +756,8 @@ def open_count(doc: dict) -> int:
 
 
 def write_argv(fake_gh: tl.FakeGh) -> list[list[str]]:
-    return [a for a in fake_gh.calls() if a[:2] not in (["issue", "list"], ["issue", "view"], ["api", "user"])]
+    return [a for a in fake_gh.calls() if a[:2] not in (["issue", "list"], ["issue", "view"], ["api", "user"])
+            and not is_events_read(a)]
 
 
 def test_AC5_read_only_cli_run_on_the_large_fixture_sends_only_list_and_view(capsys, tmp_path, monkeypatch, org):

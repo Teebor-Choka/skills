@@ -67,8 +67,9 @@ is the inverse of a move that gave an orphan its first parent, made by `revert` 
 `remove_label` (gh only) is `gh issue edit {item} --repo {owner}/{repo} --remove-label {label}`. It is the
 inverse of an `add_label`, made by `revert` alone and confined as `clear_parent` is (no cluster, no `edit`
 answer, the guard denies it on the agent's own call). It removes only a label the run's local log shows groom
-added, only while the item still carries it, only if the label is a plain name, and only with a per-item
-approval; the engine checks the log again at apply. It was not run against a live repo: the fake `gh` of the
+added, only while the item still carries it, only when the item's event history (`label_events`, below) shows
+groom's add as the last change to the label, only if the label is a plain name, and only with a per-item approval;
+the engine checks the log again at apply (not the history: a change between the plan and the approval is not seen). It was not run against a live repo: the fake `gh` of the
 tests accepts it. MCP has no such form (and Linear and Kaneo none): there the revert is a suggestion.
 
 ## GitHub, `gh`

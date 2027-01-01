@@ -80,8 +80,8 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
   repo from the working directory, and a second repo flag would override it. `deny` lists command prefixes such as
   `issue close` for the deny rules. `api` methods are `GET`, `POST`, `PATCH`, `PUT`; `DELETE` cannot
   be declared. `api` fields are sent raw (`-f`); a literal field value must match exactly. An `api` form may set
-`paginate: true`, which sends `--paginate` (gh prints every page, one JSON array after the other); the guard accepts
-that bare flag once, on a form that names it, and no other gh flag on an `api` call.
+  `paginate: true`, which sends `--paginate` (gh prints every page, one JSON array after the other); the guard accepts
+  that bare flag once, on a form that names it, and no other gh flag on an `api` call.
 
 An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `paging` (list_items only:
 `style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified`, `structured` and, on a gh
