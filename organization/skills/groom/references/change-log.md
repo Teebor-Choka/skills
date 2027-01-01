@@ -184,18 +184,22 @@ one summary hash, as for any revert move), through GitHub `gh issue edit --remov
 carries is noted as already gone and sent nothing. Before it plans a removal the revert reads the item's event
 history (`label_events`, the gh `api` GET of `repos/{owner}/{repo}/issues/{item}/events`, every page) and removes the
 label only when the LAST event for it (names matched trimmed and casefolded, as GitHub does) is a `labeled` event
-inside the run's apply window for that change: from the earliest to the latest time the log gives it (the record's
-stamp, which is the start of its apply batch, and its `pending` and `applied` lines, which are stamped as the write
-happened), widened by `revert.LABEL_WINDOW_TOLERANCE` (120 seconds) each side. GitHub's events carry no way to tell
-groom from a person (both use the same login), so the test is time, not actor. A later `labeled` (a person put it
-back), an `unlabeled` last, no event for it, or a history that cannot be read or parsed (a failed read, a reply that
-is not JSON arrays, a label event without a name or a readable time, a secret-shaped name, or no `label_events` op
-on the run's transport) plans no removal: the label goes to `manual` with the reason `label was changed after groom
-added it; left as is` (`label history could not be read; left as is` when unreadable). An older run's `labeled`
-event before the window does not count as this run's. A person who re-labels within the tolerance of groom's write
-cannot be told apart and is treated as groom. The log lines are stamped as each write happens, so a long batch
-keeps its window; an event outside it is left as is, the safe side. The engine's
-own apply-time checks (below) do not read the history again: a change between the plan and the approval is not seen.
+inside the run's apply window for that change: from the record's stamp (the start of its apply batch) to the
+change's first `pending` line (when its write started), widened by `revert.LABEL_WINDOW_TOLERANCE` (120 seconds) each
+side. No `applied` line bounds it: a resumed apply or a reconcile of a later run stamps one days later. Without a
+`pending` line the record stamp stands alone. GitHub's events carry no way to tell groom from a person (both use the
+same login), so the test is time, not actor. Nothing is planned, and the label goes to `manual` with a reason that
+names what was found, when: a removal since, or a `labeled` at another time in a log that stamps the write (`label was
+changed after groom added it; left as is`); no event for the label at all (`no label event found for it; left as
+is`); a `labeled` after the window, no removal, in a log stamped at the batch start (`label time cannot be checked
+against a log stamped at batch start; left as is`: a log of 8.9.1 or earlier, where a write three minutes into a batch
+looks late and nothing says anyone changed it); a history that cannot be read or parsed (a failed read, a reply that is
+not JSON arrays, a label event without a name or a readable time, a secret-shaped name, or no `label_events` op on the
+run's transport: `label history could not be read; left as is`). An older run's `labeled` event before the window does
+not count as this run's. A person who re-labels within the tolerance of groom's write cannot be told apart and is
+treated as groom. The log lines are stamped as each write happens, so a long batch keeps its window per change. The
+engine's own apply-time checks (below) do not read the history again: a change between the plan and the approval is
+not seen.
 A label an earlier revert already removed is noted as already
 reverted and left alone, so whoever put it back is not undone twice. A label that is not a plain name, every label
 when the log is gone (a comment is not proof of what groom added), and every label when the source run's guard

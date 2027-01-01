@@ -32,6 +32,8 @@ T0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 LABEL = "groom-reviewed"
 TOL = revert.LABEL_WINDOW_TOLERANCE
 CHANGED = "label was changed after groom added it; left as is"
+NO_EVENT = "no label event found for it; left as is"
+UNVERIFIED = "label time cannot be checked against a log stamped at batch start; left as is"
 
 
 def iso(dt: datetime) -> str:
@@ -42,13 +44,17 @@ def ev(kind: str, seconds: float, label: str = LABEL) -> dict:
     return {"event": kind, "label": label, "at": iso(T0 + timedelta(seconds=seconds))}
 
 
-def log_apply(sd, *, at: datetime = T0, event_at: datetime | None = None, label: str = LABEL, item: str = "24",
-              run: str = "run-a", proposal: str = "p-0123456789abcdef") -> None:
-    """The local log of run `run` applying `add_label` at `at` (the record's stamp) and the event lines at `event_at`."""
+def log_apply(sd, *, at: datetime = T0, pending_at: datetime | None = None, applied_at: datetime | None = None,
+              label: str = LABEL, item: str = "24", run: str = "run-a", proposal: str = "p-0123456789abcdef") -> None:
+    """The local log of run `run` applying `add_label`: the record is stamped `at` (the batch start), the `pending`
+    line `pending_at` (the write start; default 2 s after `at`, as a run that stamps log lines at write time leaves
+    it) and the `applied` line `applied_at` (default the pending time). `pending_at=at` is the shape a run before
+    8.9.2 left, with every line stamped at the batch start."""
     rec = {"proposal": proposal, "run_id": run, "item": item, "op": "add_label", "field": "labels", "before": None,
            "after": label, "tier": "additive", "decision_id": "d1", "at": iso(at)}
-    for kind in ("pending", "applied"):
-        changelog.append(run, kind, rec, at=iso(event_at or at), state_dir=sd)
+    pending = pending_at or at + timedelta(seconds=2)
+    changelog.append(run, "pending", rec, at=iso(pending), state_dir=sd)
+    changelog.append(run, "applied", rec, at=iso(applied_at or pending), state_dir=sd)
 
 
 class Reader:
@@ -98,7 +104,7 @@ def test_a_label_still_groom_s_is_removed(sd):
     assert removals(p) == [("24", "remove_label", LABEL)] and manual_labels(p) == [] and rd.calls == ["24"]
 
 
-@pytest.mark.parametrize("offset, planned", [(-TOL, True), (-TOL - 1, False), (0, True), (TOL, True), (TOL + 1, False)])
+@pytest.mark.parametrize("offset, planned", [(-TOL, True), (-TOL - 1, False), (0, True), (TOL + 2, True), (TOL + 3, False)])
 def test_the_window_is_the_apply_time_plus_or_minus_the_tolerance(sd, offset, planned):
     log_apply(sd)
     p, _ = plan(sd, [ev("labeled", offset)])
@@ -106,11 +112,74 @@ def test_the_window_is_the_apply_time_plus_or_minus_the_tolerance(sd, offset, pl
     assert [m["reason"] for m in manual_labels(p)] == ([] if planned else [CHANGED])
 
 
-def test_a_long_batch_widens_the_window_to_the_last_log_line_of_the_change(sd):
-    """The record is stamped at the batch start; the log lines are stamped as the write happens."""
-    log_apply(sd, at=T0, event_at=T0 + timedelta(seconds=300))
+def test_a_long_batch_still_works_because_each_change_s_own_pending_line_is_its_write_time(sd):
+    """The record keeps the batch start, but the `pending` line of a change is stamped when its write starts, so the
+    window of a change late in a long batch is anchored there (batch start to write start, plus the tolerance). Only
+    the first `pending` line bounds it: a late `applied` line (a resumed apply, a reconcile from a later run) is
+    stamped when that happened and widens nothing."""
+    log_apply(sd, at=T0, pending_at=T0 + timedelta(seconds=300))
     assert removals(plan(sd, [ev("labeled", 340)])[0]) == [("24", "remove_label", LABEL)]
+    assert removals(plan(sd, [ev("labeled", 300 + TOL)])[0]) == [("24", "remove_label", LABEL)]  # the edge: pending + tolerance
     assert plan(sd, [ev("labeled", 300 + TOL + 1)])[0].proposals == []
+
+
+def test_a_late_applied_line_does_not_stretch_the_window_over_a_person_s_relabel(sd):
+    """A resumed apply or a reconcile stamps an `applied` line days later; a person's unlabel and relabel inside that
+    stretch must not read as groom's add."""
+    rec_at = datetime(2026, 12, 1, 9, 59, 58, tzinfo=timezone.utc)
+    log_apply(sd, at=rec_at, pending_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc),
+              applied_at=datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc))
+    history = [{"event": "labeled", "label": LABEL, "at": "2026-12-01T10:00:01Z"},
+               {"event": "unlabeled", "label": LABEL, "at": "2026-12-02T08:00:00Z"},
+               {"event": "labeled", "label": LABEL, "at": "2026-12-02T12:00:00Z"}]
+    p, _ = plan(sd, history)
+    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [CHANGED]
+    assert removals(plan(sd, history[:1])[0]) == [("24", "remove_label", LABEL)]  # groom's own add still is
+
+
+def test_the_same_scenario_with_every_line_stamped_at_the_batch_start_is_also_left_as_is(sd):
+    t = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    log_apply(sd, at=t, pending_at=t, applied_at=datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone.utc))
+    p, _ = plan(sd, [{"event": "labeled", "label": LABEL, "at": "2026-12-01T10:00:01Z"},
+                     {"event": "unlabeled", "label": LABEL, "at": "2026-12-02T08:00:00Z"},
+                     {"event": "labeled", "label": LABEL, "at": "2026-12-02T12:00:00Z"}])
+    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [CHANGED]
+
+
+def test_a_log_with_no_pending_line_is_windowed_by_the_record_stamp_alone(sd):
+    rec = {"proposal": "p-0123456789abcdef", "run_id": "run-a", "item": "24", "op": "add_label", "field": "labels",
+           "before": None, "after": LABEL, "tier": "additive", "decision_id": "d1", "at": iso(T0)}
+    changelog.append("run-a", "applied", rec, at=iso(T0 + timedelta(days=2)), state_dir=sd)
+    assert removals(plan(sd, [ev("labeled", 5)])[0]) == [("24", "remove_label", LABEL)]
+    assert plan(sd, [ev("labeled", TOL + 1)])[0].proposals == []
+
+
+# ---- the reason names what was found -------------------------------------------------------------------------------
+
+
+def test_no_event_at_all_for_the_label_is_not_reported_as_a_change(sd):
+    log_apply(sd)
+    for events in ([], [ev("labeled", 3, "another-label")]):
+        p, _ = plan(sd, events)
+        assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [NO_EVENT]
+
+
+def test_a_write_after_the_window_in_a_log_stamped_at_batch_start_is_unverifiable_not_a_change(sd):
+    """Before 8.9.2 every log line carried the batch start: a label written 3 minutes into a batch looks late, and
+    nothing says anyone changed it."""
+    log_apply(sd, pending_at=T0)
+    p, _ = plan(sd, [ev("labeled", 180)])
+    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [UNVERIFIED]
+    p, _ = plan(sd, [ev("labeled", 3), ev("unlabeled", 400), ev("labeled", 500)])  # a removal is a change in any log
+    assert [m["reason"] for m in manual_labels(p)] == [CHANGED]
+    p, _ = plan(sd, [ev("labeled", 3), ev("unlabeled", 30)])
+    assert [m["reason"] for m in manual_labels(p)] == [CHANGED]
+
+
+def test_a_late_label_in_a_log_stamped_at_the_write_is_a_change(sd):
+    log_apply(sd)
+    p, _ = plan(sd, [ev("labeled", 3600)])
+    assert [m["reason"] for m in manual_labels(p)] == [CHANGED]
 
 
 def test_a_label_removed_and_added_again_later_is_left_as_is(sd):
@@ -135,9 +204,9 @@ def test_an_unlabeled_last_event_is_left_as_is(sd):
 def test_no_event_for_the_label_is_left_as_is(sd):
     log_apply(sd)
     p, _ = plan(sd, [ev("labeled", 3, "another-label")])
-    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [CHANGED]
+    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [NO_EVENT]
     p, _ = plan(sd, [])
-    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [CHANGED]
+    assert p.proposals == [] and [m["reason"] for m in manual_labels(p)] == [NO_EVENT]
 
 
 def test_an_older_runs_labeled_event_before_the_window_is_not_this_runs(sd):

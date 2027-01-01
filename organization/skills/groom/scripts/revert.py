@@ -43,6 +43,8 @@ NO_LOG_RECORD = "block without a log record"
 LABEL_WINDOW_TOLERANCE = 120
 LABEL_CHANGED = "label was changed after groom added it; left as is"
 LABEL_UNREADABLE = "label history could not be read; left as is"
+LABEL_NO_EVENT = "no label event found for it; left as is"
+LABEL_UNVERIFIED = "label time cannot be checked against a log stamped at batch start; left as is"
 
 
 class RevertError(RuntimeError):
@@ -163,33 +165,40 @@ def _from_comment(key: str, item: Mapping[str, Any], blocks: list, authors: set[
     return records, ""
 
 
-def _window(run_id: str, proposal: Any, state_dir) -> tuple[Any, Any] | None:
-    """The span the run's log gives one applied change: the record's stamp (the start of its apply batch) and the
-    `pending` and `applied` lines (stamped as the write happened), widened by the tolerance. None when the log
-    holds no readable time for it."""
+def _window(run_id: str, proposal: Any, state_dir) -> tuple[Any, Any, bool] | None:
+    """`(start, end, write_stamped)` for one applied change, or None when the log holds no readable time for it.
+    The span is the record's stamp (the start of its apply batch) and the FIRST `pending` line of the change (when
+    its write started), widened by the tolerance each side; no `applied` line bounds it, because a resumed apply or a
+    reconcile of a later run stamps one days later. Without a `pending` line the record stamp stands alone.
+    `write_stamped` is False when the pending line carries the batch stamp too (a log of 8.9.1 or earlier, or a write
+    in the same second), so the time of the write itself is not known."""
     try:
         events = changelog.read_log(run_id, state_dir=state_dir)
     except (changelog.ChangeLogError, OSError):
         return None
-    times = [t for e in events if e.get("event") in ("pending", "applied") and e["record"].get("proposal") == proposal
-             for t in (e.get("at"), e["record"].get("at"))]
-    try:
-        stamps = [nodes.parse_timestamp(t) for t in times]
-    except (ValueError, TypeError, IndexError):
+    mine = [e for e in events if e.get("event") in ("pending", "applied") and e["record"].get("proposal") == proposal]
+    first = next((e for e in mine if e["event"] == "pending"), None)
+    source = first or next(iter(mine), None)
+    if source is None:
         return None
-    if not stamps:
+    try:
+        batch = nodes.parse_timestamp(source["record"].get("at"))
+        wrote = nodes.parse_timestamp(first["at"]) if first else batch
+    except (ValueError, TypeError, IndexError, KeyError):
         return None
     slack = timedelta(seconds=LABEL_WINDOW_TOLERANCE)
-    return min(stamps) - slack, max(stamps) + slack
+    return min(batch, wrote) - slack, max(batch, wrote) + slack, wrote != batch
 
 
 def _same_label(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()  # GitHub label names are case-insensitive
 
 
-def _label_kept(events: Any, label: str, window: tuple[Any, Any] | None) -> str | None:
+def _label_kept(events: Any, label: str, window: tuple[Any, Any, bool] | None) -> str | None:
     """Why groom's label is left alone (the manual reason), or None when it may be removed: the last event for
-    `label` in `events` is a `labeled` one inside `window`. `events`: `[{event, label, at}]`, in any order."""
+    `label` in `events` is a `labeled` one inside `window`. `events`: `[{event, label, at}]`, in any order. The reason
+    names what was found: no event, a removal or a late label in a log that stamps the write (a change), or a late
+    label in a log stamped at batch start with no removal (nothing says anyone changed it: unverifiable)."""
     if not isinstance(events, list) or window is None:
         return LABEL_UNREADABLE
     mine = []
@@ -204,9 +213,13 @@ def _label_kept(events: Any, label: str, window: tuple[Any, Any] | None) -> str 
         if _same_label(e["label"], label):
             mine.append((at, n, e["event"]))
     if not mine:
-        return LABEL_CHANGED
+        return LABEL_NO_EVENT
     at, _, kind = max(mine)
-    return None if kind == "labeled" and window[0] <= at <= window[1] else LABEL_CHANGED
+    if kind == "labeled" and window[0] <= at <= window[1]:
+        return None
+    if kind == "unlabeled" or any(k == "unlabeled" and t >= window[0] for t, _, k in mine) or window[2] or at < window[0]:
+        return LABEL_CHANGED  # taken off since, before the apply began, or the log stamps the write and it is not there
+    return LABEL_UNVERIFIED
 
 
 def _plan_label_removals(run_id: str, key: str, item: Mapping[str, Any], records: list[Mapping[str, Any]],
