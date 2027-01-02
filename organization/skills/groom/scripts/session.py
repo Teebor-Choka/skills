@@ -355,7 +355,7 @@ def _activity(value: Any) -> str | None:
         nodes.parse_timestamp(value)
     except ValueError:
         return None
-    return value
+    return value[:-1] + "Z" if value.endswith("z") else value  # `checks` reads only an uppercase Z
 
 
 def _first(obj: Any, paths: Sequence[str]) -> Any:
@@ -750,7 +750,8 @@ class KaneoConnector:
     list row defers its description. Each call is planned once per run: a reply is looked up by its call.
     Closed means the column's `isFinal`; an archived or planned task is kept as closed (UNVERIFIED meaning:
     groom proposes nothing on it). `labels` is None when not every related page was read (a partial list would
-    feed a wrong replace), `activity` None (no update time exists), the parent the one `subtask` source, none
+    feed a wrong replace), `activity` the newest comment time (groom's own left out), else the creation floor, else None
+    (no update time exists), the parent the one `subtask` source, none
     when there are several (the item keeps them all in `parents`; a warning names it). Raises ReplyUnusable or
     NormalizationError for an unusable reply."""
 
@@ -951,7 +952,9 @@ class KaneoConnector:
                     item["comments"] = parse_kaneo_comments(t["comments"])
                     seen = [at for at in (_activity(c.get("at")) for c in item["comments"]) if at]
                     if seen:  # the newest comment time is a known activity, even past the stale window; groom's own do not count
-                        item["activity"] = own_activity(item["comments"], max(seen, key=nodes.parse_timestamp)) or item["activity"]
+                        newest = own_activity(item["comments"], max(seen, key=nodes.parse_timestamp))
+                        if newest:  # never older than the creation floor (a back-dated comment)
+                            item["activity"] = _later(item["activity"], newest)
                 if "detail" in t:
                     description = _task_object(t["detail"]).get("description")
                     item["description"] = description if isinstance(description, str) else ""

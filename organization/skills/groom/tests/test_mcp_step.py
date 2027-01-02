@@ -363,3 +363,21 @@ def test_comments_with_no_times_leave_the_created_floor(tmp_path):
     server = LiveKaneo([task(1, createdAt="2026-11-01T10:00:00.000Z")], comments={tid(1): [{"content": "no time"}]})
     items, _ = drive(prepare(tmp_path), server, tmp_path)
     assert items[0]["activity"] == "2026-11-01T10:00:00.000Z"
+
+
+def test_a_comment_older_than_the_in_window_creation_never_lowers_the_activity(tmp_path):
+    """Activity is never older than creation: a back-dated comment must not make a fresh task stale."""
+    server = LiveKaneo([task(1, createdAt="2026-11-20T10:00:00.000Z")], comments={tid(1): [comment("old", "2024-01-01T10:00:00.000Z")]})
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    assert items[0]["activity"] == "2026-11-20T10:00:00.000Z"
+    assert [f for f in session.analyze(run, items, docs=[])["flags"][items[0]["node_id"]] if f["name"] == "stale"] == []
+
+
+def test_a_lowercase_z_comment_time_is_read_like_an_uppercase_one(tmp_path):
+    server = LiveKaneo([task(1, createdAt="2025-01-01T10:00:00.000Z")],
+                       comments={tid(1): [comment("a", "2026-11-25T10:00:00Z"), comment("b", "2026-11-26T10:00:00z")]})
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    assert items[0]["activity"] == "2026-11-26T10:00:00Z"
+    assert [f for f in session.analyze(run, items, docs=[])["flags"][items[0]["node_id"]] if f["name"] == "stale"] == []

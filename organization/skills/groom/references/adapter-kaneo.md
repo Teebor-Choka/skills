@@ -62,9 +62,9 @@ the hook stores each reply; `step` reads the store and prints the next batch, or
    UNVERIFIED.
 
 A task has `createdAt` but no update time anywhere (its newest comment time is the activity when it has one, see
-Activity). Activity is never older than creation, so `createdAt` stands as `activity` only when it is inside the stale window (the task cannot be stale); an older task has
+Activity). Activity is never older than creation, so `createdAt` stands as `activity` only when it is inside the stale window (the task cannot be stale); an older task with no comment time has
 `activity` None and shows the stale check's "cannot be verified" note (INV-13: never guessed), so on an
-old project most tasks carry that note. The parent is the one `subtask`
+old project most uncommented tasks carry that note. The parent is the one `subtask`
 relation source. Kaneo does not enforce a single parent (two `subtask` relations to one child both
 succeed), so `parents` keeps them all; with more than one, `parent` is None, a warning names the count, and the
 `no-parent` flag is dropped for that task (it has parents: it is no orphan and gets no move proposal).
@@ -219,5 +219,6 @@ or lower `page_size` in the profile.
 ## Activity
 
 No task has an update time. `activity` is the newest comment time (groom's own comments left out), else `createdAt`
-when it is inside the stale window, else unknown. The activity feed (`list_task_activity`) would add edits and moves;
+when it is inside the stale window, else unknown; the later of the comment time and that floor wins (a back-dated
+comment never lowers it). The activity feed (`list_task_activity`) would add edits and moves;
 it is not read because its reply shape is UNVERIFIED and it costs one more call per task.
