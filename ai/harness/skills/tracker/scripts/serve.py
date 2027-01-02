@@ -95,9 +95,11 @@ def tidy(units, target):
         vals = [pos[i] for i in ids if i in pos]
         return sum(vals) / len(vals) if vals else fallback
 
+    def y_at(p, q, x):
+        return pos[p] + (pos[q] - pos[p]) * (x - col_of[p]) / (col_of[q] - col_of[p])
+
     def crossings():
-        col = {u["id"]: u["w"] for u in units}
-        col[tgt] = order[-1] + 1
+        col = col_of
         edges = [(d, u["id"]) for u in units + [target] for d in u["dep"]]
         n = 0
         for i, (a1, b1) in enumerate(edges):
@@ -111,8 +113,16 @@ def tidy(units, target):
 
                 if (y(a1, b1, lo) - y(a2, b2, lo)) * (y(a1, b1, hi) - y(a2, b2, hi)) < 0:
                     n += 1
+        for a1, b1 in edges:  # a line through the middle waves must keep clear of their units
+            for x in range(col[a1] + 1, col[b1]):
+                for u in waves.get(x, []):
+                    gap = 0.5 / len(waves[x])
+                    if abs(y_at(a1, b1, x) - pos[u["id"]]) < gap * 0.9:
+                        n += 3
         return n
 
+    col_of = {u["id"]: u["w"] for u in units}
+    col_of[tgt] = order[-1] + 1
     settle()
     for w in order:  # start: by what each unit depends on
         waves[w].sort(key=lambda u: (bary(u["dep"], 0.5), u["id"]))
