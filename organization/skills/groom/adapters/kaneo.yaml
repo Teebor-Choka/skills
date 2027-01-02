@@ -54,7 +54,7 @@ transports:
         paging:
           {
             style: page,
-            page_size: 100,
+            page_size: 50,
             cursor_param: page,
             total_pages_field: pagination.totalPages,
             related_param: relatedPage,

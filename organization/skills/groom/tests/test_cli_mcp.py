@@ -79,7 +79,7 @@ def test_start_on_mcp_saves_the_run_and_returns_the_first_batch(capsys, sd):
     assert code == 0, err
     assert doc["status"] == "needs-calls" and doc["mode"] == "read-only" and doc["transport"] == "mcp"
     [call] = doc["calls"]
-    assert call["tool"] == "list_tasks" and call["args"] == {"projectId": kl.PROJECT, "page": 1, "limit": 100}
+    assert call["tool"] == "list_tasks" and call["args"] == {"projectId": kl.PROJECT, "page": 1, "limit": 50}
     live = guard.load_active_run()
     assert live["mode"] == "read-only" and live["run_id"] == doc["run_id"] and live["session_id"] == SESSION_ID
     assert [e["id"] for e in guard.load_batch(doc["run_id"])["entries"]] == [call["id"]]

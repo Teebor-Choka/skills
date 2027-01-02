@@ -15,7 +15,7 @@ import math
 import guard
 
 PROJECT = "proj0000000000000000000001"
-PAGE_SIZE = 100
+PAGE_SIZE = 50  # the live server default; its maximum is 100
 
 
 def tid(n: int) -> str:

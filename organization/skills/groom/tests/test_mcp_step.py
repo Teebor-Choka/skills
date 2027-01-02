@@ -64,7 +64,7 @@ def by_id(items):
 def test_the_first_batch_is_list_tasks_page_one_and_nothing_else(tmp_path):
     run = prepare(tmp_path)
     out = session.step_collect(run, {})
-    assert [(c["tool"], c["args"]) for c in out["needs"]] == [("list_tasks", {"projectId": kl.PROJECT, "page": 1, "limit": 100})]
+    assert [(c["tool"], c["args"]) for c in out["needs"]] == [("list_tasks", {"projectId": kl.PROJECT, "page": 1, "limit": 50})]
 
 
 def test_every_page_is_read_by_total_pages_and_each_open_task_gets_one_relation_and_one_comment_read(tmp_path):
@@ -72,7 +72,7 @@ def test_every_page_is_read_by_total_pages_and_each_open_task_gets_one_relation_
     items, batches = drive(prepare(tmp_path), server, tmp_path)
     assert len(items) == 250 and len({i["id"] for i in items}) == 250
     assert [c for b in batches[:1] for c in b][0][1]["page"] == 1
-    assert sorted(a["page"] for t, a in server.calls if t == "list_tasks") == [1, 2, 3]
+    assert sorted(a["page"] for t, a in server.calls if t == "list_tasks") == [1, 2, 3, 4, 5]
     assert server.count("get_task_relations") == 250 and server.count("list_task_comments") == 250
     assert all(len(b) <= guard.MAX_BATCH for b in batches)
     assert len(set((t, tuple(sorted(a.items()))) for t, a in server.calls)) == len(server.calls)  # no call twice
