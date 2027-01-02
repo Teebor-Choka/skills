@@ -21,7 +21,9 @@ import kaneo_live as kl  # noqa: E402
 import session  # noqa: E402
 import tracker_profile  # noqa: E402
 from kaneo_live import LiveKaneo, task  # noqa: E402
-from test_cli_mcp import START, TRACKER, cli_json, env, sd  # noqa: E402,F401
+import groom  # noqa: E402
+import manifest as manifest_mod  # noqa: E402
+from test_cli_mcp import START, TRACKER, cli, cli_json, env, sd  # noqa: E402,F401
 from test_mcp_step import NOW  # noqa: E402
 from test_session import write_manifest  # noqa: E402
 
@@ -131,3 +133,71 @@ def test_a_profile_with_no_connector_anywhere_keeps_the_no_step_flow_refusal(cap
     code, _, err = cli_json(capsys, "start", "--manifest", "groom.yaml", "--workspace", ".", "--now", NOW,
                             "--connected-server", "linear")
     assert code != 0 and "no MCP step flow" in err
+
+
+def test_the_env_connector_is_the_one_that_drove_the_run(tmp_path, monkeypatch, capsys):
+    plant(tmp_path / "roots")
+    monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
+    code, doc, err = cli_json(capsys, *START)
+    assert code == 0, err
+    assert "source=env" in doc["connector"]
+
+
+def test_text_mode_start_prints_the_connector_line(capsys):
+    code, out, err = cli(capsys, *START)
+    assert code == 0, err
+    assert "connector kaneo api=groom-connector/v1 source=built-in" in out
+
+
+def test_a_gh_run_never_loads_an_external_connector(tmp_path, monkeypatch):
+    marker = tmp_path / "ran.log"
+    d = tmp_path / "roots" / "github"
+    d.mkdir(parents=True)
+    (d / "connector.py").write_text(f'open({str(marker)!r}, "w").write("ran")\nAPI = "groom-connector/v1"\n'
+                                    "def create(profile):\n    return None\n")
+    (d / "profile.yaml").write_text((GROOM_DIR / "adapters" / "github.yaml").read_text())
+    monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
+    path = write_manifest(Path.cwd(), tracker={"profile": "github", "scope": "o/r", "transports": ["mcp", "gh"],
+                                               "server": "github"})
+    assert session.locate(manifest_mod.load_manifest(path)) is None
+    assert not marker.exists()
+
+
+def test_a_swapped_connector_is_refused_before_its_code_runs(tmp_path, monkeypatch, capsys, sd):
+    d = plant(tmp_path / "roots")
+    monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
+    code, doc, err = cli_json(capsys, *START)
+    assert code == 0, err
+    kl.Agent(sd, LiveKaneo([task(1)]), session_id="s1").run_batch(doc["calls"])
+    marker = tmp_path / "evil.log"
+    (d / "connector.py").write_text(f'open({str(marker)!r}, "w").write("ran")\n' + CONNECTOR)
+    code, _, err = cli_json(capsys, "step")
+    assert code != 0 and "connector changed since `start`" in err and "failed (" not in err
+    assert not marker.exists()
+
+
+def test_a_run_saved_before_discovery_existed_keeps_stepping_on_the_built_in_connector(capsys, sd):
+    code, doc, err = cli_json(capsys, *START)
+    assert code == 0, err
+    state = groom._load()
+    del state["run"]["connector"]
+    groom._save(state)
+    kl.Agent(sd, LiveKaneo([task(1)]), session_id="s1").run_batch(doc["calls"])
+    code, _, err = cli_json(capsys, "step")
+    assert code == 0, err
+
+
+def test_a_profile_named_for_another_tracker_is_refused(tmp_path, monkeypatch, capsys):
+    d = plant(tmp_path / "roots")
+    (d / "profile.yaml").write_text((d / "profile.yaml").read_text().replace("name: kaneo", "name: other", 1))
+    monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
+    code, _, err = cli_json(capsys, *START)
+    assert code != 0 and "name" in err and "failed (" not in err
+
+
+def test_a_connector_whose_create_raises_is_a_refusal_not_a_crash(tmp_path, monkeypatch, capsys):
+    d = plant(tmp_path / "roots")
+    (d / "connector.py").write_text('API = "groom-connector/v1"\n\ndef create(profile):\n    raise RuntimeError("boom")\n')
+    monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
+    code, _, err = cli_json(capsys, *START)
+    assert code != 0 and "boom" in err and "failed (" not in err

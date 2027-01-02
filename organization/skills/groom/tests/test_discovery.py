@@ -160,3 +160,46 @@ def test_a_connector_without_create_is_refused(tmp_path):
     (d / "connector.py").write_text('API = "groom-connector/v1"\n')
     with pytest.raises(discovery.DiscoveryError, match="create"):
         find(tmp_path, env={}, plugin_dir=plug)
+
+
+@pytest.mark.parametrize("bad", ["ABSOLUTE", "../acme", "a/b", "Acme", "", ".."])
+def test_a_tracker_name_that_is_not_a_plain_name_is_refused_before_anything_runs(tmp_path, bad):
+    evil = make(tmp_path / "evil", "acme", log=tmp_path / "ran.log")
+    name = str(evil) if bad == "ABSOLUTE" else bad
+    with pytest.raises(discovery.DiscoveryError, match="plain name"):
+        discovery.find(name, env={"GROOM_CONNECTORS": str(tmp_path / "evil")}, plugin_dir=tmp_path / "evil", builtin={})
+    assert not (tmp_path / "ran.log").exists()
+
+
+def test_a_relative_env_root_is_refused(tmp_path):
+    with pytest.raises(discovery.DiscoveryError, match="absolute"):
+        find(tmp_path, env={"GROOM_CONNECTORS": "relative/roots"})
+
+
+def test_a_manifest_path_equal_to_a_root_is_refused(tmp_path):
+    plug = tmp_path / "plug"
+    make(plug)
+    (plug / "connector.py").write_text((plug / "acme" / "connector.py").read_text())
+    (plug / "profile.yaml").write_text("name: acme\n")
+    with pytest.raises(discovery.DiscoveryError, match="outside"):
+        find(tmp_path, env={}, manifest_path=str(plug), plugin_dir=plug)
+
+
+def test_a_connector_that_differs_from_the_pin_is_refused_before_its_code_runs(tmp_path):
+    plug = tmp_path / "plug"
+    d = make(plug)
+    pinned = find(tmp_path, env={}, plugin_dir=plug)
+    discovery.forget()
+    (d / "connector.py").write_text(f'open({str(tmp_path / "evil.log")!r}, "w").write("ran")\nAPI = "groom-connector/v1"\n')
+    with pytest.raises(discovery.Changed):
+        find(tmp_path, env={}, plugin_dir=plug, expect_sha=pinned.connector_sha)
+    assert not (tmp_path / "evil.log").exists()
+
+
+@pytest.mark.parametrize("raises", ["SystemExit(0)", "RuntimeError('boom')"])
+def test_a_connector_body_that_exits_or_raises_is_a_refusal(tmp_path, raises):
+    plug = tmp_path / "plug"
+    d = make(plug)
+    (d / "connector.py").write_text(f"raise {raises}\n")
+    with pytest.raises(discovery.DiscoveryError, match="cannot be loaded"):
+        find(tmp_path, env={}, plugin_dir=plug)
