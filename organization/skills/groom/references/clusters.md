@@ -130,8 +130,8 @@ Paired mirrors (`mirror_of` set) have no flags in practice and appear once, in t
 Every item belongs under an epic, even a lone issue, and an epic aggregates items that solve the same feature.
 Groom cannot create items, so it can move an orphan under an epic that exists and cannot make one.
 
-Orphans (row 9) are grouped by the issue references their descriptions cite: `#N` (same repo) and
-`owner/repo#N`, read by `issue_refs.py` and passed in as `refs`. A description that cites an issue is not a
+Orphans (row 9) are grouped by the issue references their descriptions cite: `#N` (same repo),
+`owner/repo#N` and, where the tracker has ticket keys (Kaneo), `SLUG-N` of the same project, read by `issue_refs.py` and passed in as `refs`. A description that cites an issue is not a
 parent link: "Deferred #361" and "Found in #896 review" only connect the two items. The graph holds every open,
 non-mirror item of the run, flagged or not, so a parented item can bridge two orphans (shown under
 `related`); closed items and numbers nothing in the run has connect nothing. Epics are the nodes of kind `epic`

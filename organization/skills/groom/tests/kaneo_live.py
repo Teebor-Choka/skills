@@ -44,7 +44,7 @@ class LiveKaneo:
 
     def _row(self, t: dict, related: int) -> dict:
         labels = t["labels"][(related - 1) * self.label_chunk: related * self.label_chunk]
-        return {"id": t["id"], "isSubtask": False, "title": t["title"], "number": 1,
+        return {"id": t["id"], "isSubtask": False, "title": t["title"], "number": t.get("number", 1),
                 "description": None if t["descriptionDeferred"] else t["description"],
                 "descriptionDeferred": t["descriptionDeferred"], "status": t["column"], "priority": "no-priority",
                 "createdAt": t["createdAt"], "userId": t.get("userId", "user0000000000000000001"), "assigneeName": t["assignee"],

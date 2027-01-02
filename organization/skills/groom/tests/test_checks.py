@@ -477,3 +477,9 @@ def test_accepts_a_loaded_manifest(tmp_path):
     target = item(10, activity="2026-11-29T00:00:00Z", description=CLEAN_BODY + "\n`a.md` `b.md`\n")
     flags = checks.check_items([target], loaded, NOW)[target["id"]]
     assert names(flags) == ["stale", "unverified-ref"]
+
+
+def test_a_top_level_epic_is_not_flagged_for_having_no_parent(tmp_path):
+    """#273: an epic has no epic above it; a plain item with no parent still is flagged."""
+    assert "no-parent" not in names(only(item(10, kind="epic", parent=None), tmp_path))
+    assert "no-parent" in names(only(item(11, parent=None), tmp_path))

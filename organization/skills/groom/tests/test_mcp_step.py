@@ -280,3 +280,53 @@ def test_a_mixed_case_random_user_id_does_not_trip_the_secret_scan(tmp_path):
     server = LiveKaneo([task(1, userId="aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE")])
     items, _ = drive(prepare(tmp_path), server, tmp_path)
     assert len(items) == 1
+
+
+def test_an_item_carries_its_ticket_key_from_the_project_slug_and_the_task_number(tmp_path):
+    """#273: `<slug>-<number>`, the tracker's own key (the double's project slug is `example`)."""
+    server = LiveKaneo([task(1, number=18), task(2, number=20)])
+    items, _ = drive(prepare(tmp_path), server, tmp_path)
+    assert {i["id"]: i["key"] for i in items} == {tid(1): "example-18", tid(2): "example-20"}
+
+
+def test_orphans_citing_an_epics_ticket_key_are_grouped_under_it_and_the_epic_is_no_orphan(tmp_path):
+    """#273 end to end: `Part of example-18` in a description reaches the epic like `#18` would on gh."""
+    def body(n, cite):
+        return f"## Problem\nThe upload {n} fails after token expiry.\n\n## Acceptance criteria\n- [ ] retry once\n\n{cite}\n"
+
+    server = LiveKaneo([task(1, number=18, labels=["epic"], description=body(1, "")),
+                        task(2, number=19, description=body(2, "Part of example-18.")),
+                        task(3, number=20, description=body(3, "See EXAMPLE-18 too."))])
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    clusters = session.analyze(run, items, docs=[])["clusters"]["clusters"]
+    node = lambda n: f"tracker:{kl.PROJECT}/{tid(n)}"  # noqa: E731
+    orphans = [c for c in clusters if c["type"] == "orphans"]
+    assert node(1) not in {i["id"] for c in orphans for i in c["items"]}
+    moved = {p["item"]: p["after"] for c in orphans for p in c["proposals"] if p["op"] == "set_parent"}
+    assert moved == {node(2): node(1), node(3): node(1)}, clusters
+
+
+def test_a_project_slug_that_cannot_prefix_a_readable_key_gives_no_key_and_a_warning(tmp_path):
+    server = LiveKaneo([task(1, number=5)])
+    real = server.call
+
+    def call(tool, args):
+        out = real(tool, args)
+        if tool == "list_tasks":
+            out["data"]["slug"] = "my-proj"
+        return out
+
+    server.call = call
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    assert items[0]["key"] is None and any("my-proj" in w and "ticket keys" in w for w in run.warnings)
+
+
+def test_two_items_with_one_key_make_that_key_cite_nothing(tmp_path):
+    """The double gives every task without a `number` the number 1: one key, two items, so no edge."""
+    run = prepare(tmp_path)
+    items, _ = drive(run, LiveKaneo([task(1, labels=["epic"]), task(2), task(3, number=7)]), tmp_path)
+    own = {i["id"]: dict(i, description="Part of example-1.") for i in items}
+    refs = session._references(list(own.values()), set())
+    assert refs == {}
