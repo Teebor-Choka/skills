@@ -84,8 +84,8 @@ class LiveKaneo:
 SPILL_TEXT = "Error: result exceeds maximum allowed tokens. Output has been saved to /tmp/spill.txt"  # what the host returns
 
 
-def is_error(reply) -> bool:
-    """A reply the double returns as an MCP error response (`isError`), not as a value to wrap in text blocks."""
+def is_raw(reply) -> bool:
+    """A reply the double returns as it is (an `isError` response, or the host's spill notice), not wrapped in text blocks."""
     return (isinstance(reply, dict) and reply.get("isError") is True) or (isinstance(reply, list) and reply[:1] == [{"type": "text", "text": SPILL_TEXT}])
 
 
@@ -111,7 +111,7 @@ class Agent:
         denied = guard.hook_main(self._payload("PreToolUse", tool, args), self.env)
         assert denied == "", denied
         reply = self.server.call(tool, args)
-        guard.hook_main(self._payload("PostToolUse", tool, args, tool_response=reply if is_error(reply) else blocks(reply)), self.env)
+        guard.hook_main(self._payload("PostToolUse", tool, args, tool_response=reply if is_raw(reply) else blocks(reply)), self.env)
         return reply
 
     def run_batch(self, calls) -> None:

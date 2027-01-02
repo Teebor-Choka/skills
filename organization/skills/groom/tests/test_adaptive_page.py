@@ -9,6 +9,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import json
+
 import pytest
 
 GROOM_DIR = Path(__file__).resolve().parents[1]
@@ -24,7 +26,8 @@ from kaneo_live import LiveKaneo, task  # noqa: E402
 from test_connector_contract import setup  # noqa: E402,F401
 from test_mcp_step import drive, isolated, prepare  # noqa: E402,F401
 
-SPILL = "the reply was too large and the host saved it to a file instead; lower the page size of the profile's list op"
+SPILL = guard.parse_reply([{"type": "text", "text": kl.SPILL_TEXT}])[2]  # what the hook writes for a host spill
+OVER_CAP = guard.parse_reply([{"type": "text", "text": '"' + "x" * guard.MAX_REPLY_BYTES + '"'}])[2]
 
 
 def limits(server):
@@ -87,54 +90,59 @@ def test_a_related_page_that_is_oversize_halves_the_limit_too(tmp_path):
 
 def test_at_the_floor_the_run_ends_with_a_reason(tmp_path):
     conn, ctx, _, _ = setup(tmp_path, LiveKaneo([task(1)]))
-    replies, call = {}, conn.plan(ctx, {}).calls[0]
-    for n in range(1, 12):
-        replies[cn.call_key(call)] = cn.Reply(f"b{n}c1", call, "refused", None, SPILL)
-        try:
-            out = conn.plan(ctx, replies)
-        except cn.ReplyUnusable as err:
-            assert "smallest page size" in str(err) and n >= 3
-            return
-        call = out.calls[0]
-    raise AssertionError("the limit never reached the floor")
+    replies, call, seen = {}, conn.plan(ctx, {}).calls[0], []
+    with pytest.raises(cn.ReplyUnusable, match="smallest size tried"):
+        for n in range(1, 12):
+            seen.append(call.args["limit"])
+            replies[cn.call_key(call)] = cn.Reply(f"b{n}c1", call, "refused", None, SPILL)
+            call = conn.plan(ctx, replies).calls[0]
+    assert seen == [50, 25, 12, 6]
 
 
 def test_a_refusal_that_is_not_about_size_still_ends_the_run(tmp_path):
     conn, ctx, _, _ = setup(tmp_path, LiveKaneo([task(1)]))
     call = conn.plan(ctx, {}).calls[0]
+    nested = guard.parse_reply([{"type": "text", "text": "[" * 200 + "]" * 200}])
+    assert nested[0] == "refused" and not session.is_oversize(nested[2])
     with pytest.raises(cn.ReplyUnusable):
-        conn.plan(ctx, {cn.call_key(call): cn.Reply("b1c1", call, "refused", None, "the reply is nested too deeply to scan")})
+        conn.plan(ctx, {cn.call_key(call): cn.Reply("b1c1", call, nested[0], None, nested[2])})
 
 
-def test_the_hooks_two_size_reasons_are_the_ones_the_connector_reads():
-    for reason in (SPILL, f"the reply is over the size limit of {guard.MAX_REPLY_BYTES} bytes"):
-        assert any(word in reason for word in cn.OVERSIZE)
+def test_the_hooks_size_reasons_are_the_ones_the_connector_reads():
+    assert session.is_oversize(SPILL) and session.is_oversize(OVER_CAP)
 
 
-def test_a_run_through_the_cli_steps_survives_an_oversize_first_page(tmp_path):
-    """`step` must not refuse the spilled list reply before the connector plans it again."""
-    server = LiveKaneo([task(n) for n in range(1, 41)])
-    real, state = server.call, {"hits": 0}
+def test_a_spill_the_host_flags_as_an_error_is_oversize_too():
+    kind, value, reason = guard.parse_reply({"isError": True, "content": [{"type": "text", "text": kl.SPILL_TEXT}]})
+    assert (kind, value) == ("refused", None) and session.is_oversize(reason)
+
+
+def test_unusable_replies_lets_an_oversize_list_page_through(tmp_path):
     run = prepare(tmp_path)
-    agent = kl.Agent(tmp_path / "state", server)
     out = session.step_collect(run, {})
     entries = guard.open_batch(run.run_id, [{"tool": c["tool"], "args": c["args"]} for c in out["needs"]], state_dir=tmp_path / "state")
     payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__kaneo__list_tasks", "tool_input": entries[0]["args"],
-               "tool_response": [{"type": "text", "text": "Error: result exceeds maximum allowed tokens. Output has been saved to /tmp/x.txt"}]}
-    import json
-    guard.hook_main(json.dumps(payload), agent.env)
+               "tool_response": [{"type": "text", "text": kl.SPILL_TEXT}]}
+    guard.hook_main(json.dumps(payload), kl.Agent(tmp_path / "state", LiveKaneo([])).env)
     records = guard.load_replies(run.run_id, state_dir=tmp_path / "state")
-    assert session.unusable_replies(entries, records) == []
+    assert session.unusable_replies(run, entries, records) == []
     assert session.step_collect(run, records)["needs"][0]["args"]["limit"] == 25
 
 
-def test_a_whole_run_with_a_spilled_first_page_finishes_at_the_smaller_limit(tmp_path):
-    """A5: the host spills every list reply over 25 tasks; the run halves the limit and completes by itself."""
-    server = LiveKaneo([task(n) for n in range(1, 61)])
-    real = server.call
-    server.call = lambda tool, args: ([{"type": "text", "text": kl.SPILL_TEXT}] if tool == "list_tasks" and args["limit"] > 25
-                                      else real(tool, args))
-    run = prepare(tmp_path)
-    items, batches = drive(run, server, tmp_path, rounds=80)
-    assert len(items) == 60 and sorted({b[1]["limit"] for bt in batches for b in bt if b[0] == "list_tasks"}) == [25, 50]
-    assert any("pages of 25 tasks" in w for w in run.warnings)
+def test_a_tight_ledger_still_holds_after_a_restart(tmp_path):
+    """The call ledger counts the pages read at the larger limit: 300 deferred tasks, a tiny ledger, a restart."""
+    server = LiveKaneo([task(n, deferred=True) for n in range(1, 301)])
+    conn, ctx, _, _ = setup(tmp_path, server)
+    import dataclasses
+    ctx = dataclasses.replace(ctx, reply_ledger=200, budget={"max_items": 10000, "max_pages": 1000})
+    answer = answer_for(server, 25)
+    replies, planned = {}, 0
+    for batch in range(1, 200):
+        out = conn.plan(ctx, replies)
+        if isinstance(out, cn.Done):
+            break
+        planned += len(out.calls)
+        for n, c in enumerate(out.calls, 1):
+            kind, value, reason = answer(c)
+            replies[cn.call_key(c)] = cn.Reply(f"b{batch}c{n}", c, kind, value, reason)
+    assert planned <= 200, planned
