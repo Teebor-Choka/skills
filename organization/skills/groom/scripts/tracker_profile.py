@@ -205,6 +205,34 @@ def _api_names_repo(api: Mapping[str, Any]) -> bool:
     return any(a == "{owner}" and b == "{repo}" for a, b in zip(parts, parts[1:]))
 
 
+def _scoped_delete_errors(t: Mapping[str, Any], spec: Mapping[str, Any], here: str) -> list[str]:
+    """A `sequence` step may declare `scoped_delete`: the guard then lets that destructive-named tool through for an
+    id a `reads` tool named in the run (`guard._decide_scoped_delete`). It is a non-final step of an op whose final
+    step is the op's own non-destructive tool; the tool stays in `deny` and never enters `allow`."""
+    seq = spec.get("sequence") or []
+    errors = []
+    for i, step in enumerate(seq):
+        rule = step.get("scoped_delete")
+        if rule is None:
+            continue
+        at = f"{here}.sequence[{i}]"
+        if i == len(seq) - 1:
+            errors.append(f"{at}: scoped_delete belongs on a non-final step")
+            continue
+        if seq[-1]["tool"] != spec.get("tool") or guard.is_destructive_name(seq[-1]["tool"]):
+            errors.append(f"{at}: the final step must be the op's own non-destructive tool")
+        if rule["read"] not in (t.get("reads") or {}) or rule["read"] not in t["allow"]:
+            errors.append(f"{at}: scoped_delete.read {rule['read']} must be an allowed tool listed under reads")
+        params = step["params"]
+        if len(params) != 1 or guard.placeholder(next(iter(params.values()))) is None:
+            errors.append(f"{at}: the step params are exactly one placeholder naming the id")
+        if step["tool"] not in t.get("deny", []):
+            errors.append(f"{at}: {step['tool']} stays in deny")
+        if not all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in rule["match"].values()):
+            errors.append(f"{at}: scoped_delete.match values are strings or integers")
+    return errors
+
+
 def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
     forbidden = {guard.norm_field(f) for f in doc["forbidden_fields"]}
@@ -259,6 +287,7 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
                 errors += [f"{here}: {e}" for e in _gh_argv_errors(spec["argv"], op)]
             if "api" in spec and not _api_names_repo(spec["api"]):
                 errors.append(f"{here}: a gh api path must name the repo as {{owner}}/{{repo}}")
+            errors += _scoped_delete_errors(t, spec, here)
             holders = {guard.placeholder(v) for v in _strings(spec.get("params", {}))} - {None}
             for name in spec.get("structured", []):
                 if name not in holders:
@@ -270,12 +299,33 @@ def _semantic_errors(doc: Mapping[str, Any]) -> list[str]:
                     errors.append(f"{where}.allow: mcp entries are tool names")
                 elif guard.is_destructive_name(tool):
                     errors.append(f"{where}.allow: {tool} is a delete, close or merge tool and is never allowed")
-                elif tool not in op_tools:
-                    errors.append(f"{where}.allow: {tool} serves no op (only op tools may be allowed)")
+                elif tool not in op_tools and tool not in t.get("reads", {}):
+                    errors.append(f"{where}.allow: {tool} serves no op (only op tools and `reads` tools may be allowed)")
+            for tool, spec in t.get("reads", {}).items():
+                here = f"{where}.reads.{tool}"
+                if not isinstance(spec, Mapping) or not isinstance(spec.get("params"), Mapping) or set(spec) - {"params"}:
+                    extra = sorted(str(k) for k in spec) if isinstance(spec, Mapping) else []
+                    errors.append(f"{here}: a read is exactly a params template (got {', '.join(extra) or 'no mapping'})")
+                    continue
+                if tool not in allow:
+                    errors.append(f"{here}: {tool} is not in allow")
+                if guard.is_destructive_name(tool):
+                    errors.append(f"{here}: {tool} is a delete, close or merge tool and is never a read")
+                if tool in op_tools:
+                    errors.append(f"{here}: {tool} serves an op; it belongs under ops, not reads")
+                keys = set(_template_keys(spec["params"]))
+                bad = sorted(k for k in keys if guard.norm_field(k) in forbidden)
+                if bad:
+                    errors.append(f"{here}: template sets forbidden field {', '.join(bad)}")
+                removing = sorted(k for k in keys if guard.norm_field(k).startswith("remove"))
+                if removing:
+                    errors.append(f"{here}: template key {', '.join(removing)} removes; no read removes anything")
             both = sorted(set(a for a in allow if isinstance(a, str)) & set(deny))
             if both:
                 errors.append(f"{where}: {', '.join(both)} is both allowed and denied")
         else:
+            if "reads" in t:
+                errors.append(f"{where}: reads belong to an mcp transport")
             forms = [s["argv"] if "argv" in s else {"api": s["api"]} for s in t["ops"].values() if "argv" in s or "api" in s]
             for entry in allow:
                 if isinstance(entry, str):
@@ -338,6 +388,15 @@ def pick_transport(
     why = [f"MCP server '{server}' is not connected" if "mcp" in wanted else "the profile offers no mcp transport",
            "gh is not installed and logged in" if "gh" in wanted else "the profile offers no gh transport"]
     raise ProfileError(f"no transport available, refusing to run: {'; '.join(why)}", profile.get("name"))
+
+
+def render_read(profile: Mapping[str, Any], tool: str, **values: Any) -> dict[str, Any]:
+    """Resolve an extra-read tool (a `reads` entry of the mcp transport) to a planned call."""
+    t = guard.transport_of(profile, "mcp")
+    spec = ((t or {}).get("reads") or {}).get(tool)
+    if spec is None or tool not in t["allow"]:
+        raise ProfileError(f"{tool} is not an extra-read tool of this profile", profile.get("name"))
+    return {"transport": "mcp", "op": guard.EXTRA_READ, "tool": tool, "args": _fill(spec["params"], values, tool)}
 
 
 def op_available(profile: Mapping[str, Any], transport: str, op: str) -> bool:

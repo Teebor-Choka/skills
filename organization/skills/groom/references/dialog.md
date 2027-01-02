@@ -38,6 +38,7 @@ state directory between commands, so a command line never names that directory o
 | Command                                                                                                | Steps                                                                                                               |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `start --manifest M --workspace W [--write]`                                                           | 1 to 7; prints the run id, mode, counts, numbered clusters, the snapshot                                            |
+| `step`                                                                                                 | MCP only: reads the replies the hook stored for the open batch, prints the next batch of calls or finishes 1 to 7   |
 | `cluster N` (or the cluster id)                                                                        | 8                                                                                                                   |
 | `decide N accept`, `skip` or `ask-later`; `decide N edit --json -`; `decide N dismiss [--item ID ...]` | 9; `edit` reads a JSON list of `{op, item, field, after}` on stdin                                                  |
 | `summary [--full]`                                                                                     | 10; prints the batch, then its approval hash; `--full` shows it uncut                                               |
@@ -48,7 +49,8 @@ state directory between commands, so a command line never names that directory o
 | `finish [--force-other-session]`                                                                       | 16; also clears an unreadable state and ends its guard run                                                          |
 
 `start` options: `--connected-server NAME` (repeat) names the MCP servers connected in this session;
-none means `gh`. `--skip-self-check` is read-only only. `--groom-author LOGIN` is the login groom
+none means `gh`. `--live-tool NAME` (repeat) gives an MCP server's tool names for the tool self-check;
+without it the check is skipped (a warning) and read-only is unaffected. `--skip-self-check` is read-only only. `--groom-author LOGIN` is the login groom
 comments as. `--now` fixes the clock of the quality checks. `start --write` passes the agent session id
 from `CLAUDE_CODE_SESSION_ID`, and write mode needs `tracker.server` in the manifest even for a `gh` run
 (the hook gates that server's tools too).
@@ -71,10 +73,11 @@ after the whole summary text.
 
 ## Live support
 
-| Transport                   | Read-only | Write    |
-| --------------------------- | --------- | -------- |
-| `gh` (GitHub)               | live      | live     |
-| MCP (GitHub, Linear, Kaneo) | not live  | not live |
+| Transport            | Read-only | Write    |
+| -------------------- | --------- | -------- |
+| `gh` (GitHub)        | live      | live     |
+| MCP (Kaneo)          | live      | not live |
+| MCP (GitHub, Linear) | not live  | not live |
 
 For `gh` the session runs each call itself (`session.GhExecutor`): the guard checks it, `gh` runs from
 an argument list in its own process group with a timeout (the whole group is killed), an output cap
@@ -86,8 +89,19 @@ now resolves to another one. The reads the executor records unlock only the exec
 plain `gh issue edit` or `gh issue comment` the agent runs itself is denied by the hook unless the agent
 read that item through its own tool in the same run. Raw `gh` writes are never the groom path; the CLI
 is. An MCP call must be made by the agent's own tool so the hook can record
-the read; the step protocol for that is an open item, so `start` refuses an MCP transport in both modes.
-Linear and Kaneo have MCP transports only and are not live.
+the read. Kaneo reads through the step protocol: `start` saves the run (a read-only guard run, so the hook sees
+every call) and prints a batch of planned calls, each with an id; run each with your own MCP tool, exactly as
+written and nothing else; the hook stores each raw reply; `step` reads them and prints the next batch (the
+next list pages, each task's relations and comments) or finishes the reads and the run goes on as on `gh`.
+While a batch is open the hook denies every other call on that server and a repeat of a planned call. Never
+copy or edit a reply: `step` refuses when a planned reply is missing, an error, refused (too large) or
+unparseable; a secret-shaped task is left out by name, not the whole page. The hook denies the known ways to
+read or write the reply store (file tools, Bash, code-running MCP tools), but that is string matching, not a
+sandbox. While the run is live the hook denies every `gh` command and any other call on the tracker server;
+the run lasts 2 hours. Other commands wait until `step` is done; `finish` works at any point and is never
+blocked, also when the run expired. Write mode over MCP is not built: `start --write`, `apply` and `revert`
+refuse on an MCP transport. GitHub MCP and Linear have no step flow yet: `start` refuses them. See
+`adapter-kaneo.md`.
 
 ## Modes
 
@@ -211,9 +225,9 @@ site stays loopback only and groom adds no route.
   carries a response mapping.
 - Open items: MCP `set_parent` is unverified, so through MCP a move is a suggestion (the `gh` forms `--parent` and
   `--remove-parent` were run on a scratch repo, see `adapters-github-linear.md`; cross-repo URLs and the first gh
-  version with the flag are untested), Linear tool names on the target server, Kaneo (no project id in the manifest for
-  `list_tasks`, parents are relations no profile op reads, no comments in the task reply, so every
-  write on it refuses `no-comments`), whether the GitHub MCP `issue_read get` reply carries comments
+  version with the flag are untested), Linear tool names on the target server, Kaneo (writes over MCP are not
+  built; the related-page, comment and archived or planned reply shapes are UNVERIFIED, see `adapter-kaneo.md`),
+  whether the GitHub MCP `issue_read get` reply carries comments
   (if not, the same refusal until the profile gets a comments read).
 - groom's own activity is told apart by comment time: a reply whose comments carry no time
   (`createdAt`, `created_at`, `at`) leaves the tracker's update time as the activity.

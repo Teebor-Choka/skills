@@ -53,7 +53,7 @@ class Env:
     # ---- run lifecycle ------------------------------------------------------------------------------
 
     def _start(self, run_id: str) -> None:
-        guard.start_run(self.prof, transport=self.transport, server="fake", scope=[SCOPE], session_id=SESSION,
+        guard.start_run(self.prof, mode="write", transport=self.transport, server="fake", scope=[SCOPE], session_id=SESSION,
                         state_dir=self.sd, run_id=run_id)
 
     def finish(self) -> None:
@@ -876,7 +876,7 @@ class RealEnv:
         if transport == "gh":
             self.bind["fields"] = tg.GH_FIELDS
         self.writes: list[dict] = []
-        guard.start_run(self.prof, transport=transport, server=name, scope=[self.scope], session_id=SESSION,
+        guard.start_run(self.prof, mode="write", transport=transport, server=name, scope=[self.scope], session_id=SESSION,
                         state_dir=self.sd, run_id="run-a")
 
     def key(self, n) -> str:

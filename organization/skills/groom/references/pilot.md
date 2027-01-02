@@ -20,7 +20,7 @@ marked OPEN has no target yet.
 | Minutes per run                | wall time of `start`, and of the cluster dialog, per run                                                            | human dialog at most 15 minutes                               |
 | Items per run                  | `counts.items`, `counts.pages`, `counts.truncated` from `start`                                                     | OPEN                                                          |
 | Minutes per 100 items          | start minutes / items x 100                                                                                         | under 1 (start only)                                          |
-| Kaneo relation-read cost       | tracker calls and seconds per item to read parents and relations                                                    | OPEN                                                          |
+| Kaneo relation-read cost       | tracker calls (`get_task_relations`, `list_task_comments`) and seconds per item, `start` to the last `step`         | OPEN                                                          |
 
 ## Preconditions
 
@@ -118,9 +118,15 @@ Pass: steps 1, 3, 4, 5 and 6 meet their expected output.
 
 ## Pilot 3: Kaneo, read-only
 
-When the org's Kaneo tracker is live and its MCP transport is supported. The same steps as pilot 1 with
-the Kaneo manifest, plus the relation-read cost: count the Kaneo tool calls the run made for parents and
-relations, divide by `counts.items`, and time them. Record it; no target exists.
+When the org's Kaneo tracker is live. Its MCP transport runs read-only through `start` and `step`
+(`start --connected-server kaneo --live-tool NAME ...`, then run each batch of calls with your own MCP
+tools and `step` until the clusters print). The manifest's scope is the Kaneo project id. The same steps as
+pilot 1 with the Kaneo manifest, plus the relation-read cost: every open task costs one `get_task_relations`
+and one `list_task_comments` call per run (closed tasks none, `get_task` only for a deferred description), on
+top of the list and related pages. Count the calls of each kind in the batches `start` and `step` printed,
+divide by `counts.items`, and time `start` to the last `step`. Record it; no target exists. Also record
+whether each UNVERIFIED reply shape of `adapter-kaneo.md` held: a run stops with a one-line refusal when one
+did not.
 
 ## Record
 

@@ -94,6 +94,16 @@
             ]
           }
         },
+        "reads": {
+          "type": "object",
+          "x-hint": "mcp: read tools that serve no op (get_task_relations), each with a params template; they are allowed, guarded as reads, and the hook records their replies",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["params"],
+            "properties": { "params": { "type": "object" } }
+          }
+        },
         "deny": {
           "type": "array",
           "uniqueItems": true,
@@ -165,6 +175,18 @@
         "when": {
           "enum": ["has_parent"],
           "x-hint": "run once per existing parent relation, skip when there is none"
+        },
+        "scoped_delete": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read", "id_field", "item_field", "match"],
+          "x-hint": "the one destructive-named tool a profile may run: a non-final step whose id a `reads` tool named in this run. read: that tool; id_field: the reply row's id field; item_field: the row field that must equal the task the read was for; match: row fields that must equal these values",
+          "properties": {
+            "read": { "type": "string", "minLength": 1 },
+            "id_field": { "type": "string", "minLength": 1 },
+            "item_field": { "type": "string", "minLength": 1 },
+            "match": { "type": "object", "minProperties": 1 }
+          }
         }
       }
     },
@@ -187,10 +209,25 @@
       "additionalProperties": false,
       "required": ["style", "page_size"],
       "properties": {
-        "style": { "enum": ["cursor", "offset", "limit"] },
+        "style": { "enum": ["cursor", "offset", "limit", "page"] },
         "page_size": { "type": "integer", "minimum": 1 },
         "cursor_param": { "type": "string", "minLength": 1 },
-        "next_field": { "type": "string", "minLength": 1 }
+        "next_field": { "type": "string", "minLength": 1 },
+        "total_pages_field": {
+          "type": "string",
+          "minLength": 1,
+          "x-hint": "page style: dotted path to the reply's page count; pages are numbered from 1"
+        },
+        "related_param": {
+          "type": "string",
+          "minLength": 1,
+          "x-hint": "page style: the param that pages the related data (labels, links, column metadata)"
+        },
+        "related_total_field": {
+          "type": "string",
+          "minLength": 1,
+          "x-hint": "page style: dotted path to the related page count"
+        }
       }
     }
   }

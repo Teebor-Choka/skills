@@ -68,7 +68,8 @@ that list does not exist yet.
 
 Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
 
-- `mcp`: `allow` lists tool names. Each must be the tool of an op, and none may carry a destructive
+- `mcp`: `allow` lists tool names. Each must be the tool of an op, or a read tool listed under `reads` (tool to
+  `{params}`: a read that serves no op, such as `get_task_relations`; the guard treats it as a read and the hook stores its reply), and none may carry a destructive
   word (delete, destroy, close, merge, archive, unarchive, cancel, transfer, lock, unlock, reopen,
   trash, complete, purge, pin, unpin, rename; split on `_`, `-` and camelCase). `deny` lists the
   server's tools the run must never call. Allow plus deny is the classified list the self-check uses.
@@ -84,7 +85,7 @@ Per transport: `name` (`mcp` or `gh`), `allow`, `deny`, `ops`.
   that bare flag once, on a form that names it, and no other gh flag on an `api` call.
 
 An op is `{tool, params}` (mcp) or `{argv}` / `{api}` (gh), plus optional `paging` (list_items only:
-`style` cursor, offset or limit, `page_size`, `cursor_param`, `next_field`), `unverified`, `structured` and, on a gh
+`style` cursor, offset, limit or page, `page_size`, `cursor_param`, `next_field`; `page` is numbered from 1 and adds `total_pages_field`, `related_param`, `related_total_field`), a `sequence` step may declare `scoped_delete` (below), `unverified`, `structured` and, on a gh
 op, `min_version` (`X.Y.Z`, three numbers: the first gh release with the op's flag; `start` reads `gh --version` and
 turns the op off for the run when it is below, or cannot be read, with a warning naming both; the validator refuses a
 malformed value and one on an mcp op). A template value `"{name}"` is a placeholder; a word may also embed placeholders
@@ -230,11 +231,12 @@ write; the guard adds the freshness limit (default 600 seconds) on top.
 
 State directory: `GROOM_STATE_DIR`, else `$XDG_STATE_HOME/groom`, else `~/.local/state/groom`.
 
-| File                 | Content                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runs/<run_id>.json` | `schema` `groom-run/v1`, `run_id`, `nonce`, `status` (`active`, `finished`), `started_at`, `expires_at`, `finished_at`, `transport`, `server`, `server_prefixes`, `scope`, `session_id`, `read_ttl_seconds`, `profile` (embedded so the hook needs no YAML), `read_set` (`{"<scope>#<item>": {version, at, source}}`), `readonly` (`{key: "mirror" or "doc"}`, bare or scope-qualified keys), `lock` (reserved for block 8) |
-| `runs/<run_id>.live` | the lease: `{run_id, nonce, session_id, server, server_prefixes}`, removed by `finish_run`                                                                                                                                                                                                                                                                                                                                  |
-| `active.json`        | the marker the hook looks for, same content as the lease                                                                                                                                                                                                                                                                                                                                                                    |
+| File                                                 | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runs/<run_id>.json`                                 | `schema` `groom-run/v1`, `run_id`, `nonce`, `status` (`active`, `finished`), `started_at`, `expires_at`, `finished_at`, `mode` (`write` or `read-only`; a file without it is a write run, any other value reads as read-only), `transport`, `server`, `server_prefixes`, `scope`, `session_id`, `read_ttl_seconds`, `profile` (embedded so the hook needs no YAML), `read_set` (`{"<scope>#<item>": {version, at, source}}`), `readonly` (`{key: "mirror" or "doc"}`, bare or scope-qualified keys), `lock` (reserved for block 8) |
+| `runs/<run_id>.batch.json`, `runs/<run_id>.replies/` | MCP step protocol (the run file also holds `planned`, the ledger of every planned call by id, which `load_replies` binds records to): the open batch (`{seq, entries: [{id, tool, args}]}`, at most 25 planned reads) and one reply record per planned call that ran (`{id, tool, args, kind, at}` plus `value` for `ok`, `reason` for `error`, `malformed`, `refused`); removed by `finish_run`                                                                                                                                   |
+| `runs/<run_id>.live`                                 | the lease: `{run_id, nonce, session_id, server, server_prefixes}`, removed by `finish_run`                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `active.json`                                        | the marker the hook looks for, same content as the lease                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `start_run` needs `server` for both transports (the hook gates that server's tools during a `gh`
 run too) and `scope`: a list of `owner/repo` entries (required form for a `gh` run) or one workspace
@@ -259,6 +261,15 @@ States the hook tells apart:
 `load_active_run` raises `GuardError` when broken, and `start_run` refuses then. Recovery: call
 `finish_run(run_id)`, or remove `active.json` and `runs/*.live` by hand outside the agent.
 
+`decide` also denies `read-only-run` for every write op in a read-only run, whatever was read, and
+`scoped-delete` for a scoped-delete step call whose id the run's own relation read did not name. The scoped exception:
+a profile `sequence` step with `scoped_delete: {read, id_field, item_field, match}` (non-final; the op's final step is
+its own non-destructive tool; the tool stays in `deny`) is allowed only in a live write run, with exactly the step's
+one argument, for an id a `read` reply recorded by the hook names as a row whose `match` fields and whose `item_field`
+(equal to the task the read was for) hold, for a child the hook saw read, inside the read TTL and before any
+relation write dropped the read. `tracker_profile.deny_rules` still emits the tool's permission deny rule, which
+overrides the hook: the exception works only if the human leaves that one rule out.
+
 Reads are recorded two ways, with one rule: a `get_item` call of the run's transport (the exact
 allow-listed form, `gh issue view <item> --repo <owner>/<repo> ...` for `gh`) that returned a JSON
 object is recorded under `<scope>#<item>`, with the object's top-level `version` (if any) and the
@@ -273,19 +284,29 @@ it records with any other source unlocks nothing.
 Registered in `hooks/manifest.json` (rendered to `hooks.json` by `scripts/render-hooks.sh`), both
 running `skills/groom/scripts/guard.py`:
 
-| id                  | event                      | matcher                                               | enforce |
-| ------------------- | -------------------------- | ----------------------------------------------------- | ------- |
-| `groom-guard`       | `tool.before` (PreToolUse) | `Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.*` | block   |
-| `groom-guard-reads` | `tool.after` (PostToolUse) | `Bash\|mcp__.*`                                       | warn    |
+| id                  | event                      | matcher                                                                 | enforce |
+| ------------------- | -------------------------- | ----------------------------------------------------------------------- | ------- |
+| `groom-guard`       | `tool.before` (PreToolUse) | `Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|Read\|Grep\|Glob\|mcp__.*` | block   |
+| `groom-guard-reads` | `tool.after` (PostToolUse) | `Bash\|mcp__.*`                                                         | warn    |
 
 - No marker or lease: exit 0, no output, for every tool and any input. This path imports `os` and
   `sys` only; Python compiling the script is most of its cost.
 - Another session than the run's `session_id`: passes untouched.
-- PostToolUse: records reads as above and never prints anything.
+- PostToolUse: records reads as above and never prints anything. With a batch open it also stores the reply of a
+  call that is a planned entry with no reply yet (`parse_reply`: arrays and `[]` kept, `isError` stored as an error,
+  over 2 MiB or non-JSON text stored as refused or malformed without its content; a secret-shaped string stored as
+  `<withheld: secret-shaped text>`); a call of another
+  server, with other arguments or already answered stores nothing. It also records the relation rows of a
+  `scoped_delete` read and drops them when a relation write touches the task or the id.
 - PreToolUse, live or broken run: a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` whose path
   resolves (symlinks and `..` included) into the state directory, or a Bash command naming the state
   directory, an ancestor of it inside the home directory, `active.json`, `runs/<run_id>`, the lease,
-  `GROOM_STATE_DIR` or `$XDG_STATE_HOME`, is denied with `state-protected`.
+  `GROOM_STATE_DIR` or `$XDG_STATE_HOME`, is denied with `state-protected`; so is a `Read`, `Grep` or `Glob` whose
+  path, search root (the cwd when none is given) or pattern reaches it, and an MCP tool that runs code or touches
+  files (name matches exec, shell, run, file, read, write, batch and so on, never the tracker's own tools) whose input
+  strings name it. Relative paths resolve against the payload's `cwd`. This is string matching, not a sandbox.
+- PreToolUse, live run with an open batch: a call on the run's server is denied `unplanned-call` unless its tool and
+  arguments equal (canonical JSON) a planned entry, and `replayed-call` once that entry has a reply.
 - PreToolUse, live run: MCP calls of the run's server go through `decide()`. The server matches a
   recorded prefix, or the manifest server name as the last `_`-separated segment of the prefix
   (`mcp__fake__`, `mcp__plugin_x_fake__`, `mcp__claude_ai_Fake__`; `notfake` does not match). A

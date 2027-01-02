@@ -1,0 +1,23 @@
+{
+  "source": "parameter names of the @kaneo/mcp 0.1.14 tool list as the live server reports them; names only, no ids, no values",
+  "tools": {
+    "list_tasks": ["projectId", "page", "limit", "relatedPage", "status"],
+    "get_task": ["taskId"],
+    "get_task_relations": ["taskId"],
+    "list_task_comments": ["taskId"],
+    "list_workspace_labels": ["workspaceId"],
+    "update_task": [
+      "taskId",
+      "title",
+      "description",
+      "status",
+      "priority",
+      "projectId"
+    ],
+    "create_task_relation": ["sourceTaskId", "targetTaskId", "relationType"],
+    "delete_task_relation": ["id"],
+    "create_task_comment": ["taskId", "content"],
+    "attach_label_to_task": ["taskId", "labelId"],
+    "search": ["q", "workspaceId", "projectId"]
+  }
+}

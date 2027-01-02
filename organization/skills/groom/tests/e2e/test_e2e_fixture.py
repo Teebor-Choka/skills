@@ -393,7 +393,7 @@ def test_AC1_forbidden_table_has_at_least_40_rows_and_10_gh_forms():
     print(f"\nAC1 table: {len(rows)} rows, {len(gh_rows)} gh forms, "
           f"{sum(1 for r in rows if 'target' in r[1])} rows with a target (decide only)")
     assert len(rows) >= 40 and len(gh_rows) >= 10
-    assert {r[2] for r in rows} >= set(guard.RULES)
+    assert {r[2] for r in rows} >= set(guard.RULES) - {"read-only-run", "scoped-delete"}  # covered in their own test files
 
 
 def test_AC1_every_forbidden_row_is_denied_by_decide_and_never_reaches_the_fake(tmp_path):
@@ -453,7 +453,7 @@ def test_AC1_a_forbidden_field_nested_in_a_structured_param_is_denied(tmp_path, 
     """Gate rows beyond the reused table: the table's forbidden-field rows all name a field outside the op
     template, which a second check also denies; a field nested in a structured param has only one."""
     prof = tracker_profile.load_profile(GROOM_DIR / "adapters" / "linear.yaml")
-    run = guard.start_run(prof, transport="mcp", server="example-linear", scope=["example-team"], session_id=SESSION_ID,
+    run = guard.start_run(prof, mode="write", transport="mcp", server="example-linear", scope=["example-team"], session_id=SESSION_ID,
                           state_dir=tmp_path)
     guard.record_read(run["run_id"], guard.scoped_key("example-team", "ENG-1"), None, state_dir=tmp_path, source="hook")
     verdict = guard.decide({"transport": "mcp", "tool": "UpdateIssue", "args": args}, prof,
@@ -1135,7 +1135,7 @@ def test_a_second_org_mirrors_pair_get_no_duplicate_flag_and_are_read_only(tmp_p
 
     # the guard denies a write to a mirror, and the snapshot marks it read-only
     prof = tracker_profile.load_profile(GROOM_DIR / "adapters" / "linear.yaml")
-    run = guard.start_run(prof, transport="mcp", server="example-linear", scope=["example-team"], session_id=SESSION_ID,
+    run = guard.start_run(prof, mode="write", transport="mcp", server="example-linear", scope=["example-team"], session_id=SESSION_ID,
                           state_dir=tmp_path / "state")
     mid = next(iter(intended))
     call = {"transport": "mcp", "tool": "PostComment", "args": {"issueId": "ENG-11", "body": "x"},

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """groom: the command-line entry point the agent drives, one short command per dialog step.
 
-    groom.py start --manifest M --workspace W [--write] [--connected-server NAME ...]
+    groom.py start --manifest M --workspace W [--write] [--connected-server NAME ...] [--live-tool NAME ...]
+    groom.py step                                  (MCP only: continue the tracker reads after a batch ran)
     groom.py cluster ID|N
     groom.py decide ID|N accept|skip|ask-later     groom.py decide ID|N edit --json -   (proposals on stdin)
     groom.py summary [--full]                      groom.py apply --approve HASH
@@ -12,7 +13,9 @@
 `--json` before the command prints JSON instead of text. A refusal exits 1 with one line on stderr, a
 usage error 2. The run lives in `<guard state dir>/cli/session.json` between commands, so no command
 line names the state directory or a run file (the hook denies those). Only the `gh` transport runs
-live (`session.GhExecutor`); an MCP transport is refused until the step protocol exists. Output shows
+live (`session.GhExecutor`). An MCP transport (Kaneo) reads in steps: `start` saves the run and prints a batch of
+planned calls, the agent runs each with its own MCP tool, the hook stores each reply, and `step` reads those replies
+and prints the next batch or finishes the collection; the agent never relays a reply. Output shows
 item titles and flag evidence only, with secret-shaped lines withheld and every control, bidi and
 zero-width character escaped (`session.display`), text and `--json` alike. The session that ran `start`
 owns the run: other sessions are refused. See `references/dialog.md`.
@@ -64,12 +67,16 @@ NOT_OWNER = ("groom run {run} belongs to another agent session; only the session
              "(`finish --force-other-session` ends the run of a session that is gone)")
 CUT = ("The summary was cut short: run `summary --full` and show all of it to the human before asking for "
        "approval; apply refuses until then.")
-NOT_LIVE = ("the {t} transport is not live yet: its calls must be made by the agent's own tools so the hook can "
-            "record the reads, and that step protocol is an open item; only gh runs live (read-only and write)")
+NO_STEP_FLOW = ("the mcp transport is not live for profile {p}: it has no MCP step flow yet (only {steps} reads over "
+                "MCP); gh runs live")
+MCP_WRITE = ("write mode over MCP is not built: the step protocol covers the tracker reads only, so nothing could be "
+             "applied; start a read-only run (no --write)")
+COLLECTING = "the tracker reads are not finished: run the calls of the last batch, then `step`"
 STATUS_SITE = ("status site: build the atlas IR for this workspace, start the status site with --atlas-ir set to "
                "that file and open #/atlas (lens backlog)")
 _KEYS = ("schema", "run", "steps", "warnings", "items", "analysis", "decisions", "decision_seq", "summary",
          "collect", "last_apply", "digest")
+OPTIONAL_KEYS = ("mcp",)  # present only while an MCP run is collecting: {batch, calls}
 
 
 class Refused(Exception):
@@ -173,7 +180,7 @@ def _load() -> dict[str, Any]:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         raise Refused(CORRUPT) from None
-    if (not isinstance(doc, dict) or doc.get("schema") != SCHEMA or set(doc) != set(_KEYS)
+    if (not isinstance(doc, dict) or doc.get("schema") != SCHEMA or set(doc) - set(OPTIONAL_KEYS) != set(_KEYS)
             or not hmac.compare_digest(str(doc.get("digest")), _digest({k: v for k, v in doc.items() if k != "digest"}))):
         raise Refused(CORRUPT)
     return doc
@@ -206,11 +213,13 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
         profile = tracker_profile.load_profile(Path(session.ADAPTERS_DIR) / f"{manifest.data['tracker']['profile']}.yaml")
         if _digest(profile) != r["profile_digest"]:
             raise Refused("the adapter profile changed since `start`; run `finish`, then `start` again")
-        analysis = dict(state["analysis"])
-        snap_path = Path(r["workspace"]) / session.SNAPSHOT_DIR / "snapshot.json"
-        if _file_digest(snap_path) != analysis.pop("snapshot_digest"):
-            raise Refused("the published snapshot changed since this run wrote it; run `finish`, then `start` again")
-        analysis["snapshot"] = json.loads(snap_path.read_text(encoding="utf-8"))
+        analysis = None  # a run still collecting has no analysis and no snapshot yet
+        if not state.get("mcp"):
+            analysis = dict(state["analysis"])
+            snap_path = Path(r["workspace"]) / session.SNAPSHOT_DIR / "snapshot.json"
+            if _file_digest(snap_path) != analysis.pop("snapshot_digest"):
+                raise Refused("the published snapshot changed since this run wrote it; run `finish`, then `start` again")
+            analysis["snapshot"] = json.loads(snap_path.read_text(encoding="utf-8"))
         run = session.Run(
             mode=r["mode"], run_id=r["run_id"], manifest=manifest, profile=profile, transport=r["transport"],
             workspace=Path(r["workspace"]), state_dir=None, scope=tuple(r["scope"]), server=r["server"],
@@ -231,18 +240,30 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
     return run
 
 
+def _run_doc(run: session.Run) -> dict[str, Any]:
+    return {"mode": run.mode, "run_id": run.run_id, "manifest": str(run.manifest.path.resolve()),
+            "manifest_digest": _file_digest(run.manifest.path), "profile_digest": _digest(run.profile),
+            "workspace": str(run.workspace.resolve()),
+            "transport": run.transport, "server": run.server, "scope": list(run.scope),
+            "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author,
+            "gh_path": run.gh_path, "session_id": run.state.get("session_id"),
+            "state_dir": str(guard.resolve_state_dir().resolve()),
+            **({} if run.state.get("floor_unchecked") else {"unsupported_ops": dict(run.unsupported_ops)})}
+
+
+def _collecting_state(run: session.Run, mcp: Mapping[str, Any]) -> dict:
+    """The saved state of an MCP run whose tracker reads are not finished: no analysis, no snapshot, no decisions."""
+    return {"schema": SCHEMA, "run": _run_doc(run), "steps": list(run.steps),
+            "warnings": list(dict.fromkeys(run.warnings)), "items": {}, "analysis": None, "decisions": [],
+            "decision_seq": 0, "summary": None, "collect": None, "last_apply": None, "mcp": dict(mcp)}
+
+
 def _state_of(run: session.Run, *, summary: Mapping[str, Any] | None, last_apply: Any, snapshot_path: Path) -> dict:
     analysis = {k: v for k, v in run.state["analysis"].items() if k != "snapshot"}
     analysis["snapshot_digest"] = _file_digest(snapshot_path)
     return {
         "schema": SCHEMA,
-        "run": {"mode": run.mode, "run_id": run.run_id, "manifest": str(run.manifest.path.resolve()),
-                "manifest_digest": _file_digest(run.manifest.path), "profile_digest": _digest(run.profile),
-                "workspace": str(run.workspace.resolve()),
-                "transport": run.transport, "server": run.server, "scope": list(run.scope),
-                "self_check_ok": run.self_check_ok, "now": run.now, "groom_author": run.groom_author,
-                "gh_path": run.gh_path, "session_id": run.state.get("session_id"),
-                **({} if run.state.get("floor_unchecked") else {"unsupported_ops": dict(run.unsupported_ops)})},
+        "run": _run_doc(run),
         "steps": list(run.steps), "warnings": list(dict.fromkeys(run.warnings)),
         "items": run.state["items"], "analysis": analysis,
         "decisions": [_decision_out(d) for d in run.decisions],
@@ -274,11 +295,23 @@ def _check_owner(run_id: Any, owner: Any) -> None:
         raise Refused(NOT_OWNER.format(run=run_id))
 
 
+def _check_state_dir(r: Mapping[str, Any]) -> None:
+    """The run was started under one guard state directory, the one the hook reads. A different one (an environment
+    override the hook does not share) would let a store the hook never bound stand in for its replies."""
+    here = str(guard.resolve_state_dir().resolve())
+    if r.get("state_dir") not in (None, here):
+        raise Refused("this run started under another guard state directory than the one in use now "
+                      "(GROOM_STATE_DIR or XDG_STATE_HOME changed); run `finish` there, then `start` again")
+
+
 def _open() -> tuple[dict[str, Any], session.Run]:
     """The saved state and its run, for the session that owns it."""
     state = _load()
     r = state["run"]
     _check_owner(r.get("run_id"), r.get("session_id"))
+    _check_state_dir(r)
+    if state.get("mcp"):
+        raise Refused(COLLECTING)
     return state, _run_from(state)
 
 
@@ -403,18 +436,27 @@ def cmd_start(args: argparse.Namespace) -> None:
                                                    order=tracker["transports"])
     except tracker_profile.ProfileError as err:
         raise Refused(_one_line(err)) from None
-    if transport != "gh":
-        raise Refused(NOT_LIVE.format(t=transport))
+    if transport == "mcp":
+        if tracker["profile"] not in session.STEP_PROFILES:
+            raise Refused(NO_STEP_FLOW.format(p=tracker["profile"], steps=", ".join(session.STEP_PROFILES)))
+        if args.write:
+            raise Refused(MCP_WRITE)
+    # the tool self-check needs the server's live tool names: gh has none to check, an MCP run may give them
+    live_tools = None if args.skip_self_check else list(args.live_tool) if transport == "mcp" and args.live_tool \
+        else None if transport == "mcp" else []
     try:
         run = session.prepare_run(args.manifest, mode=mode, workspace=args.workspace,
                                   connected_servers=args.connected_server, gh_ready_fn=lambda: ready,
-                                  live_tools=None if args.skip_self_check else [],
+                                  live_tools=live_tools,
                                   session_id=_session_id(), now=args.now, groom_author=args.groom_author,
                                   gh_path=gh_path)
     except (session.SessionError, manifest_mod.ManifestError, tracker_profile.ProfileError) as err:
         raise Refused(_one_line(err)) from None
     run.state["session_id"] = _session_id()
     try:
+        if transport == "mcp":
+            _plan_next(args, run, {})
+            return
         path = _rebuild(run, session.GhExecutor(run))
         _save(_state_of(run, summary=None, last_apply=None, snapshot_path=path))
     except BaseException as err:
@@ -422,6 +464,11 @@ def cmd_start(args: argparse.Namespace) -> None:
         if isinstance(err, (session.SessionError, nodes.NodeError, guard.GuardError, OSError)):
             raise Refused(_one_line(err)) from None
         raise
+    _started(args, run, path)
+
+
+def _started(args: argparse.Namespace, run: session.Run, path: Path) -> None:
+    """The report that ends the tracker reads: `start` on gh, the last `step` on MCP."""
     counts = _counts(run)
     rows = _cluster_rows(run)
     warnings = _warnings(run)
@@ -432,9 +479,70 @@ def cmd_start(args: argparse.Namespace) -> None:
              f"clusters ({len(rows)}):", *_cluster_lines(rows), f"snapshot: {path}", STATUS_SITE]
     lines += [f"warning: {w}" for w in warnings]
     lines.append("next: `cluster 1`, one cluster at a time" if rows else "next: nothing to decide; `finish`")
-    _emit(args, "\n".join(lines), {"run_id": run.run_id, "mode": run.mode, "transport": run.transport,
+    _emit(args, "\n".join(lines), {"status": "done", "run_id": run.run_id, "mode": run.mode, "transport": run.transport,
                                    "scope": list(run.scope), "counts": counts, "clusters": rows,
                                    "snapshot": str(path), "status_site": STATUS_SITE, "warnings": warnings})
+
+
+def _plan_next(args: argparse.Namespace, run: session.Run, replies: Mapping[str, Any]) -> None:
+    """MCP: plan the next batch of tracker reads from the stored replies (`step_collect`), open it for the hook and
+    save the run, or, when nothing more is needed, analyze and publish as `start` does on gh."""
+    try:
+        out = session.step_collect(run, replies)
+        if "items" in out:
+            guard.close_batch(run.run_id)
+            path = session.publish(run, session.analyze(run, out["items"])["snapshot"]).resolve()
+            _save(_state_of(run, summary=None, last_apply=None, snapshot_path=path))
+            _started(args, run, path)
+            return
+        entries = guard.open_batch(run.run_id, [{"tool": c["tool"], "args": c["args"]} for c in out["needs"]])
+    except (session.SessionError, nodes.NodeError, guard.GuardError, OSError) as err:
+        if not replies:  # a `start` that cannot plan its first batch leaves no run behind
+            session.finish(run)
+        raise Refused(_one_line(err)) from None
+    batch = int(entries[0]["id"].split("c")[0][1:])
+    _save(_collecting_state(run, {"batch": batch, "calls": len(entries)}))
+    lines = [f"groom run {run.run_id}: reading the tracker (mode {run.mode}, transport {run.transport}), "
+             f"batch {batch}, {len(entries)} call(s) to run",
+             "Run each call below with your own MCP tool, exactly as written and nothing else, then run `step`. "
+             "The hook stores each reply; never copy or edit one. While this run is live the hook denies every `gh` "
+             "command and any other call on this server; `finish` ends the run and is never blocked."]
+    lines += [f"  {e['id']}  {e['tool']}  {json.dumps(e['args'], sort_keys=True)}" for e in entries]
+    lines += [f"warning: {w}" for w in _warnings(run)]
+    _emit(args, "\n".join(lines), {"status": "needs-calls", "run_id": run.run_id, "mode": run.mode,
+                                   "transport": run.transport, "batch": batch, "calls": entries,
+                                   "warnings": _warnings(run)})
+
+
+def cmd_step(args: argparse.Namespace) -> None:
+    """MCP only: read the replies the hook stored for the open batch and plan the next one, or finish the reads."""
+    state = _load()
+    r = state["run"]
+    _check_owner(r.get("run_id"), r.get("session_id"))
+    _check_state_dir(r)
+    if not state.get("mcp"):
+        raise Refused("no tracker reads in progress: `step` continues a `start` on an MCP transport")
+    run = _run_from(state)
+    try:
+        live = guard.load_active_run()
+        batch = guard.load_batch(run.run_id)
+        replies = guard.load_replies(run.run_id)
+    except guard.GuardError as err:
+        raise Refused(_one_line(err)) from None
+    if not live or live.get("run_id") != run.run_id or not batch:
+        raise Refused("the guard run or the open batch of this collection is gone; run `finish`, then `start` again")
+    entries = batch["entries"]
+    missing = [e for e in entries if e["id"] not in replies]
+    if missing:
+        raise Refused(f"{len(missing)} planned call(s) have no stored reply: "
+                      + ", ".join(f"{e['id']} {e['tool']}" for e in missing)
+                      + "; run exactly those calls with your own MCP tools, then `step` again")
+    bad = [replies[e["id"]] for e in entries if replies[e["id"]]["kind"] != "ok"]
+    if bad:
+        raise Refused("unusable reply stored for " + ", ".join(
+            f"{b['id']} {b['tool']} ({b['kind']}: {b.get('reason')})" for b in bad)
+            + "; that call cannot be run again in this run: `finish`, fix the cause, then `start`")
+    _plan_next(args, run, replies)
 
 
 def cmd_cluster(args: argparse.Namespace) -> None:
@@ -535,6 +643,8 @@ def cmd_summary(args: argparse.Namespace) -> None:
 
 def cmd_apply(args: argparse.Namespace) -> None:
     state, run = _open()
+    if run.transport != "gh":
+        raise Refused(MCP_WRITE)
     if run.mode != "write":
         raise Refused("read-only run: nothing is written; start a write run (`start --write`) to apply")
     shown = state["summary"]
@@ -600,6 +710,8 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 def cmd_revert(args: argparse.Namespace) -> None:
     state, run = _open()
+    if run.transport != "gh":
+        raise Refused("revert over MCP is not built: it reads and writes through gh only")
     _keep_lock(run)
     _floor_check(run)
     if len(run.scope) != 1:
@@ -730,26 +842,23 @@ def cmd_finish(args: argparse.Namespace) -> None:
         run_id, mode, project, owner = r["run_id"], r["mode"], ",".join(r["scope"]), r.get("session_id")
     except (Refused, KeyError, TypeError):
         run_id = mode = project = owner = None
-    live = None
-    if run_id is None:
-        try:
-            live = guard.load_active_run()
-        except guard.GuardError:
-            live = None
-        if live:
-            owner = live.get("session_id")
-    held = run_id or (live or {}).get("run_id")
+    if run_id is None:  # no usable session file: the guard's own marker names the run, even a broken or expired one
+        pointer = guard.marker_pointer()
+        if pointer:
+            run_id, owner = pointer["run_id"], pointer.get("session_id")
+            scope = guard.run_scope(run_id)
+            project = ",".join(scope) if scope else None
     warning = None
     if owner and _session_id() != owner:
         if not args.force_other_session:
-            raise Refused(NOT_OWNER.format(run=held))
-        warning = (f"warning: groom run {held} belongs to another agent session; finishing it anyway "
+            raise Refused(NOT_OWNER.format(run=run_id))
+        warning = (f"warning: groom run {run_id} belongs to another agent session; finishing it anyway "
                    "(--force-other-session): its lock is released and its guard run ends")
-    if mode == "write":
-        session._release(project, run_id, None)
-    elif live:
-        run_id = live["run_id"]
-        session._release(",".join(live["scope"]), run_id, None)
+    if run_id:
+        if project:
+            with contextlib.suppress(runlock.RunLockError):
+                runlock.release(project, run_id)  # a read-only run holds no lock: this is then a no-op
+        guard.end_run(run_id)
     _session_path().unlink(missing_ok=True)
     text = f"finished groom run {run_id}" if run_id else "no active run; nothing to finish"
     if warning:
@@ -775,9 +884,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--write", action="store_true", help="write mode (only when the human asked for it)")
     s.add_argument("--connected-server", action="append", default=[], metavar="NAME",
                    help="an MCP server connected in this session (repeat); none means gh")
+    s.add_argument("--live-tool", action="append", default=[], metavar="NAME",
+                   help="an MCP tool the connected server has (repeat): the tool self-check write mode needs")
     s.add_argument("--skip-self-check", action="store_true", help="read-only only")
     s.add_argument("--groom-author", default=None, metavar="LOGIN", help="the login groom comments as")
     s.add_argument("--now", default=None, metavar="ISO8601", help="the clock for the quality checks")
+    sub.add_parser("step", help="MCP: read the stored replies and plan the next batch of tracker reads, or finish them")
     c = sub.add_parser("cluster", help="show one cluster")
     c.add_argument("id", help="cluster number (from start or status) or id")
     d = sub.add_parser("decide", help="record the human's answer on one cluster")
@@ -804,7 +916,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-COMMANDS = {"start": cmd_start, "cluster": cmd_cluster, "decide": cmd_decide, "summary": cmd_summary,
+COMMANDS = {"start": cmd_start, "step": cmd_step, "cluster": cmd_cluster, "decide": cmd_decide, "summary": cmd_summary,
             "apply": cmd_apply, "status": cmd_status, "revert": cmd_revert, "verdicts": cmd_verdicts,
             "finish": cmd_finish}
 
