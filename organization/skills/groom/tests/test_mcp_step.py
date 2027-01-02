@@ -280,3 +280,28 @@ def test_a_mixed_case_random_user_id_does_not_trip_the_secret_scan(tmp_path):
     server = LiveKaneo([task(1, userId="aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE")])
     items, _ = drive(prepare(tmp_path), server, tmp_path)
     assert len(items) == 1
+
+
+def test_an_item_carries_its_ticket_key_from_the_project_slug_and_the_task_number(tmp_path):
+    """#273: `<slug>-<number>`, the tracker's own key (the double's project slug is `example`)."""
+    server = LiveKaneo([task(1, number=18), task(2, number=20)])
+    items, _ = drive(prepare(tmp_path), server, tmp_path)
+    assert {i["id"]: i["key"] for i in items} == {tid(1): "example-18", tid(2): "example-20"}
+
+
+def test_orphans_citing_an_epics_ticket_key_are_grouped_under_it_and_the_epic_is_no_orphan(tmp_path):
+    """#273 end to end: `Part of example-18` in a description reaches the epic like `#18` would on gh."""
+    def body(n, cite):
+        return f"## Problem\nThe upload {n} fails after token expiry.\n\n## Acceptance criteria\n- [ ] retry once\n\n{cite}\n"
+
+    server = LiveKaneo([task(1, number=18, labels=["epic"], description=body(1, "")),
+                        task(2, number=19, description=body(2, "Part of example-18.")),
+                        task(3, number=20, description=body(3, "See EXAMPLE-18 too."))])
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    clusters = session.analyze(run, items, docs=[])["clusters"]["clusters"]
+    node = lambda n: f"tracker:{kl.PROJECT}/{tid(n)}"  # noqa: E731
+    orphans = [c for c in clusters if c["type"] == "orphans"]
+    assert node(1) not in {i["id"] for c in orphans for i in c["items"]}
+    moved = {p["item"]: p["after"] for c in orphans for p in c["proposals"] if p["op"] == "set_parent"}
+    assert moved == {node(2): node(1), node(3): node(1)}, clusters

@@ -692,7 +692,9 @@ def _kaneo_page(value: Any, what: str) -> dict[str, Any]:
         if not isinstance(extra, list) or not all(isinstance(t, Mapping) for t in extra):
             raise NormalizationError(f"profile kaneo: {what} has {key} that is not a task list")
         rows += [(t, None, label) for t in extra]
-    return {"total": max(1, pag["totalPages"]), "related_total": max(1, pag["relatedTotalPages"]), "rows": rows}
+    slug = data.get("slug")
+    return {"total": max(1, pag["totalPages"]), "related_total": max(1, pag["relatedTotalPages"]), "rows": rows,
+            "slug": slug if isinstance(slug, str) and slug else None}
 
 
 def _kaneo_parents(value: Any, task_id: str) -> list[str]:
@@ -773,6 +775,7 @@ class KaneoConnector:
         size, item_rx = self.page_size, self.item_rx
         needs: list[connector.Call] = []
         tasks: dict[tuple[str, str], dict[str, Any]] = {}
+        slugs: dict[str, str] = {}  # scope -> the project slug the list reply names: the prefix of a ticket key
         pages, truncated, warnings = 0, False, []
         withheld: list[str] = []  # ids of tasks whose reply text held a secret: left out, named in a warning
 
@@ -813,6 +816,8 @@ class KaneoConnector:
             if first is _MISSING:
                 continue
             head = _kaneo_page(first, "the first list page")
+            if head["slug"]:
+                slugs[scope] = head["slug"]
             if head["total"] > max_pages:  # a server-claimed count is capped by the budget, never looped to
                 truncated = True
             for page in range(1, min(head["total"], max_pages) + 1):
@@ -899,6 +904,8 @@ class KaneoConnector:
             item["state"] = ("closed" if t["final"] is True or t["extra"] else "open" if t["final"] is False else None)
             item["parents"] = []
             item["version"] = None  # a list row has no columnId: only a `get_task` read has the whole token
+            number = t["row"].get("number")
+            item["key"] = (f"{slugs[scope]}-{number}" if scope in slugs and _count(number) and number else None)
             item["activity"] = _created_floor(t["row"].get("createdAt"), ctx)
             if t["open"]:
                 if have["relations"]:
@@ -1163,9 +1170,10 @@ def _references(items: Sequence[Mapping[str, Any]], closed: set[str]) -> dict[st
     items the run holds count, so a closed item or a number nothing has connects nothing."""
     open_items = [i for i in items if i["node_id"] not in closed]
     known = {(i["scope"].casefold(), i["id"]): i["node_id"] for i in open_items}
+    keys = {(i["scope"].casefold(), i["key"].casefold()): i["node_id"] for i in open_items if i.get("key")}
     out = {}
     for i in open_items:
-        cited = issue_refs.cited(i.get("description"), scope=i["scope"], own=i["node_id"], known=known)
+        cited = issue_refs.cited(i.get("description"), scope=i["scope"], own=i["node_id"], known=known, keys=keys)
         if cited:
             out[i["node_id"]] = cited
     return out

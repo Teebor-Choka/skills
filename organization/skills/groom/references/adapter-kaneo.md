@@ -201,3 +201,10 @@ scoped_delete?}`, `when` only `has_parent`) and `partial_failure` (`failed-parti
 Kaneo answered `RATE_LIMITED` after about 12 calls in one burst, so a batch holds at most 10 calls. The hook stores a
 rate-limit error as kind `error` with a fixed reason (the tracker's text is dropped). The planner runs such a call
 again once, in a batch half as long; a second rate limit, or any other error, ends the run.
+
+## Ticket keys
+
+A list reply names the project `slug` and each task its `number`; an item's `key` is `<slug>-<number>` (`COM-18`).
+UNVERIFIED against a live board: that the key Kaneo shows is the slug in the reply upper-cased, which is why the
+match ignores case. A description that cites the key of an item in the same project groups an orphan like `#N` does.
+An epic with no parent is not an orphan.

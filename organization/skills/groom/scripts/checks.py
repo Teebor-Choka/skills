@@ -308,7 +308,7 @@ def _item_flags(
          f"{MIN_PROSE_WORDS} words of prose in the description"),
         ("no-acceptance", None if _has_acceptance(sections) else "no acceptance criteria section or checklist"),
         ("no-owner", None if _has_owner(item, sections) else "no owner and no explicit unowned marker"),
-        ("no-parent", None if item.get("parent") else "no parent item, epic or project"),
+        ("no-parent", None if item.get("parent") or item.get("kind") == "epic" else "no parent item, epic or project"),  # an epic has none above it
         ("duplicate-candidate", _duplicate_evidence(item["id"], dup_pairs)),
         ("stale", _stale(item, now, int(data.get("stale_days") or DEFAULT_STALE_DAYS))),
     ]

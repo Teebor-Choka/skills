@@ -77,3 +77,31 @@ def test_a_huge_number_cannot_stop_a_run():
 @pytest.mark.parametrize("text", ["arabic digit #٥", "in code `#2` and more", "fenced\n```\nfix #2\n```\nend"]) 
 def test_unicode_digits_and_code_spans_cite_nothing(text):
     assert cited(text) == []
+
+
+# ---- ticket keys (#273): `<SLUG>-<number>` of a tracker that defines a key ------------------------------------
+
+KEYS = {(SCOPE.casefold(), "com-18"): f"tracker:{SCOPE}/18", (SCOPE.casefold(), "com-20"): f"tracker:{SCOPE}/20",
+        (OTHER.casefold(), "com-7"): f"tracker:{OTHER}/7"}
+
+
+def keyed(text, own=OWN, scope=SCOPE):
+    return issue_refs.cited(text, scope=scope, own=own, known=KNOWN, keys=KEYS)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Part of COM-18.", [f"tracker:{SCOPE}/18"]),
+    ("see com-20 and COM-18", [f"tracker:{SCOPE}/18", f"tracker:{SCOPE}/20"]),
+    ("COM-18, COM-18", [f"tracker:{SCOPE}/18"]),
+    ("COM-99 is not in the run", []),
+    ("XCOM-18 and COM-180 and COM-18x", []),
+    ("`COM-18` in code", []),
+    ("COM-7 lives in another project", []),
+    ("#1 and COM-20", [f"tracker:{SCOPE}/20"]),
+])
+def test_a_ticket_key_names_an_item_of_the_same_project(text, expected):
+    assert keyed(text) == expected
+
+
+def test_without_keys_a_ticket_key_cites_nothing():
+    assert cited("Part of COM-18.") == []
