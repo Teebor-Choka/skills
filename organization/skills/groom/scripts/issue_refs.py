@@ -22,7 +22,9 @@ _CROSS = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+)#(
 # `#N`: not after a word character, `/`, `&` (an HTML entity) or `#`, and not the start of a longer word.
 _SAME = re.compile(r"(?<![\w/&#])#(\d{1,10})(?![\w-])", re.ASCII)
 # `SLUG-N` (a tracker's own ticket key, e.g. `COM-18`): not glued to a longer word, dash or digit run.
-_KEY = re.compile(r"(?<![\w-])([A-Za-z][A-Za-z0-9]{0,15}-\d{1,10})(?![\w-])", re.ASCII)
+KEY_SLUG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")  # the prefixes a key can be read for
+# not after a word character, `-`, `/` or `.` (a URL, a path, a file name), and not the start of a longer word
+_KEY = re.compile(r"(?<![\w/.-])([A-Za-z][A-Za-z0-9]{0,15})-(\d{1,10})(?![\w-])", re.ASCII)
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)  # a number in code is not a reference to an issue
 
 
@@ -39,6 +41,6 @@ def cited(text: str | None, *, scope: str, own: str, known: Mapping[tuple[str, s
     rest = _CROSS.sub(" ", text)
     for number in _SAME.findall(rest):
         found.add(known.get((scope.casefold(), str(int(number)))) or "")
-    for key in _KEY.findall(rest) if keys else ():
-        found.add(keys.get((scope.casefold(), key.casefold())) or "")
+    for slug, number in _KEY.findall(rest) if keys else ():
+        found.add(keys.get((scope.casefold(), f"{slug}-{int(number)}".casefold())) or "")
     return sorted(f for f in found if f and f != own)

@@ -62,7 +62,7 @@ human. Without the local log only comment blocks by the groom login
 count: the token's login. In a write run `--groom-author LOGIN` is refused unless it is that login; a
 read-only run labels the plan with the author it trusted.
 
-Orphans: every item belongs under an epic, even a lone issue. Orphans are grouped by the `#N` and `owner/repo#N`
+Orphans: every item belongs under an epic, even a lone issue. Orphans are grouped by the `#N`, `owner/repo#N` and (Kaneo) `SLUG-N`
 references in their descriptions (citing is never parenting). A group that reaches an epic in its repo is proposed
 a move under it (tier move); a group with no epic is a `needs-epic` group, and each unreferenced orphan a
 `needs-epic-single` entry: no proposal, because groom cannot create items. Creating the epic is the human's

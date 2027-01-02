@@ -25,7 +25,7 @@ Flags come back in this fixed order.
 | `no-problem-statement` | no non-empty problem section, and under 5 words of other prose                                 | what was missing                                                   |
 | `no-acceptance`        | no non-empty acceptance section and no `- [ ]` checklist item                                  | what was missing                                                   |
 | `no-owner`             | no `owner` field, no non-empty owner section, no explicit unowned marker                       | what was missing                                                   |
-| `no-parent`            | `parent` is null                                                                               | what was missing                                                   |
+| `no-parent`            | `parent` is null, except on an `epic` (nothing sits above one)                                 | what was missing                                                   |
 | `duplicate-candidate`  | another item's title scores at or above the threshold (below)                                  | up to 5 other ids with `score 0.NN`, noted as a candidate          |
 | `stale`                | activity strictly older than `stale_days` (default 90), or no usable activity timestamp        | the activity value and the threshold; or why it cannot be verified |
 | `unverified-ref`       | a path, symbol or key cited in the description cannot be resolved                              | the unresolved references, at most 10, each cut to 80 characters   |

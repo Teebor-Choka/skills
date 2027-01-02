@@ -105,3 +105,25 @@ def test_a_ticket_key_names_an_item_of_the_same_project(text, expected):
 
 def test_without_keys_a_ticket_key_cites_nothing():
     assert cited("Part of COM-18.") == []
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("https://jira.example/browse/COM-18", []),
+    ("branch feature/COM-18", []),
+    ("file.COM-18", []),
+    ("XCOM-18", []),
+    ("COM-18x", []),
+    ("COM-018", [f"tracker:{SCOPE}/18"]),
+])
+def test_a_ticket_key_in_a_path_or_a_longer_word_cites_nothing(text, expected):
+    assert keyed(text) == expected
+
+
+def test_a_key_does_not_cite_its_own_item():
+    assert keyed("COM-18", own=f"tracker:{SCOPE}/18") == []
+
+
+@pytest.mark.parametrize("slug,ok", [("COM", True), ("a1", True), ("x" * 16, True), ("x" * 17, False), ("my-proj", False),
+                                      ("2FA", False), ("A.B", False), ("", False)])
+def test_the_slugs_a_key_can_be_read_for(slug, ok):
+    assert bool(issue_refs.KEY_SLUG.fullmatch(slug)) is ok

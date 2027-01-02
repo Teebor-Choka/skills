@@ -816,8 +816,11 @@ class KaneoConnector:
             if first is _MISSING:
                 continue
             head = _kaneo_page(first, "the first list page")
-            if head["slug"]:
+            if head["slug"] and issue_refs.KEY_SLUG.fullmatch(head["slug"]):
                 slugs[scope] = head["slug"]
+            elif head["slug"]:
+                warnings.append(f"project slug {head['slug']!r} of {scope} cannot prefix a readable ticket key "
+                                "(letters and digits, at most 16, starting with a letter): ticket keys are not read there")
             if head["total"] > max_pages:  # a server-claimed count is capped by the budget, never looped to
                 truncated = True
             for page in range(1, min(head["total"], max_pages) + 1):
@@ -905,7 +908,7 @@ class KaneoConnector:
             item["parents"] = []
             item["version"] = None  # a list row has no columnId: only a `get_task` read has the whole token
             number = t["row"].get("number")
-            item["key"] = (f"{slugs[scope]}-{number}" if scope in slugs and _count(number) and number else None)
+            item["key"] = (f"{slugs[scope]}-{number}" if slugs.get(scope) and _count(number) and number else None)
             item["activity"] = _created_floor(t["row"].get("createdAt"), ctx)
             if t["open"]:
                 if have["relations"]:
@@ -1170,7 +1173,12 @@ def _references(items: Sequence[Mapping[str, Any]], closed: set[str]) -> dict[st
     items the run holds count, so a closed item or a number nothing has connects nothing."""
     open_items = [i for i in items if i["node_id"] not in closed]
     known = {(i["scope"].casefold(), i["id"]): i["node_id"] for i in open_items}
-    keys = {(i["scope"].casefold(), i["key"].casefold()): i["node_id"] for i in open_items if i.get("key")}
+    keys: dict[tuple[str, str], str | None] = {}
+    for i in open_items:
+        if i.get("key"):  # two items with one key: the key names neither
+            k = (i["scope"].casefold(), i["key"].casefold())
+            keys[k] = None if k in keys else i["node_id"]
+    keys = {k: v for k, v in keys.items() if v}
     out = {}
     for i in open_items:
         cited = issue_refs.cited(i.get("description"), scope=i["scope"], own=i["node_id"], known=known, keys=keys)
