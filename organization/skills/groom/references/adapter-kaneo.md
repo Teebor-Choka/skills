@@ -49,7 +49,7 @@ Outside `allow`, in `deny`: `delete_task`, `delete_task_comment`, `delete_label`
 
 `start` saves the run and prints a batch of planned calls; the agent runs each with its own MCP tool;
 the hook stores each reply; `step` reads the store and prints the next batch, or `done`. The planner
-(`session.step_collect`) is a function of the stored replies only:
+(`session.KaneoConnector.plan`, behind `groom-connector/v1`; `session.step_collect` applies its result) is a function of the stored replies only:
 
 1. `list_tasks` page 1, then the other pages (`pagination.totalPages`), then for each page its related
    pages (`relatedPage` 2 up to `relatedTotalPages`). The labels of a task are the union over its related
@@ -157,7 +157,7 @@ is overwritten and no recheck can see it. The test
 
 ## Relation reads and cache
 
-Relations come from `get_task_relations(taskId)`, one call per task per run: `step_collect` plans it once
+Relations come from `get_task_relations(taskId)`, one call per task per run: `KaneoConnector.plan` plans it once
 and the stored reply is the cache. `RelationCache` in the test file is the reference for dropping a
 task's entry when a write changes it.
 
