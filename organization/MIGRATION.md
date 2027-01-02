@@ -1,3 +1,9 @@
+# Migration to organization 8.10.3: groom reads trackers through a connector interface
+
+The Kaneo MCP read planner now sits behind `groom-connector/v1` (`scripts/connector.py`: `Call`, `Reply`, `Ctx`, `Needs`, `Done`, `Capabilities`, `Connector`). `session.step_collect` keeps its signature and result: it looks up the connector for the run's profile in `session.CONNECTORS`, cuts a batch at the connector's `burst` and the guard's maximum, refuses a planned call the guard denies, and applies `Done` (run steps, warnings, state). `KaneoConnector` is a pure function of a `Ctx` and the stored replies; the core resolves `now`. No behaviour change: same calls, same items, same warnings, same refusals. The one new path, the core refusing a planned call the guard denies (`SessionError`), cannot fire for Kaneo: the hook would deny the same call. `STEP_PROFILES` is now derived from `CONNECTORS`. Design: `skill-groom-impls/docs/connector-interface.md`.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.10.2: clearer groom step refusals
 
 Two refusals in the MCP step flow now say more. `step` with planned calls that have no stored reply reprints each call with its arguments, so a lost or cut first print no longer forces `finish` and a new `start` (#271). A reply that is the host's notice that it saved an oversize result to a file is stored as `refused` with the reason "too large, lower the page size of the profile's list op", not as `malformed` (#270). No change to the protocol, the guard rules or the run files.
