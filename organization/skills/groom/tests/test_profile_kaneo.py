@@ -313,6 +313,13 @@ def test_profile_loads_and_has_one_mcp_transport(prof):
     assert prof["capabilities"] == {"hierarchy_levels": 3, "links": False, "parent": True}
 
 
+def test_list_page_size_stays_under_the_host_reply_limit(prof):
+    # 100 tasks came back as about 100 KB live; Claude Code spills a reply over its token cap to a file, and the
+    # step protocol then sees text that is not JSON. 50 is the live server default and leaves about 2x headroom.
+    list_items = next(t for t in prof["transports"] if t["name"] == "mcp")["ops"]["list_items"]
+    assert list_items["paging"]["page_size"] <= 50
+
+
 def test_allow_and_deny_lists_are_exactly_the_documented_tools(prof):
     t = _mcp(prof)
     assert set(t["allow"]) == ALLOW
@@ -546,7 +553,7 @@ def test_a_write_without_a_run_is_denied(prof):
 def test_paging_follows_pagination_total_pages_from_page_one_without_duplicates(prof):
     fake = FakeKaneo([make_task(n) for n in range(1, 251)])
     paging = _mcp(prof)["ops"]["list_items"]["paging"]
-    assert paging["style"] == "page" and paging["page_size"] == 100
+    assert paging["style"] == "page" and paging["page_size"] == 50
     assert (paging["total_pages_field"], paging["related_total_field"]) == ("pagination.totalPages", "pagination.relatedTotalPages")
     seen, page, total = [], 1, 1
     while page <= total:
@@ -555,7 +562,7 @@ def test_paging_follows_pagination_total_pages_from_page_one_without_duplicates(
         out = fake.call(call["tool"], call["args"])
         seen += [t["id"] for c in out["data"]["columns"] for t in c["tasks"]]
         total, page = out["pagination"]["totalPages"], page + 1
-    assert page - 1 == 3 and len(seen) == len(set(seen)) == 250
+    assert page - 1 == 5 and len(seen) == len(set(seen)) == 250
 
 
 # ---- block 5 table: Move ---------------------------------------------------------------------------
