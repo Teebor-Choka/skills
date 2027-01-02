@@ -71,6 +71,19 @@ Status values:
    owner after each publish.
 7. Update the page after every unit changes state and after every owner decision.
 
+## Live mode
+
+Use live mode when the owner keeps the page open on this machine. It replaces steps 3, 5 and 6.
+
+1. Write the data to `build-map.json`: `asof`, `lead`, `foot`, `units` and `target`, with the
+   fields above.
+2. Start `python3 scripts/serve.py --state build-map.json` in the background. Open the URL it
+   prints.
+3. Change a status with `python3 scripts/set.py ID STATUS [NOTE]`. Add a unit with
+   `set.py --add '<unit JSON>'`. The page reloads within 3 seconds, keeps the selected unit and
+   the scroll position, and the server never edits the template.
+4. The server binds `127.0.0.1` only. The page is not shared.
+
 ## Rules
 
 - The page shows state. It decides nothing. A unit moves to `done` through the build's own
