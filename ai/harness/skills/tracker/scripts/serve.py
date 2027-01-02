@@ -3,10 +3,11 @@
 
 usage: serve.py [--state FILE] [--port N]
 
-The state file is JSON: {"asof", "lead", "foot", "units": [...], "target": {...}}. The unit and
-target fields are the ones in SKILL.md. The server fills the template's data block from the file on
-every request, so the template is never edited. The served page polls /version every 3 seconds and
-reloads when the state changes. It keeps the selected unit and the scroll position across reloads.
+The state file is JSON: {"asof", "lead", "foot", "units": [...], "target": {...}}, with an optional
+"stages": [names]. The unit and target fields are the ones in SKILL.md. The server fills the
+template's data block from the file on every request, so the template is never edited. The served
+page polls /version every 3 seconds and reloads when the state changes. It keeps the selected unit
+and the scroll position across reloads.
 Python 3 standard library only. It binds 127.0.0.1 and reads no other file than the template and the
 state file.
 """
@@ -80,8 +81,9 @@ def render(state_path):
     with open(state_path) as f:
         st = json.load(f)
     st["units"], st["target"] = tidy(st["units"], st["target"])
-    block = "  var ASOF = %s;\n  var LEAD =\n    %s;\n  var FOOT =\n    %s;\n  var U = %s;\n  var TARGET = %s;\n" % (
-        json.dumps(st["asof"]), json.dumps(st["lead"]), json.dumps(st["foot"]), js(st["units"]), js(st["target"]))
+    block = "  var ASOF = %s;\n  var LEAD =\n    %s;\n  var FOOT =\n    %s;\n  var U = %s;\n  var TARGET = %s;\n  var STAGES = %s;\n" % (
+        json.dumps(st["asof"]), json.dumps(st["lead"]), json.dumps(st["foot"]), js(st["units"]), js(st["target"]),
+        json.dumps(st.get("stages", []), ensure_ascii=False))
     with open(TEMPLATE) as f:
         lines = f.read().split("\n")
     a = next(i for i, l in enumerate(lines) if l.startswith("  var ASOF"))

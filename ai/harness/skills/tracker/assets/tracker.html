@@ -274,6 +274,23 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .track,
+  .arc {
+    fill: none;
+    stroke-width: 2.5;
+  }
+  .track {
+    stroke: var(--line);
+  }
+  .done .arc {
+    stroke: var(--done);
+  }
+  .active .arc {
+    stroke: var(--active);
+  }
+  .gate .arc {
+    stroke: var(--gate);
+  }
   @keyframes spin {
     to {
       transform: rotate(360deg);
@@ -349,6 +366,56 @@
   .pill.target {
     background: var(--target-bg);
     color: var(--target);
+  }
+  .stages {
+    display: flex;
+    gap: 3px;
+    max-width: 520px;
+    margin-top: 6px;
+  }
+  .stages.done {
+    --sc: var(--done);
+  }
+  .stages.active {
+    --sc: var(--active);
+  }
+  .stages.gate {
+    --sc: var(--gate);
+  }
+  .stages span {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stages i {
+    display: block;
+    height: 6px;
+    margin-bottom: 3px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--wait-bg);
+    overflow: hidden;
+  }
+  .stages i b {
+    display: block;
+    height: 100%;
+    background: var(--sc);
+  }
+  .stages .on i {
+    border-color: var(--sc);
+    background: var(--sc);
+  }
+  .stages .cur {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .stages .cur i {
+    border-color: var(--sc);
   }
   .list {
     display: grid;
@@ -436,7 +503,9 @@
 </main>
 
 <script>
-  /* status: done | active | wait | gate. note: the short state label shown beside the pill. */
+  /* status: done | active | wait | gate. note: the short state label shown beside the pill.
+     Optional: STAGES (stage names) with a unit's stage (name or 0-based index) and pct draw a
+     progress ring; without STAGES, pct alone is the overall percent. */
   var ASOF = "2026-11-20";
   var LEAD =
     "A job scheduler, built from 21 units in six waves. Each circle is one unit, each line a dependency. Select a circle to see what it is and what it must deliver.";
@@ -662,6 +731,7 @@
     what: "One scheduler for every recurring job on the fleet. Each run is validated, logged and measured, and a change to a job is reviewed like code.",
     tgt: "Phase 1 done: the nightly jobs run with stub executors, then on real ones.",
   };
+  var STAGES = [];
   var LABEL = {
     done: "done",
     active: "in progress",
@@ -673,6 +743,46 @@
   U.forEach(function (u) {
     byId[u.id] = u;
   });
+
+  /* stage progress: a data block without STAGES (older copies) draws no rings */
+  var STG = typeof STAGES === "undefined" ? [] : STAGES;
+  function stageOf(u) {
+    if (u.stage == null || !STG.length) return -1;
+    var i = typeof u.stage === "number" ? u.stage : STG.indexOf(u.stage);
+    return i >= 0 && i < STG.length && i === Math.floor(i) ? i : -1;
+  }
+  function pctOf(u) {
+    return u.pct == null ? null : Math.max(0, Math.min(100, +u.pct || 0));
+  }
+  /* overall fraction 0..1, or null for no ring. wait gets none: a ring would touch its name label. */
+  function progress(u) {
+    if (u.st === "target" || u.st === "wait" || !(STG.length || u.pct != null))
+      return null;
+    if (u.st === "done") return 1;
+    var i = stageOf(u),
+      p = pctOf(u);
+    if (i >= 0) return (i + (p || 0) / 100) / STG.length;
+    return STG.length || p == null ? 0 : p / 100;
+  }
+  function stageText(u) {
+    var i = stageOf(u),
+      p = pctOf(u),
+      all = Math.round(progress(u) * 100);
+    if (u.st === "done")
+      return STG.length ? "All " + STG.length + " stages done" : "Done";
+    if (i < 0) return "About " + p + " % done";
+    return (
+      "Stage " +
+      (i + 1) +
+      " of " +
+      STG.length +
+      ": " +
+      STG[i] +
+      (p == null
+        ? ""
+        : " (about " + p + " % through it, " + all + " % overall)")
+    );
+  }
 
   function el(n, a, t) {
     var e = document.createElementNS("http://www.w3.org/2000/svg", n);
@@ -1011,6 +1121,37 @@
       );
     }
   }
+  /* a track and an arc just outside the disc, clear of the labels; starts at 12 o'clock, clockwise */
+  function ring(g, u) {
+    var f = progress(u),
+      c = { cx: u.x, cy: u.y, r: R + 4 };
+    if (f == null) return;
+    g.appendChild(el("circle", Object.assign({ class: "track" }, c)));
+    if (f > 0)
+      g.appendChild(
+        el(
+          "circle",
+          Object.assign(
+            {
+              class: "arc",
+              pathLength: 100,
+              "stroke-dasharray": 100,
+              "stroke-dashoffset": +(100 - f * 100).toFixed(2),
+              transform: "rotate(-90 " + u.x + " " + u.y + ")",
+            },
+            c,
+          ),
+        ),
+      );
+    if (u.st !== "done")
+      g.setAttribute(
+        "aria-label",
+        g.getAttribute("aria-label") +
+          ", about " +
+          Math.round(f * 100) +
+          " % done",
+      );
+  }
   function drawNode(u) {
     var g = el("g", {
       class: "node " + u.st,
@@ -1021,6 +1162,7 @@
     var big = u.st === "target",
       r = big ? R + 9 : R;
     g.appendChild(el("circle", { class: "disc", cx: u.x, cy: u.y, r: r }));
+    ring(g, u);
     if (big) {
       g.appendChild(el("text", { class: "id", x: u.x, y: u.y }, "Goal"));
     } else {
@@ -1161,6 +1303,31 @@
     }
     row("What", u.what);
     row("Target", u.tgt);
+    var si = stageOf(u);
+    if (si >= 0 || (!STG.length && u.pct != null)) {
+      var sv = h("div", "", stageText(u));
+      if (si >= 0) {
+        var bar = h("div", "stages " + u.st);
+        STG.forEach(function (name, k) {
+          var s = h(
+            "span",
+            u.st === "done" || k < si ? "on" : k === si ? "cur" : "",
+            name,
+          );
+          var seg = h("i");
+          if (k === si && u.st !== "done") {
+            var fill = h("b");
+            fill.style.width = (pctOf(u) || 0) + "%";
+            seg.appendChild(fill);
+          }
+          s.insertBefore(seg, s.firstChild);
+          s.title = name;
+          bar.appendChild(s);
+        });
+        sv.appendChild(bar);
+      }
+      row("Stage", sv);
+    }
     if (u.dep && u.dep.length)
       row(
         "Needs",
@@ -1236,6 +1403,15 @@
       '<circle cx="10" cy="10" r="8" fill="var(--target-bg)" stroke="var(--target)" stroke-width="2"/>',
       "target",
     );
+    if (
+      U.some(function (u) {
+        return progress(u) != null;
+      })
+    )
+      key(
+        '<circle cx="10" cy="10" r="8" fill="none" stroke="var(--line)" stroke-width="2"/><circle cx="10" cy="10" r="8" fill="none" stroke="var(--active)" stroke-width="2" pathLength="100" stroke-dasharray="100" stroke-dashoffset="60" transform="rotate(-90 10 10)"/>',
+        "progress through the stages (ring)",
+      );
     var L = document.getElementById("list");
     U.concat([TARGET]).forEach(function (u) {
       var it = h("div", "item");
