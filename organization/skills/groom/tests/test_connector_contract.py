@@ -1,6 +1,6 @@
 """L2 contract scenarios C1 to C10 for the Kaneo connector (`skill-groom-impls/docs/connector-interface.md`).
 
-C3 and C8 describe behaviour that lands in step 2 (adaptive page size, activity from comments); they are strict xfails until then, so the red-first record is in git and the suite stays green.
+C8 describes behaviour that lands in step 2 (activity from comments); they are strict xfails until then, so the red-first record is in git and the suite stays green.
 """
 
 from __future__ import annotations
@@ -60,11 +60,10 @@ def test_c2_three_pages_are_planned_once_each(tmp_path):
     assert sorted(a["page"] for t, a in server.calls if t == "list_tasks") == [1, 1, 2, 2, 3, 3]  # the kit plays twice
 
 
-@step_2(cn.ReplyUnusable)
 def test_c3_an_oversize_page_is_planned_again_with_half_the_limit(tmp_path):
     conn, ctx, _, _ = setup(tmp_path, LiveKaneo([task(1)]))
     page = conn.plan(ctx, {}).calls[0]
-    refused = {cn.call_key(page): cn.Reply("b1c1", page, "refused", None, "reply saved to a file by the host")}
+    refused = {cn.call_key(page): cn.Reply("b1c1", page, "refused", None, "the reply was too large and the host saved it to a file instead")}
     again = conn.plan(ctx, refused)
     assert isinstance(again, cn.Needs) and [(c.tool, c.args["page"], c.args["limit"]) for c in again.calls] == [("list_tasks", 1, 25)]
 

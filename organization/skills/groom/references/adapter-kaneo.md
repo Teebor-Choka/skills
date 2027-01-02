@@ -27,15 +27,15 @@ through `get_task_relations`.
 
 ## Ops
 
-| Op           | Tool                   | Notes                                                                                                                                                                                                                                                                                        |
-| ------------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_items` | `list_tasks`           | `page` from 1 (`style: page`), 50 per page (the live default; a 100-task page is about 100 KB and the host spills it to a file, which `step` refuses as unparseable), `pagination.totalPages` in the reply; `relatedPage` up to `pagination.relatedTotalPages` for labels, links and columns |
-| `get_item`   | `get_task`             | no `version` and no `updatedAt` in the reply; `createdAt` only                                                                                                                                                                                                                               |
-| `set_parent` | `create_task_relation` | `relationType` is the literal `subtask`; another type is denied. A `sequence` precedes it, see below                                                                                                                                                                                         |
-| `comment`    | `create_task_comment`  | the text goes in `content`                                                                                                                                                                                                                                                                   |
-| `add_label`  | `attach_label_to_task` | takes a label id, not a name; adds one and keeps the rest                                                                                                                                                                                                                                    |
-| `add_link`   | none                   | unavailable, degrades to a comment                                                                                                                                                                                                                                                           |
-| `edit_text`  | `update_task`          | `title` and `description` only; `status` is a forbidden field                                                                                                                                                                                                                                |
+| Op           | Tool                   | Notes                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `list_items` | `list_tasks`           | `page` from 1 (`style: page`), 50 per page (the live default; a 100-task page is about 100 KB and the host spills it to a file; the planner then reads the scope at half the limit, see Oversize list pages), `pagination.totalPages` in the reply; `relatedPage` up to `pagination.relatedTotalPages` for labels, links and columns |
+| `get_item`   | `get_task`             | no `version` and no `updatedAt` in the reply; `createdAt` only                                                                                                                                                                                                                                                                       |
+| `set_parent` | `create_task_relation` | `relationType` is the literal `subtask`; another type is denied. A `sequence` precedes it, see below                                                                                                                                                                                                                                 |
+| `comment`    | `create_task_comment`  | the text goes in `content`                                                                                                                                                                                                                                                                                                           |
+| `add_label`  | `attach_label_to_task` | takes a label id, not a name; adds one and keeps the rest                                                                                                                                                                                                                                                                            |
+| `add_link`   | none                   | unavailable, degrades to a comment                                                                                                                                                                                                                                                                                                   |
+| `edit_text`  | `update_task`          | `title` and `description` only; `status` is a forbidden field                                                                                                                                                                                                                                                                        |
 
 Extra reads, under the transport's `reads` (they serve no op): `get_task_relations(taskId)` and
 `list_task_comments(taskId)`. They are in `allow`, the guard treats them as reads, and a reply never
@@ -81,8 +81,8 @@ a string that holds secret-shaped text is stored as a withheld marker (INV-9: th
 disk); `step` then leaves out the task the marker sits in and names its id in a warning, the page is
 kept. A plain identifier under an `id` or `*Id` key is exempt from the opaque-run check only, never from
 the token-prefix, key, JWT and URL checks. `step` refuses when a planned reply is missing, an error,
-refused or malformed, or has a shape the planner does not know. One exception: a rate-limit error of a call not yet
-run twice is planned again (see Rate limits).
+refused or malformed, or has a shape the planner does not know. Two exceptions: a rate-limit error of a call not yet
+run twice, and an oversize list page, are planned again (see Rate limits and Oversize list pages).
 
 What is guaranteed, and what is not. Guaranteed: a reply is stored only by the hook, only for a call
 that is a planned entry of the open batch, only from the exact recorded server prefix (a lookalike such as
@@ -208,3 +208,10 @@ A list reply names the project `slug` and each task its `number`; an item's `key
 UNVERIFIED against a live board: that the key Kaneo shows is the slug in the reply upper-cased, which is why the
 match ignores case. A description that cites the key of an item in the same project groups an orphan like `#N` does.
 An epic with no parent is not an orphan.
+
+## Oversize list pages
+
+A page of long descriptions can pass the host's reply cap; the hook then stores a `refused` reply. The planner reads
+the whole scope again at half the limit (50, 25, 12, 6), because page numbers are per limit; the warning names the size
+used. The run ends when half the size would drop below 5. Each halving also halves how many tasks `max_pages` covers. A list page that is oversize at 50 is a board with very long descriptions: shorten them
+or lower `page_size` in the profile.

@@ -15,6 +15,7 @@ from typing import Any, Mapping, Protocol
 API = "groom-connector/v1"
 
 RATE_LIMITED = "rate limited"  # how the `reason` of a rate-limit error reply starts (the hook writes it)
+OVERSIZE = ("size limit", "too large")  # words in the `reason` of a refused reply that was over the size cap
 MAX_ATTEMPTS = 2  # a rate-limited call is run again once: two runs in all
 
 Item = dict[str, Any]  # the normalized item groom's checks read (`session.normalize_item` documents the keys)

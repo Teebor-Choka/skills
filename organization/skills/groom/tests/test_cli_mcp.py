@@ -241,3 +241,31 @@ def test_step_still_refuses_a_second_rate_limit_on_the_same_call(capsys, sd):
         if code != 0:
             break
     assert code != 0 and "unusable reply" in err and "rate limited" in err
+
+
+def spill_above(server, cap):
+    real = server.call
+    server.call = lambda tool, args: ([{"type": "text", "text": kl.SPILL_TEXT}] if tool == "list_tasks" and args["limit"] > cap
+                                      else real(tool, args))
+
+
+def test_step_finishes_a_run_whose_list_pages_the_host_spills_above_25(capsys, sd):
+    server = LiveKaneo([task(n) for n in range(1, 61)])
+    spill_above(server, 25)
+    doc, _ = drive(capsys, server, sd, max_steps=80)
+    assert doc["status"] == "done" and doc["counts"]["items"] == 60
+    assert any("pages of 25 tasks" in w for w in doc["warnings"])
+
+
+def test_step_ends_with_a_reason_when_every_page_size_is_spilled_and_finish_still_works(capsys, sd):
+    server = LiveKaneo([task(n) for n in range(1, 6)])
+    spill_above(server, 0)
+    code, doc, err = cli_json(capsys, *START)
+    agent = kl.Agent(sd, server, session_id=SESSION_ID)
+    for _ in range(12):
+        agent.run_batch(doc["calls"])
+        code, doc, err = cli_json(capsys, "step")
+        if code != 0:
+            break
+    assert code != 0 and "smallest size tried" in err
+    assert cli(capsys, "finish")[0] == 0

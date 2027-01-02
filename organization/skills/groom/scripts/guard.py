@@ -1062,6 +1062,8 @@ RATE_LIMITED = "rate limited: the tracker asked to slow down"  # the reason of a
 _RATE_LIMIT = re.compile(r"\brate[ _-]?limit|too many requests|\b(?:http|status|code)[ :=]*429\b", re.I)
 
 # Claude Code replaces a tool result over its token cap with a notice that names a file.
+_SPILL_REASON = ("the reply was too large and the host saved it to a file instead; "
+                 "lower the page size of the profile's list op")
 _HOST_SPILL = re.compile(r"exceeds maximum allowed tokens|Output has been saved to", re.I)
 
 
@@ -1070,6 +1072,8 @@ def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
     (`[]` is a reply, not a missing one) and reports an error reply as an error. Kinds: `ok`, `error`, `malformed`
     (no text, or text that is not JSON), `refused` (over MAX_REPLY_BYTES, or secret-shaped text: nothing is kept)."""
     kind, text = _reply_text(resp)
+    if kind == "error" and text and _HOST_SPILL.search(text):  # the host's own notice, flagged as an error
+        return "refused", None, _SPILL_REASON
     if kind == "error":  # the tracker's text is never stored: only whether it asked to slow down
         return "error", None, RATE_LIMITED if text and _RATE_LIMIT.search(text) else "the tool reported an error"
     if kind != "ok" or text is None:
@@ -1080,8 +1084,7 @@ def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
         value = json.loads(text)
     except (ValueError, RecursionError):
         if _HOST_SPILL.search(text):
-            return "refused", None, ("the reply was too large and the host saved it to a file instead; "
-                                     "lower the page size of the profile's list op")
+            return "refused", None, _SPILL_REASON
         return "malformed", None, "the reply text is not JSON"
     try:
         return "ok", _withhold_secrets(value), None
