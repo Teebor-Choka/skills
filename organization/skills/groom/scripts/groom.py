@@ -210,10 +210,12 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
         if _file_digest(manifest_path) != r["manifest_digest"]:
             raise Refused("the manifest changed since `start`; run `finish`, then `start` again")
         manifest = manifest_mod.load_manifest(manifest_path)
-        found = session.locate(manifest)
-        if (_found_doc(found) if found else None) != r.get("connector"):
+        pin = r.get("connector")
+        found = session.locate(manifest, pin)
+        # a run saved before discovery existed has no pin: it stands only on the built-in connector
+        if (_found_doc(found) if found else None) != pin and not (pin is None and (found is None or found.source == "built-in")):
             raise Refused("the connector changed since `start`; run `finish`, then `start` again")
-        profile = tracker_profile.load_profile(session.profile_path(found, manifest.data["tracker"]["profile"]))
+        profile = session.load_profile_of(found, manifest.data["tracker"]["profile"])
         if _digest(profile) != r["profile_digest"]:
             raise Refused("the adapter profile changed since `start`; run `finish`, then `start` again")
         analysis = None  # a run still collecting has no analysis and no snapshot yet
@@ -232,6 +234,8 @@ def _run_from(state: Mapping[str, Any]) -> session.Run:
             warnings=list(state["warnings"]))
     except Refused:
         raise
+    except (session.SessionError, tracker_profile.ProfileError) as err:
+        raise Refused(_one_line(err)) from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Refused(CORRUPT) from None
     run.state.update(items=dict(state["items"]), analysis=analysis, decision_seq=state["decision_seq"],
@@ -430,7 +434,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         manifest = manifest_mod.load_manifest(args.manifest)
         tracker = manifest.data["tracker"]
         found = session.locate(manifest)
-        profile = tracker_profile.load_profile(session.profile_path(found, tracker["profile"]))
+        profile = session.load_profile_of(found, tracker["profile"])
     except (manifest_mod.ManifestError, tracker_profile.ProfileError, session.SessionError) as err:
         raise Refused(_one_line(err)) from None
     gh_path, ready = None, False
@@ -456,7 +460,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     live_tools = None if args.skip_self_check else list(args.live_tool) if transport == "mcp" and args.live_tool \
         else None if transport == "mcp" else []
     try:
-        run = session.prepare_run(args.manifest, mode=mode, workspace=args.workspace,
+        run = session.prepare_run(args.manifest, mode=mode, workspace=args.workspace, found=found,
                                   connected_servers=args.connected_server, gh_ready_fn=lambda: ready,
                                   live_tools=live_tools,
                                   session_id=_session_id(), now=args.now, groom_author=args.groom_author,
@@ -513,7 +517,7 @@ def _plan_next(args: argparse.Namespace, run: session.Run, replies: Mapping[str,
         raise Refused(_one_line(err)) from None
     batch = int(entries[0]["id"].split("c")[0][1:])
     _save(_collecting_state(run, {"batch": batch, "calls": len(entries)}))
-    lines = [f"groom run {run.run_id}: reading the tracker (mode {run.mode}, transport {run.transport}), "
+    lines = [run.found.report(), f"groom run {run.run_id}: reading the tracker (mode {run.mode}, transport {run.transport}), "
              f"batch {batch}, {len(entries)} call(s) to run",
              "Run each call below with your own MCP tool, exactly as written and nothing else, then run `step`. "
              "The hook stores each reply; never copy or edit one. While this run is live the hook denies every `gh` "
