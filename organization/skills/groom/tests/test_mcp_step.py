@@ -330,3 +330,36 @@ def test_two_items_with_one_key_make_that_key_cite_nothing(tmp_path):
     own = {i["id"]: dict(i, description="Part of example-1.") for i in items}
     refs = session._references(list(own.values()), set())
     assert refs == {}
+
+
+def comment(text, at):
+    return {"content": text, "createdAt": at}
+
+
+def test_activity_is_the_newest_comment_even_when_it_is_older_than_the_stale_window(tmp_path):
+    """A7/C8: a known old time is said as it is, so the stale check flags the task as stale, not as unverifiable."""
+    server = LiveKaneo([task(1, createdAt="2025-01-01T10:00:00.000Z")],
+                       comments={tid(1): [comment("a", "2025-03-01T10:00:00.000Z"), comment("b", "2025-06-01T10:00:00.000Z")]})
+    run = prepare(tmp_path)
+    items, _ = drive(run, server, tmp_path)
+    assert items[0]["activity"] == "2025-06-01T10:00:00.000Z"
+    flag = [f for f in session.analyze(run, items, docs=[])["flags"][items[0]["node_id"]] if f["name"] == "stale"][0]
+    assert "cannot be verified" not in flag["evidence"]
+
+
+def test_groom_own_comment_does_not_count_as_activity(tmp_path):
+    import changelog
+    block = changelog.render_block("r", "1", [{"proposal": "p-1", "run_id": "r", "item": "1", "op": "comment", "field": "comments",
+                                               "before": None, "after": "Groom: stale?", "tier": "additive", "decision_id": "d", "at": "t"}])
+    server = LiveKaneo([task(1, createdAt="2025-01-01T10:00:00.000Z")],
+                       comments={tid(1): [comment("Still needed.", "2025-06-01T10:00:00.000Z"),
+                                          comment("Groom: stale?", "2026-12-20T10:00:00.000Z"),
+                                          comment(block, "2026-12-20T10:00:00.000Z")]})
+    items, _ = drive(prepare(tmp_path), server, tmp_path)
+    assert items[0]["activity"] == "2025-06-01T10:00:00.000Z"
+
+
+def test_comments_with_no_times_leave_the_created_floor(tmp_path):
+    server = LiveKaneo([task(1, createdAt="2026-11-01T10:00:00.000Z")], comments={tid(1): [{"content": "no time"}]})
+    items, _ = drive(prepare(tmp_path), server, tmp_path)
+    assert items[0]["activity"] == "2026-11-01T10:00:00.000Z"

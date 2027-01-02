@@ -949,6 +949,9 @@ class KaneoConnector:
                     multi += len(item["parents"]) > 1
                 if have["comments"]:
                     item["comments"] = parse_kaneo_comments(t["comments"])
+                    seen = [at for at in (_activity(c.get("at")) for c in item["comments"]) if at]
+                    if seen:  # the newest comment time is a known activity, even past the stale window; groom's own do not count
+                        item["activity"] = own_activity(item["comments"], max(seen, key=nodes.parse_timestamp)) or item["activity"]
                 if "detail" in t:
                     description = _task_object(t["detail"]).get("description")
                     item["description"] = description if isinstance(description, str) else ""
@@ -962,8 +965,9 @@ class KaneoConnector:
         if multi:
             warnings.append(f"{multi} task(s) have more than one parent (subtask relations): none is used as the parent; "
                             "`parents` keeps them all")
-        warnings.append("kaneo tasks carry no update time: `createdAt` stands as the activity only inside the stale window; an "
-                        "older task shows the stale check's 'cannot be verified' note")
+        warnings.append("kaneo tasks carry no update time: the newest comment (not groom's own) stands as the activity, else "
+                        "`createdAt` inside the stale window; an older task with no comment time shows the stale check's "
+                        "'cannot be verified' note")
         if truncated:
             warnings.append(f"budget reached: {len(items)} item(s) in {pages} page(s) read; the rest was not read, so "
                             "this run covers part of the scope")

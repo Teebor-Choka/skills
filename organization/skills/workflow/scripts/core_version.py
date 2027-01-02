@@ -31,7 +31,7 @@ __all__ = (
     "validate_org_lock_schema",
 )
 
-CORE_VERSION = "8.11.0"
+CORE_VERSION = "8.12.0"
 CORE_API = 1
 CORE_BINS = ("org-memory",)
 ENGINE_PATHS = (

@@ -1,3 +1,9 @@
+# Migration to organization 8.12.0: groom reads a Kaneo task's activity from its comments
+
+A Kaneo task has no update time, so its `activity` was `createdAt` inside the stale window and unknown past it. Now the newest comment time is the activity, even when it is older than the stale window, so the stale check reports such a task as stale instead of "cannot be verified". groom's own comments and change blocks do not count (`session.own_activity`). A task with no comment time keeps the old rule. No new call: the comments were already read. The task activity feed (`list_task_activity`) is not read yet; its reply shape is unverified.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.11.0: groom lowers the Kaneo page size by itself
 
 An oversize list reply (the hook's `refused` reply: the host spilled it to a file, or it passed the byte cap) no longer ends a groom MCP run. The Kaneo connector restarts the scope's list at half the page size (50, 25, 12, 6; the run ends with a reason when half the size would drop below 5) and says so in a warning. Page numbers only line up under one limit, so the replies read at the larger limit are not reused, and a different limit is a different call for the hook. `groom.py step` no longer refuses such a reply (`session.unusable_replies`). The profile's `page_size` stays the first try. A spill the host flags as an error (`isError`) is read as oversize too. Each halving also halves how many tasks `max_pages` covers. No change to the protocol, the guard rules or the run files.
