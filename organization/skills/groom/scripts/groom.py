@@ -535,7 +535,7 @@ def cmd_step(args: argparse.Namespace) -> None:
     missing = [e for e in entries if e["id"] not in replies]
     if missing:
         raise Refused(f"{len(missing)} planned call(s) have no stored reply: "
-                      + ", ".join(f"{e['id']} {e['tool']}" for e in missing)
+                      + ", ".join(f"{e['id']} {e['tool']} {json.dumps(e['args'], sort_keys=True)}" for e in missing)
                       + "; run exactly those calls with your own MCP tools, then `step` again")
     bad = [replies[e["id"]] for e in entries if replies[e["id"]]["kind"] != "ok"]
     if bad:

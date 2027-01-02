@@ -1058,6 +1058,10 @@ def _withhold_secrets(value: Any, key: str = "", depth: int = 0) -> Any:
     return value
 
 
+# Claude Code replaces a tool result over its token cap with a notice that names a file.
+_HOST_SPILL = re.compile(r"exceeds maximum allowed tokens|Output has been saved to", re.I)
+
+
 def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
     """(kind, value, reason) of a tool response. Unlike `_response_object` this keeps an array and an empty array
     (`[]` is a reply, not a missing one) and reports an error reply as an error. Kinds: `ok`, `error`, `malformed`
@@ -1072,6 +1076,9 @@ def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
     try:
         value = json.loads(text)
     except (ValueError, RecursionError):
+        if _HOST_SPILL.search(text):
+            return "refused", None, ("the reply was too large and the host saved it to a file instead; "
+                                     "lower the page size of the profile's list op")
         return "malformed", None, "the reply text is not JSON"
     try:
         return "ok", _withhold_secrets(value), None

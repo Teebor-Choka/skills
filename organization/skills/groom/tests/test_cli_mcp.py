@@ -111,6 +111,8 @@ def test_step_names_the_calls_that_have_no_stored_reply(capsys, sd):
     cli_json(capsys, *START)
     code, out, err = cli(capsys, "step")
     assert code == 1 and "no stored reply" in err and "b1c0" in err and "list_tasks" in err
+    # the refusal reprints the arguments, so a lost first print does not force a restart (issue #271)
+    assert '"page": 1' in err and '"projectId"' in err and "exactly those calls" in err
 
 
 def test_other_commands_wait_for_the_collection(capsys, sd):

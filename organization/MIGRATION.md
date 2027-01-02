@@ -1,3 +1,9 @@
+# Migration to organization 8.10.2: clearer groom step refusals
+
+Two refusals in the MCP step flow now say more. `step` with planned calls that have no stored reply reprints each call with its arguments, so a lost or cut first print no longer forces `finish` and a new `start` (#271). A reply that is the host's notice that it saved an oversize result to a file is stored as `refused` with the reason "too large, lower the page size of the profile's list op", not as `malformed` (#270). No change to the protocol, the guard rules or the run files.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.10.1: groom lists Kaneo tasks 50 per page
 
 The Kaneo profile asked for 100 tasks per `list_tasks` page. A page of 100 tasks came back as about 100 KB live, over the host's reply cap: Claude Code saved it to a file and handed the agent a notice instead of the JSON, so the hook stored a reply `step` refused as unparseable and the run ended. `page_size` is now 50, the live server default (its maximum is 100), which gives about twice the headroom on a board with short descriptions. A task with a very long description can still fill a page; the limit is recorded in `adapter-kaneo.md`. No change to the protocol, the guard or the run files.
