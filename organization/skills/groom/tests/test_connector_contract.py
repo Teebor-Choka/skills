@@ -1,6 +1,4 @@
 """L2 contract scenarios C1 to C10 for the Kaneo connector (`skill-groom-impls/docs/connector-interface.md`).
-
-C8 describes behaviour that lands in step 2 (activity from comments); they are strict xfails until then, so the red-first record is in git and the suite stays green.
 """
 
 from __future__ import annotations
@@ -22,11 +20,6 @@ import session  # noqa: E402
 from kaneo_live import LiveKaneo, relation, task, tid  # noqa: E402
 from test_mcp_step import prepare  # noqa: E402,F401
 from test_mcp_step import isolated  # noqa: E402,F401  (autouse fixture)
-
-def step_2(raises):
-    return pytest.mark.xfail(strict=True, raises=raises, reason="lands in step 2 of the connector extraction (issue #272)")
-
-
 
 def setup(tmp_path, server, **manifest):
     run = prepare(tmp_path, **manifest)
@@ -112,7 +105,6 @@ def test_c7_a_task_in_the_final_column_is_closed_and_gets_no_relation_or_comment
     assert server.count("get_task_relations") == 0 and server.count("list_task_comments") == 0
 
 
-@step_2(AssertionError)
 def test_c8_the_activity_of_a_task_with_comments_is_the_newest_comment_time(tmp_path):
     comments = {tid(1): [{"content": "a", "createdAt": "2026-12-01T10:00:00.000Z"},
                          {"content": "b", "createdAt": "2026-12-05T10:00:00.000Z"}]}

@@ -355,7 +355,7 @@ def _activity(value: Any) -> str | None:
         nodes.parse_timestamp(value)
     except ValueError:
         return None
-    return value
+    return value[:-1] + "Z" if value.endswith("z") else value  # `checks` reads only an uppercase Z
 
 
 def _first(obj: Any, paths: Sequence[str]) -> Any:
@@ -750,7 +750,8 @@ class KaneoConnector:
     list row defers its description. Each call is planned once per run: a reply is looked up by its call.
     Closed means the column's `isFinal`; an archived or planned task is kept as closed (UNVERIFIED meaning:
     groom proposes nothing on it). `labels` is None when not every related page was read (a partial list would
-    feed a wrong replace), `activity` None (no update time exists), the parent the one `subtask` source, none
+    feed a wrong replace), `activity` the newest comment time (groom's own left out), else the creation floor, else None
+    (no update time exists), the parent the one `subtask` source, none
     when there are several (the item keeps them all in `parents`; a warning names it). Raises ReplyUnusable or
     NormalizationError for an unusable reply."""
 
@@ -949,6 +950,11 @@ class KaneoConnector:
                     multi += len(item["parents"]) > 1
                 if have["comments"]:
                     item["comments"] = parse_kaneo_comments(t["comments"])
+                    seen = [at for at in (_activity(c.get("at")) for c in item["comments"]) if at]
+                    if seen:  # the newest comment time is a known activity, even past the stale window; groom's own do not count
+                        newest = own_activity(item["comments"], max(seen, key=nodes.parse_timestamp))
+                        if newest:  # never older than the creation floor (a back-dated comment)
+                            item["activity"] = _later(item["activity"], newest)
                 if "detail" in t:
                     description = _task_object(t["detail"]).get("description")
                     item["description"] = description if isinstance(description, str) else ""
@@ -962,8 +968,9 @@ class KaneoConnector:
         if multi:
             warnings.append(f"{multi} task(s) have more than one parent (subtask relations): none is used as the parent; "
                             "`parents` keeps them all")
-        warnings.append("kaneo tasks carry no update time: `createdAt` stands as the activity only inside the stale window; an "
-                        "older task shows the stale check's 'cannot be verified' note")
+        warnings.append("kaneo tasks carry no update time: the newest comment (not groom's own) stands as the activity, else "
+                        "`createdAt` inside the stale window; an older task with no comment time shows the stale check's "
+                        "'cannot be verified' note")
         if truncated:
             warnings.append(f"budget reached: {len(items)} item(s) in {pages} page(s) read; the rest was not read, so "
                             "this run covers part of the scope")

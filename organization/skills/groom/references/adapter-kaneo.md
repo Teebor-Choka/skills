@@ -61,10 +61,10 @@ the hook stores each reply; `step` reads the store and prints the next batch, or
    `plannedTasks` are kept as closed with a warning: groom proposes nothing on them; what they mean is
    UNVERIFIED.
 
-A task has `createdAt` but no update time anywhere. Activity is never older than creation, so `createdAt`
-stands as `activity` only when it is inside the stale window (the task cannot be stale); an older task has
+A task has `createdAt` but no update time anywhere (its newest comment time is the activity when it has one, see
+Activity). Activity is never older than creation, so `createdAt` stands as `activity` only when it is inside the stale window (the task cannot be stale); an older task with no comment time has
 `activity` None and shows the stale check's "cannot be verified" note (INV-13: never guessed), so on an
-old project most tasks carry that note. The parent is the one `subtask`
+old project most uncommented tasks carry that note. The parent is the one `subtask`
 relation source. Kaneo does not enforce a single parent (two `subtask` relations to one child both
 succeed), so `parents` keeps them all; with more than one, `parent` is None, a warning names the count, and the
 `no-parent` flag is dropped for that task (it has parents: it is no orphan and gets no move proposal).
@@ -215,3 +215,10 @@ A page of long descriptions can pass the host's reply cap; the hook then stores 
 the whole scope again at half the limit (50, 25, 12, 6), because page numbers are per limit; the warning names the size
 used. The run ends when half the size would drop below 5. Each halving also halves how many tasks `max_pages` covers. A list page that is oversize at 50 is a board with very long descriptions: shorten them
 or lower `page_size` in the profile.
+
+## Activity
+
+No task has an update time. `activity` is the newest comment time (groom's own comments left out), else `createdAt`
+when it is inside the stale window, else unknown; the later of the comment time and that floor wins (a back-dated
+comment never lowers it). The activity feed (`list_task_activity`) would add edits and moves;
+it is not read because its reply shape is UNVERIFIED and it costs one more call per task.
