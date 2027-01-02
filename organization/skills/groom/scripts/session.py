@@ -55,6 +55,7 @@ import changes
 import checks
 import clusters as clusters_mod
 import connector
+import discovery
 import guard
 import issue_refs
 import manifest as manifest_mod
@@ -66,7 +67,9 @@ import snapshot as snapshot_mod
 import tracker_profile
 import verdicts
 
+_FIND = object()  # `prepare_run(found=...)`: not given, discover it here
 ADAPTERS_DIR = Path(__file__).resolve().parents[1] / "adapters"
+PLUGIN_CONNECTORS = Path(__file__).resolve().parents[1] / "connectors"  # where a connector plugin links its directories
 MODES = ("read-only", "write")
 SNAPSHOT_DIR = Path(".agents") / "groom"
 ASK_LATER_HEADER = "groom ask-later marker"
@@ -161,6 +164,7 @@ class Run:
     now: str | None
     groom_author: str | None = None
     gh_path: str | None = None  # the gh realpath pinned at prepare (`resolve_gh`); every gh call runs it
+    found: Any = None  # the `discovery.Found` connector of an MCP step flow, else None
     unsupported_ops: dict = field(default_factory=dict)  # {op: note}: ops the gh version is too old for (`min_version`)
     steps: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
@@ -179,7 +183,7 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
                 state_dir: str | os.PathLike | None = None, connected_servers: Iterable[str] = (),
                 gh_ready_fn: Callable[[], bool] | None = None, live_tools: Iterable[str] | None = None,
                 session_id: str | None = None, now: str | None = None, groom_author: str | None = None,
-                gh_path: str | None = None) -> Run:
+                gh_path: str | None = None, found: Any = _FIND) -> Run:
     """Load the manifest and profile, pick the transport, run the self-check; in write mode start the
     guard run, take the run lock and pass the INV-7 preflight. `live_tools=None` means the self-check
     was skipped, which write mode refuses. `now` is the clock for the quality checks only.
@@ -193,10 +197,9 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     manifest = manifest_mod.load_manifest(manifest_path)
     tracker = manifest.data["tracker"]
     name = tracker["profile"]
-    path = Path(ADAPTERS_DIR) / f"{name}.yaml"
-    if not path.is_file():
-        raise SessionError(f"no adapter profile {name}.yaml for tracker profile {name}", "no-profile")
-    profile = tracker_profile.load_profile(path)
+    if found is _FIND:
+        found = locate(manifest)
+    profile = load_profile_of(found, name)
     steps.append("pick-transport")
     server = tracker.get("server")
     if "gh" in tracker["transports"] and gh_path is None:
@@ -247,7 +250,48 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
                now=now, groom_author=groom_author, gh_path=gh_path, unsupported_ops=unsupported, steps=steps,
-               warnings=warnings)
+               warnings=warnings, found=found)
+
+
+def locate(manifest: manifest_mod.Manifest, pin: Mapping[str, Any] | None = None) -> discovery.Found | None:
+    """The connector of the manifest's tracker profile (env, manifest path, plugin directory, built-in), or None when
+    the profile has no MCP step flow. A manifest with the `gh` transport never loads an external connector: the gh
+    path has no step flow. `pin` is what `start` saved; a changed connector.py is refused before it runs."""
+    tracker = manifest.data["tracker"]
+    external = "gh" not in tracker["transports"]
+    try:
+        return discovery.find(
+            tracker["profile"], env=None if external else {}, manifest_path=tracker.get("connector") if external else None,
+            plugin_dir=PLUGIN_CONNECTORS if external else None, builtin=CONNECTORS, base=manifest.path.parent,
+            expect_sha=(pin or {}).get("connector_sha"))
+    except discovery.NotFound:
+        return None
+    except discovery.Changed:
+        raise SessionError("the connector changed since `start`; run `finish`, then `start` again", "connector-changed") from None
+    except discovery.DiscoveryError as err:
+        raise SessionError(str(err), "no-connector") from None
+
+
+def profile_path(found: discovery.Found | None, name: str) -> Path:
+    """A discovered connector brings its own profile (the run's guard profile); the built-in one is in `adapters/`."""
+    return found.path / "profile.yaml" if found and found.path else Path(ADAPTERS_DIR) / f"{name}.yaml"
+
+
+def load_profile_of(found: discovery.Found | None, name: str) -> dict[str, Any]:
+    """The run's guard profile. A connector's file must still hold the bytes hashed at discovery and be named for
+    the tracker profile, so a connector cannot pose as another tracker's profile."""
+    path = profile_path(found, name)
+    if not path.is_file():
+        raise SessionError(f"no adapter profile {name}.yaml for tracker profile {name}", "no-profile")
+    pinned = found is not None and found.path is not None
+    if pinned and discovery.sha256_of(path) != found.profile_sha:
+        raise SessionError(f"connector {name}: {path} changed while it was read", "connector-changed")
+    profile = tracker_profile.load_profile(path)
+    if pinned and discovery.sha256_of(path) != found.profile_sha:
+        raise SessionError(f"connector {name}: {path} changed while it was read", "connector-changed")
+    if profile.get("name") != name:
+        raise SessionError(f"connector {name}: profile.yaml is named {profile.get('name')!r}, not {name!r}", "profile-name")
+    return profile
 
 
 def _new_run_id(mode: str) -> str:
@@ -1022,9 +1066,13 @@ def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str
     connector's `burst` and the guard's maximum and each call must pass the guard; `Done` goes to the run's steps,
     warnings and state. Raises StepRefused for an unusable reply and SessionError for a profile with no connector."""
     name = run.profile["name"]
-    if name not in CONNECTORS or run.transport != "mcp":
+    if run.found is None or run.transport != "mcp":
         raise SessionError(f"profile {name} has no MCP step flow", "no-step-flow")
-    conn = CONNECTORS[name](run)
+    # the built-in factory is read here, not at `prepare_run`, so a swapped `CONNECTORS` entry is honoured
+    try:
+        conn = CONNECTORS[name](run) if run.found.source == "built-in" else run.found.create(run.profile)
+    except Exception as err:  # a connector's `create` is foreign code
+        raise SessionError(f"connector {name}: cannot start: {type(err).__name__}: {err}", "connector-error") from None
     if conn.api != connector.API:
         raise SessionError(f"connector {name} speaks {conn.api}, groom needs {connector.API}", "connector-api")
     try:
