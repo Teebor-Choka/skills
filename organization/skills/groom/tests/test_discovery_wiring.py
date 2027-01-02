@@ -69,7 +69,6 @@ def test_the_found_profile_is_the_guard_profile_of_the_run(tmp_path, monkeypatch
     d = plant(tmp_path / "roots", description="Variant.")
     monkeypatch.setenv("GROOM_CONNECTORS", str(tmp_path / "roots"))
     root = tmp_path / "org"
-    root.mkdir()
     ws = tmp_path / "ws"
     ws.mkdir()
     path = write_manifest(root, tracker=TRACKER)

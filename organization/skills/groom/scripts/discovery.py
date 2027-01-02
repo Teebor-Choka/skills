@@ -26,6 +26,10 @@ class DiscoveryError(Exception):
     """No connector can be loaded for the tracker; the message says why."""
 
 
+class NotFound(DiscoveryError):
+    """No source offers a connector of that name (a profile with no MCP step flow lands here)."""
+
+
 @dataclass(frozen=True)
 class Found:
     name: str
@@ -102,4 +106,4 @@ def find(name: str, *, env: Mapping[str, str] | None = None, manifest_path: str 
         return _load(name, (plugin_root / name).resolve(), "plugin")
     if builtin and name in builtin:
         return Found(name, connector.API, "built-in", None, None, None, builtin[name])
-    raise DiscoveryError(f"no connector named {name}: none under {ENV}, the manifest, the plugin directory or built in")
+    raise NotFound(f"no connector named {name}: none under {ENV}, the manifest, the plugin directory or built in")

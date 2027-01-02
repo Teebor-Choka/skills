@@ -55,6 +55,7 @@ import changes
 import checks
 import clusters as clusters_mod
 import connector
+import discovery
 import guard
 import issue_refs
 import manifest as manifest_mod
@@ -67,6 +68,7 @@ import tracker_profile
 import verdicts
 
 ADAPTERS_DIR = Path(__file__).resolve().parents[1] / "adapters"
+PLUGIN_CONNECTORS = Path(__file__).resolve().parents[1] / "connectors"  # where a connector plugin links its directories
 MODES = ("read-only", "write")
 SNAPSHOT_DIR = Path(".agents") / "groom"
 ASK_LATER_HEADER = "groom ask-later marker"
@@ -161,6 +163,7 @@ class Run:
     now: str | None
     groom_author: str | None = None
     gh_path: str | None = None  # the gh realpath pinned at prepare (`resolve_gh`); every gh call runs it
+    found: Any = None  # the `discovery.Found` connector of an MCP step flow, else None
     unsupported_ops: dict = field(default_factory=dict)  # {op: note}: ops the gh version is too old for (`min_version`)
     steps: list = field(default_factory=list)
     decisions: list = field(default_factory=list)
@@ -193,7 +196,8 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     manifest = manifest_mod.load_manifest(manifest_path)
     tracker = manifest.data["tracker"]
     name = tracker["profile"]
-    path = Path(ADAPTERS_DIR) / f"{name}.yaml"
+    found = locate(manifest)
+    path = profile_path(found, name)
     if not path.is_file():
         raise SessionError(f"no adapter profile {name}.yaml for tracker profile {name}", "no-profile")
     profile = tracker_profile.load_profile(path)
@@ -247,7 +251,25 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
                now=now, groom_author=groom_author, gh_path=gh_path, unsupported_ops=unsupported, steps=steps,
-               warnings=warnings)
+               warnings=warnings, found=found)
+
+
+def locate(manifest: manifest_mod.Manifest) -> discovery.Found | None:
+    """The connector of the manifest's tracker profile (env, manifest path, plugin directory, built-in), or None when
+    the profile has no MCP step flow. Any other discovery failure is a refusal."""
+    tracker = manifest.data["tracker"]
+    try:
+        return discovery.find(tracker["profile"], manifest_path=tracker.get("connector"), base=manifest.path.parent,
+                              plugin_dir=PLUGIN_CONNECTORS, builtin=CONNECTORS)
+    except discovery.NotFound:
+        return None
+    except discovery.DiscoveryError as err:
+        raise SessionError(str(err), "no-connector") from None
+
+
+def profile_path(found: discovery.Found | None, name: str) -> Path:
+    """A discovered connector brings its own profile (the run's guard profile); the built-in one is in `adapters/`."""
+    return found.path / "profile.yaml" if found and found.path else Path(ADAPTERS_DIR) / f"{name}.yaml"
 
 
 def _new_run_id(mode: str) -> str:
@@ -1022,9 +1044,10 @@ def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str
     connector's `burst` and the guard's maximum and each call must pass the guard; `Done` goes to the run's steps,
     warnings and state. Raises StepRefused for an unusable reply and SessionError for a profile with no connector."""
     name = run.profile["name"]
-    if name not in CONNECTORS or run.transport != "mcp":
+    if run.found is None or run.transport != "mcp":
         raise SessionError(f"profile {name} has no MCP step flow", "no-step-flow")
-    conn = CONNECTORS[name](run)
+    # the built-in factory is read here, not at `prepare_run`, so a swapped `CONNECTORS` entry is honoured
+    conn = CONNECTORS[name](run) if run.found.source == "built-in" else run.found.create(run.profile)
     if conn.api != connector.API:
         raise SessionError(f"connector {name} speaks {conn.api}, groom needs {connector.API}", "connector-api")
     try:
