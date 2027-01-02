@@ -15,9 +15,11 @@ fixed template. Only its data block changes.
 
 ## Template
 
-[assets/tracker.html](assets/tracker.html) is the template. Do not edit its markup, CSS or
-script. Copy it, then replace the data block: the lines from `var ASOF = ` up to, but not including,
-`var LABEL = `. The block holds `ASOF`, `LEAD`, `FOOT`, `U` and `TARGET`. Keep the formatter's
+[assets/tracker.html](assets/tracker.html) is the template. It lays out the map itself: it orders
+the units in each wave to cut crossings, and a line that skips waves runs through a reserved lane
+in each wave it crosses, clear of the units there. Change its markup, CSS or script only in this
+skill, never for one build. Copy it, then replace the data block: the lines from `var ASOF = ` up
+to, but not including, `var LABEL = `. The block holds `ASOF`, `LEAD`, `FOOT`, `U` and `TARGET`. Keep the formatter's
 layout (two-space indent, spaces around `=`).
 
 The template ships with a worked example (a 21-unit job scheduler build). Replace all of it.
@@ -70,6 +72,19 @@ Status values:
 6. To update, publish the same file again. Change the data block only. Show the page to the
    owner after each publish.
 7. Update the page after every unit changes state and after every owner decision.
+
+## Live mode
+
+Use live mode when the owner keeps the page open on this machine. It replaces steps 3, 5 and 6.
+
+1. Write the data to `build-map.json`: `asof`, `lead`, `foot`, `units` and `target`, with the
+   fields above.
+2. Start `python3 scripts/serve.py --state build-map.json` in the background. Open the URL it
+   prints.
+3. Change a status with `python3 scripts/set.py ID STATUS [NOTE]`. Add a unit with
+   `set.py --add '<unit JSON>'`. The page reloads within 3 seconds, keeps the selected unit and
+   the scroll position, and the server never edits the template.
+4. The server binds `127.0.0.1` only. The page is not shared.
 
 ## Rules
 
