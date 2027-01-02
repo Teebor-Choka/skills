@@ -537,7 +537,7 @@ def cmd_step(args: argparse.Namespace) -> None:
         raise Refused(f"{len(missing)} planned call(s) have no stored reply: "
                       + ", ".join(f"{e['id']} {e['tool']} {json.dumps(e['args'], sort_keys=True)}" for e in missing)
                       + "; run exactly those calls with your own MCP tools, then `step` again")
-    bad = [replies[e["id"]] for e in entries if replies[e["id"]]["kind"] != "ok"]
+    bad = session.unusable_replies(entries, replies)
     if bad:
         raise Refused("unusable reply stored for " + ", ".join(
             f"{b['id']} {b['tool']} ({b['kind']}: {b.get('reason')})" for b in bad)

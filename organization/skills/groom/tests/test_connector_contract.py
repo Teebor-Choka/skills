@@ -1,7 +1,6 @@
 """L2 contract scenarios C1 to C10 for the Kaneo connector (`skill-groom-impls/docs/connector-interface.md`).
 
-C3, C4 and C8 describe behaviour that lands in step 2 (adaptive page size, the rate-limit retry, activity from
-comments); they are strict xfails until then, so the red-first record is in git and the suite stays green.
+C3 and C8 describe behaviour that lands in step 2 (adaptive page size, activity from comments); they are strict xfails until then, so the red-first record is in git and the suite stays green.
 """
 
 from __future__ import annotations
@@ -70,7 +69,6 @@ def test_c3_an_oversize_page_is_planned_again_with_half_the_limit(tmp_path):
     assert isinstance(again, cn.Needs) and [(c.tool, c.args["page"], c.args["limit"]) for c in again.calls] == [("list_tasks", 1, 25)]
 
 
-@step_2(cn.ReplyUnusable)
 def test_c4_a_rate_limited_comment_read_shrinks_the_batch_and_is_retried_once(tmp_path):
     server = LiveKaneo([task(n) for n in range(1, 11)])
     conn, ctx, answer, _ = setup(tmp_path, server)
@@ -79,7 +77,7 @@ def test_c4_a_rate_limited_comment_read_shrinks_the_batch_and_is_retried_once(tm
         replies[cn.call_key(c)] = cn.Reply(f"b1c{n}", c, "ok", server.call(c.tool, dict(c.args)))
     reads = conn.plan(ctx, replies).calls
     limited = next(c for c in reads if c.tool == "list_task_comments")
-    replies[cn.call_key(limited)] = cn.Reply("b2c1", limited, "error", None, "429 rate limit")
+    replies[cn.call_key(limited)] = cn.Reply("b2c1", limited, "error", None, guard.RATE_LIMITED)
     retry = conn.plan(ctx, replies)
     assert isinstance(retry, cn.Needs) and limited in retry.calls and len(retry.calls) < len(reads)
 
@@ -140,8 +138,8 @@ def test_c10_a_write_op_that_is_not_offered_raises(tmp_path):
         conn.render("update_item", {"id": tid(1)}, {"title": "x"})
 
 
-def test_the_kaneo_capabilities_keep_the_batch_the_core_always_used(tmp_path):
+def test_the_kaneo_capabilities_cap_a_batch_at_ten_calls(tmp_path):
     conn, _, _, _ = setup(tmp_path, LiveKaneo([]))
     caps = conn.capabilities()
-    assert (conn.api, conn.name, caps.burst) == (cn.API, "kaneo", guard.MAX_BATCH)
+    assert (conn.api, conn.name, caps.burst) == (cn.API, "kaneo", 10)
     assert cn.call_key(cn.Call("t", {"b": 1, "a": 2})) == guard.call_key("t", {"b": 1, "a": 2})

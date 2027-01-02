@@ -81,7 +81,8 @@ a string that holds secret-shaped text is stored as a withheld marker (INV-9: th
 disk); `step` then leaves out the task the marker sits in and names its id in a warning, the page is
 kept. A plain identifier under an `id` or `*Id` key is exempt from the opaque-run check only, never from
 the token-prefix, key, JWT and URL checks. `step` refuses when a planned reply is missing, an error,
-refused or malformed, or has a shape the planner does not know.
+refused or malformed, or has a shape the planner does not know. One exception: a rate-limit error of a call not yet
+run twice is planned again (see Rate limits).
 
 What is guaranteed, and what is not. Guaranteed: a reply is stored only by the hook, only for a call
 that is a planned entry of the open batch, only from the exact recorded server prefix (a lookalike such as
@@ -194,3 +195,9 @@ scoped_delete?}`, `when` only `has_parent`) and `partial_failure` (`failed-parti
   server's tool names to `start --live-tool` to run it.
 - Live behaviour of the deny rules and the hook against a real Kaneo server, including the payload of an
   error reply (the hook reads `isError`).
+
+## Rate limits
+
+Kaneo answered `RATE_LIMITED` after about 12 calls in one burst, so a batch holds at most 10 calls. The hook stores a
+rate-limit error as kind `error` with a fixed reason (the tracker's text is dropped). The planner runs such a call
+again once, in a batch half as long; a second rate limit, or any other error, ends the run.

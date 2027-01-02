@@ -81,6 +81,11 @@ class LiveKaneo:
         return sum(1 for t, _ in self.calls if t == tool)
 
 
+def is_error(reply) -> bool:
+    """A reply the double returns as an MCP error response (`isError`), not as a value to wrap in text blocks."""
+    return isinstance(reply, dict) and reply.get("isError") is True
+
+
 def blocks(value) -> list:
     return [{"type": "text", "text": json.dumps(value)}]
 
@@ -103,7 +108,7 @@ class Agent:
         denied = guard.hook_main(self._payload("PreToolUse", tool, args), self.env)
         assert denied == "", denied
         reply = self.server.call(tool, args)
-        guard.hook_main(self._payload("PostToolUse", tool, args, tool_response=blocks(reply)), self.env)
+        guard.hook_main(self._payload("PostToolUse", tool, args, tool_response=reply if is_error(reply) else blocks(reply)), self.env)
         return reply
 
     def run_batch(self, calls) -> None:

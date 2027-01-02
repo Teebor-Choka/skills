@@ -14,6 +14,9 @@ from typing import Any, Mapping, Protocol
 
 API = "groom-connector/v1"
 
+RATE_LIMITED = "rate limited"  # how the `reason` of a rate-limit error reply starts (the hook writes it)
+MAX_ATTEMPTS = 2  # a rate-limited call is run again once: two runs in all
+
 Item = dict[str, Any]  # the normalized item groom's checks read (`session.normalize_item` documents the keys)
 
 
@@ -34,13 +37,15 @@ def call_key(call: Call) -> str:
 
 @dataclass(frozen=True)
 class Reply:
-    """What the hook stored for one call. `kind`: ok, error, refused (the hook or host withheld it) or malformed."""
+    """What the hook stored for one call. `kind`: ok, error, refused (the hook or host withheld it) or malformed.
+    A rate-limited error has a `reason` that starts with `RATE_LIMITED`."""
 
     id: str
     call: Call
     kind: str
     value: Any = None
     reason: str | None = None
+    attempts: int = 1  # how many times the call was run in this run (a retry stores one more reply)
 
 
 Replies = Mapping[str, Reply]  # by `call_key`; a call planned again later is answered by its newest reply
