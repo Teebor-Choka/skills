@@ -77,19 +77,73 @@ def tidy(units, target):
     waves = {}
     for u in units:
         waves.setdefault(u["w"], []).append(u)
+    order = sorted(waves)
+    kids = {u["id"]: [] for u in units}
+    for u in units:
+        for d in u["dep"]:
+            kids[d].append(u["id"])
+    tgt = target["id"]
     pos = {}
-    for w in sorted(waves):
-        col = waves[w]
-        key = lambda u: (sum(pos[d] for d in u["dep"]) / len(u["dep"])) if u["dep"] else -1
-        col.sort(key=lambda u: (key(u), u["id"]))
-        for i, u in enumerate(col):
-            pos[u["id"]] = i
-    for _ in range(3):  # sweep down then back so a unit also follows what depends on it
-        for w in sorted(waves):
+
+    def settle():
+        for w in order:
+            for i, u in enumerate(waves[w]):
+                pos[u["id"]] = (i + 0.5) / len(waves[w])
+        pos[tgt] = 0.5
+
+    def bary(ids, fallback):
+        vals = [pos[i] for i in ids if i in pos]
+        return sum(vals) / len(vals) if vals else fallback
+
+    def crossings():
+        col = {u["id"]: u["w"] for u in units}
+        col[tgt] = order[-1] + 1
+        edges = [(d, u["id"]) for u in units + [target] for d in u["dep"]]
+        n = 0
+        for i, (a1, b1) in enumerate(edges):
+            for a2, b2 in edges[i + 1:]:
+                lo, hi = max(col[a1], col[a2]), min(col[b1], col[b2])
+                if lo > hi:
+                    continue
+
+                def y(p, q, x):
+                    return pos[p] + (pos[q] - pos[p]) * (x - col[p]) / (col[q] - col[p])
+
+                if (y(a1, b1, lo) - y(a2, b2, lo)) * (y(a1, b1, hi) - y(a2, b2, hi)) < 0:
+                    n += 1
+        return n
+
+    settle()
+    for w in order:  # start: by what each unit depends on
+        waves[w].sort(key=lambda u: (bary(u["dep"], 0.5), u["id"]))
+        settle()
+    best, best_n = {w: list(waves[w]) for w in order}, crossings()
+    for _ in range(8):  # sweep down on dependencies, then up on dependents
+        for w in order:
+            waves[w].sort(key=lambda u: (bary(u["dep"], pos[u["id"]]), u["id"]))
+            settle()
+        for w in reversed(order):
+            waves[w].sort(key=lambda u: (bary(kids[u["id"]] + ([tgt] if tgt in [] else []), pos[u["id"]]), u["id"]))
+            settle()
+        n = crossings()
+        if n < best_n:
+            best, best_n = {w: list(waves[w]) for w in order}, n
+    waves = best
+    settle()
+    improved = True
+    while improved:  # swap neighbours while that removes crossings
+        improved = False
+        for w in order:
             col = waves[w]
-            col.sort(key=lambda u: (sum(pos[d] for d in u["dep"]) / len(u["dep"])) if u["dep"] else pos[u["id"]])
-            for i, u in enumerate(col):
-                pos[u["id"]] = i
+            for i in range(len(col) - 1):
+                before = crossings()
+                col[i], col[i + 1] = col[i + 1], col[i]
+                settle()
+                if crossings() < before:
+                    improved = True
+                else:
+                    col[i], col[i + 1] = col[i + 1], col[i]
+                    settle()
     return [u for w in sorted(waves) for u in waves[w]], target
 
 
