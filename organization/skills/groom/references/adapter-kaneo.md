@@ -194,3 +194,9 @@ scoped_delete?}`, `when` only `has_parent`) and `partial_failure` (`failed-parti
   server's tool names to `start --live-tool` to run it.
 - Live behaviour of the deny rules and the hook against a real Kaneo server, including the payload of an
   error reply (the hook reads `isError`).
+
+## Rate limits
+
+Kaneo answered `RATE_LIMITED` after about 12 calls in one burst, so a batch holds at most 10 calls. The hook stores a
+rate-limit error as kind `error` with a fixed reason (the tracker's text is dropped). The planner runs such a call
+again once, in a batch half as long; a second rate limit, or any other error, ends the run.

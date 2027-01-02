@@ -1,3 +1,9 @@
+# Migration to organization 8.10.4: one rate-limit reply no longer ends a groom MCP run
+
+Kaneo answered `RATE_LIMITED` after about 12 calls in one burst, and the step protocol ended the run on any error reply (#272). Now a batch holds at most 10 calls (`KaneoConnector` capability `burst`), the hook classes an error reply whose text says rate limit (reason `rate limited: the tracker asked to slow down`; it still stores none of the tracker's text), and the connector plans such a call again once, in a batch half as long. A second rate limit on the same call, and any other error reply, still end the run. The core passes each reply's `attempts` (records stored for that call) to the connector. A retry is a new batch entry, so the hook's replay rule (one run of an entry per batch) is unchanged. A large board takes more `step` rounds (batches are shorter).
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.10.3: groom reads trackers through a connector interface
 
 The Kaneo MCP read planner now sits behind `groom-connector/v1` (`scripts/connector.py`: `Call`, `Reply`, `Ctx`, `Needs`, `Done`, `Capabilities`, `Connector`). `session.step_collect` keeps its signature and result: it looks up the connector for the run's profile in `session.CONNECTORS`, cuts a batch at the connector's `burst` and the guard's maximum, refuses a planned call the guard denies, and applies `Done` (run steps, warnings, state). `KaneoConnector` is a pure function of a `Ctx` and the stored replies; the core resolves `now`. No behaviour change: same calls, same items, same warnings, same refusals. The one new path, the core refusing a planned call the guard denies (`SessionError`), cannot fire for Kaneo: the hook would deny the same call. `STEP_PROFILES` is now derived from `CONNECTORS`. Design: `skill-groom-impls/docs/connector-interface.md`.

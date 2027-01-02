@@ -42,6 +42,7 @@ import os
 import re
 import secrets
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -645,6 +646,7 @@ def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
 # The connector's `plan` is a pure function of those replies: `step_collect` applies it, and is called again after each batch it returns the next calls
 # to run, or the items. Nothing here runs a call or relays a reply. UNVERIFIED reply shapes are marked below.
 
+BURST = 10  # Kaneo answered RATE_LIMITED after about 12 calls in one burst (#272)
 STEP_BUDGET = {"max_items": 500, "max_pages": 20}  # the default when the manifest sets none: items, and list pages  # profiles with a step flow: `step_collect` knows their list, relation and comment replies
 _MISSING = object()
 _ENTRY_ORDER = re.compile(r"b([0-9]+)c([0-9]+)")
@@ -755,7 +757,7 @@ class KaneoConnector:
         self.item_rx = re.compile(profile["item_pattern"])
 
     def capabilities(self) -> connector.Capabilities:
-        return connector.Capabilities(page_max_items=100, burst=guard.MAX_BATCH)
+        return connector.Capabilities(page_max_items=100, burst=BURST)
 
     def render(self, op: str, item: Mapping[str, Any], args: Mapping[str, Any]) -> connector.Call:
         raise connector.OpNotOffered(f"connector kaneo offers no write op ({op})")
@@ -781,9 +783,14 @@ class KaneoConnector:
             tid = row.get("id")
             withheld.append(tid if isinstance(tid, str) and item_rx.fullmatch(tid) else "<unknown id>")
 
+        def limited(rep: connector.Reply) -> bool:
+            return rep.kind == "error" and (rep.reason or "").startswith(guard.RATE_LIMITED.split(":")[0])
+
+        slow = any(limited(r) for r in replies.values())  # a rate limit was seen: batches are half as long
+
         def fetch(call: connector.Call) -> Any:
             rep = replies.get(connector.call_key(call))
-            if rep is None:
+            if rep is None or (limited(rep) and rep.attempts < 2):  # a rate-limited call is run again, once
                 needs.append(call)
                 return _MISSING
             if rep.kind != "ok":
@@ -794,7 +801,8 @@ class KaneoConnector:
             return rep.value
 
         def batch() -> connector.Needs:
-            return connector.Needs(tuple(needs[:self.capabilities().burst]))
+            burst = self.capabilities().burst
+            return connector.Needs(tuple(needs[:max(1, burst // 2) if slow else burst]))
 
         for scope in ctx.scope:
             def listing(page: int, related: int | None = None) -> connector.Call:
@@ -936,10 +944,10 @@ def collect_ctx(run: Run) -> connector.Ctx:
 
 
 def _replies_of(records: Mapping[str, Mapping[str, Any]]) -> dict[str, connector.Reply]:
-    out = {}
-    for key, rec in _reply_index(records).items():
-        out[key] = connector.Reply(rec["id"], connector.Call(rec["tool"], rec["args"]), rec["kind"], rec.get("value"), rec.get("reason"))
-    return out
+    tries = Counter(guard.call_key(r["tool"], r["args"]) for r in records.values())
+    return {key: connector.Reply(rec["id"], connector.Call(rec["tool"], rec["args"]), rec["kind"], rec.get("value"),
+                                 rec.get("reason"), tries[key])
+            for key, rec in _reply_index(records).items()}
 
 
 def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

@@ -34,13 +34,15 @@ def call_key(call: Call) -> str:
 
 @dataclass(frozen=True)
 class Reply:
-    """What the hook stored for one call. `kind`: ok, error, refused (the hook or host withheld it) or malformed."""
+    """What the hook stored for one call. `kind`: ok, error, refused (the hook or host withheld it) or malformed.
+    A rate-limited error has a `reason` that starts with `rate limited`."""
 
     id: str
     call: Call
     kind: str
     value: Any = None
     reason: str | None = None
+    attempts: int = 1  # how many times the call was run in this run (a retry stores one more reply)
 
 
 Replies = Mapping[str, Reply]  # by `call_key`; a call planned again later is answered by its newest reply

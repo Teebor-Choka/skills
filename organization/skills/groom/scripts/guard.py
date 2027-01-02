@@ -1025,7 +1025,7 @@ def _reply_text(resp: Any, depth: int = 0) -> tuple[str, str | None]:
         return ("ok", "".join(texts)) if texts else ("malformed", None)
     if isinstance(resp, dict):
         if resp.get("isError"):
-            return "error", None
+            return "error", _reply_text(resp["content"], depth + 1)[1] if "content" in resp else None
         if "content" in resp:
             return _reply_text(resp["content"], depth + 1)
         if isinstance(resp.get("structuredContent"), (dict, list)):
@@ -1058,6 +1058,9 @@ def _withhold_secrets(value: Any, key: str = "", depth: int = 0) -> Any:
     return value
 
 
+RATE_LIMITED = "rate limited: the tracker asked to slow down"  # the reason of an error reply classed as rate limit
+_RATE_LIMIT = re.compile(r"RATE_LIMIT|rate.?limit|too many requests|\b429\b", re.I)
+
 # Claude Code replaces a tool result over its token cap with a notice that names a file.
 _HOST_SPILL = re.compile(r"exceeds maximum allowed tokens|Output has been saved to", re.I)
 
@@ -1067,8 +1070,8 @@ def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
     (`[]` is a reply, not a missing one) and reports an error reply as an error. Kinds: `ok`, `error`, `malformed`
     (no text, or text that is not JSON), `refused` (over MAX_REPLY_BYTES, or secret-shaped text: nothing is kept)."""
     kind, text = _reply_text(resp)
-    if kind == "error":
-        return "error", None, "the tool reported an error"
+    if kind == "error":  # the tracker's text is never stored: only whether it asked to slow down
+        return "error", None, RATE_LIMITED if text and _RATE_LIMIT.search(text) else "the tool reported an error"
     if kind != "ok" or text is None:
         return "malformed", None, "the reply has no text"
     if len(text.encode("utf-8", "replace")) > MAX_REPLY_BYTES:
