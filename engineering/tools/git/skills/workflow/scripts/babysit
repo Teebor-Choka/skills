@@ -134,6 +134,11 @@ case "$forge" in */* | .*) backend= ;; esac
 state_dir="$(cd "$dir" && cd "$(git rev-parse --git-common-dir)" && pwd)/babysit"
 state_file="$state_dir/${branch//\//_}.json"
 mkdir -p "$state_dir"
+# Scratch files are private to this process. Two watchers on one branch (a re-armed monitor while
+# the old one still runs) used to share "<state>.tmp" and "<state>.stderr": their writes interleaved,
+# one mv then lost its source ("mv: cannot stat ... .json.tmp") or left a corrupt state file.
+err_file="$state_dir/.${branch//\//_}.$$.stderr"
+trap 'rm -f "$err_file"' EXIT
 
 # Diff the previous poll ($prev, null on the first poll) against the current one.
 # shellcheck disable=SC2016 # jq program, not shell.
@@ -169,10 +174,10 @@ cut_bodies='
 
 # One poll: print events, update the state file. Returns 1 on a failed poll, 2 on a missing CLI.
 poll() {
-  local raw cur prev rc=0
-  raw=$("$backend" fetch "$dir" "$branch" 2>"$state_file.stderr") || rc=$?
+  local raw cur prev tmp rc=0
+  raw=$("$backend" fetch "$dir" "$branch" 2>"$err_file") || rc=$?
   if [ "$rc" -ne 0 ]; then
-    last_error=$(tail -1 "$state_file.stderr" 2>/dev/null || true)
+    last_error=$(tail -1 "$err_file" 2>/dev/null || true)
     [ -n "$last_error" ] || last_error="$forge fetch failed for '$branch'"
     [ "$rc" -eq 127 ] && return 2
     return 1
@@ -183,18 +188,21 @@ poll() {
   out=$(jq -c --argjson prev "$prev" "$diff_events" <<<"$cur")
   [ -z "$out" ] || [ -n "$quiet" ] || { echo "$out"; last_output=$(date +%s); }
   # A transient UNKNOWN merge status is not remembered, so settling back is not a change.
-  jq -c --argjson prev "$prev" 'if .merge == "UNKNOWN" and $prev != null then .merge = $prev.merge else . end' \
-    <<<"$cur" >"$state_file.tmp" && mv "$state_file.tmp" "$state_file"
+  tmp=$(mktemp "$state_dir/.${branch//\//_}.XXXXXX") || { last_error="cannot write the state file in $state_dir"; return 1; }
+  if ! { jq -c --argjson prev "$prev" 'if .merge == "UNKNOWN" and $prev != null then .merge = $prev.merge else . end' \
+    <<<"$cur" >"$tmp" && mv "$tmp" "$state_file"; }; then
+    rm -f "$tmp"; last_error="cannot write the state file $state_file"; return 1
+  fi
   cr_state=$(jq -r .state <<<"$cur")
   cr_base=$(jq -r '.base // empty' <<<"$cur")
   cr_url=$(jq -r '.url // empty' <<<"$cur")
   # Babysitting means up for review: take a draft out of draft once per run.
   if [ -z "$readied" ] && [ "$cr_state" = OPEN ] && [ "$(jq -r .draft <<<"$cur")" = true ]; then
     readied=1
-    if "$backend" ready "$dir" "$branch" >/dev/null 2>"$state_file.stderr"; then
+    if "$backend" ready "$dir" "$branch" >/dev/null 2>"$err_file"; then
       [ -n "$quiet" ] || echo '{"event":"ready"}'
     else
-      [ -n "$quiet" ] || jq -cn --arg e "$(tail -1 "$state_file.stderr")" '{event: "ready_failed", error: $e}'
+      [ -n "$quiet" ] || jq -cn --arg e "$(tail -1 "$err_file")" '{event: "ready_failed", error: $e}'
     fi
   fi
   # Auto-enqueue, opt-in per repo (see the header comment) — attempted at most once per run, the
@@ -203,10 +211,10 @@ poll() {
     && [ "$(jq -r .decision <<<"$cur")" = APPROVED ] && [ "$(jq -r .checks <<<"$cur")" = SUCCESS ] \
     && [ "$(jq -r .merge <<<"$cur")" = CLEAN ] && [ "$(jq '.threads | length' <<<"$cur")" -eq 0 ]; then
     automerged=1
-    if "$backend" merge "$dir" "$branch" >/dev/null 2>"$state_file.stderr"; then
+    if "$backend" merge "$dir" "$branch" >/dev/null 2>"$err_file"; then
       [ -n "$quiet" ] || echo '{"event":"enqueued"}'
     else
-      [ -n "$quiet" ] || jq -cn --arg e "$(tail -1 "$state_file.stderr")" '{event: "enqueue_failed", error: $e}'
+      [ -n "$quiet" ] || jq -cn --arg e "$(tail -1 "$err_file")" '{event: "enqueue_failed", error: $e}'
     fi
   fi
   summary=$(jq -c '{state, merge, decision, checks, failing, unresolved: (.threads | length)}' <<<"$cur")

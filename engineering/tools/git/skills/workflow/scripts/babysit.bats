@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2030,SC2031 # bats runs each @test in a subshell; env a test sets is meant to stay there
 # Tests for babysit and its forges/ backends. Stub forge CLIs (`gh`, `glab`) on PATH serve canned
 # GraphQL responses in sequence.
 
@@ -565,4 +566,36 @@ clean_approved() { resp "$1" 'reviewDecision="APPROVED"' 'commits.nodes[0].commi
   glresp 2 'diffHeadSha="bbb"' "$red"
   run "$BABYSIT" --once -C "$TMP/repo"
   [ "$output" = '{"event":"checks","state":"FAILURE","failing":["rspec"]}' ]
+}
+
+# Two watchers on one branch (a re-armed Monitor while the old one still runs) both wrote the same
+# "<branch>.json.tmp"; one mv then lost the file and failed: "mv: cannot stat ... .json.tmp".
+@test "concurrent polls of one branch never collide on the state file" {
+  resp 1 'comments.nodes=['"$(comment 1 alice hi)"']'
+  local i pids=()
+  for i in $(seq 1 24); do
+    "$BABYSIT" --once -C "$TMP/repo" >"$TMP/out.$i" 2>"$TMP/err.$i" &
+    pids+=($!)
+  done
+  local failed=0
+  for i in "${!pids[@]}"; do wait "${pids[$i]}" || failed=$((failed + 1)); done
+  [ "$failed" -eq 0 ]
+  [ -z "$(cat "$TMP"/err.*)" ]
+  # No temp or stderr scratch files are left behind.
+  [ -z "$(find "$TMP/repo/.git/babysit" -type f ! -name '*.json' 2>/dev/null)" ]
+}
+
+# `.git` is a file in a worktree and the state lives in the shared common dir: it must still work,
+# and a branch checked out in a worktree must keep its state after the worktree is removed.
+@test "a watcher run from a worktree keeps state in the common dir" {
+  resp 1 'comments.nodes=['"$(comment 1 alice hi)"']'
+  git -C "$TMP/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  git -C "$TMP/repo" worktree add -q -b wt "$TMP/wt"
+  run "$BABYSIT" --once -C "$TMP/wt"
+  [ "$status" -eq 0 ]
+  [ "$(events)" = snapshot ]
+  [ -f "$TMP/repo/.git/babysit/wt.json" ]
+  git -C "$TMP/repo" worktree remove --force "$TMP/wt"
+  [ -f "$TMP/repo/.git/babysit/wt.json" ]
+  [ ! -e "$TMP/wt" ]
 }
