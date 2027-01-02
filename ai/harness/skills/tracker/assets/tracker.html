@@ -687,37 +687,212 @@
     return e;
   }
 
-  /* layout: one column per wave, rows centred; target in the last column */
+  /* layout: one column per wave, target in the last column. A line that skips waves gets a lane
+     slot in each wave it crosses, so it runs between the units there, not through them. Rows in
+     each column are ordered to cut crossings: barycentre sweeps down and up, then neighbour swaps. */
   var COLW = 160,
     PADL = 24,
     TOP = 50,
     ROWH = 92,
     R = 27,
+    LANE = 14, // clearance a lane keeps above and below
+    BAND = 54, // a lane runs level across this half-width of a column, past the labels
     NW = Math.max.apply(
       null,
       U.map(function (u) {
         return u.w;
       }),
     );
-  var rows = {};
-  U.forEach(function (u) {
-    (rows[u.w] = rows[u.w] || []).push(u);
-  });
-  var maxRows = 0;
-  for (var w = 1; w <= NW; w++)
-    maxRows = Math.max(maxRows, (rows[w] || []).length);
-  var H = TOP + maxRows * ROWH + 20,
-    W = PADL * 2 + (NW + 1) * COLW;
-  U.forEach(function (u) {
-    var col = rows[u.w],
-      i = col.indexOf(u);
-    var off = ((maxRows - col.length) * ROWH) / 2;
-    u.x = PADL + (u.w - 1) * COLW + COLW / 2;
-    u.y = TOP + off + i * ROWH + ROWH / 2 - 6;
-  });
-  TARGET.x = PADL + NW * COLW + COLW / 2;
-  TARGET.y = TOP + (maxRows * ROWH) / 2 - 6;
   TARGET.w = NW + 1;
+  var W = PADL * 2 + (NW + 1) * COLW,
+    cols = [],
+    slot = {},
+    links = [];
+  for (var c = 0; c <= NW + 1; c++) cols.push([]);
+  U.concat([TARGET]).forEach(function (u) {
+    slot[u.id] = { u: u, c: u.w, pre: [], suc: [] };
+    cols[u.w].push(slot[u.id]);
+  });
+  function link(a, b) {
+    var path = [slot[a.id]];
+    for (var c = a.w + 1; c < b.w; c++) {
+      var v = { c: c, pre: [], suc: [] };
+      cols[c].push(v);
+      path.push(v);
+    }
+    path.push(slot[b.id]);
+    for (var i = 1; i < path.length; i++) {
+      path[i - 1].suc.push(path[i]);
+      path[i].pre.push(path[i - 1]);
+    }
+    links.push({ a: a, b: b, path: path });
+  }
+  U.forEach(function (u) {
+    u.dep.forEach(function (d) {
+      link(byId[d], u);
+    });
+  });
+  TARGET.dep.forEach(function (d) {
+    link(byId[d], TARGET);
+  });
+  function place(col) {
+    col.forEach(function (it, i) {
+      it.p = i - (col.length - 1) / 2;
+    });
+  }
+  function sortCol(c, side) {
+    var col = cols[c];
+    col.forEach(function (it) {
+      var s = 0,
+        n = 0;
+      it[side].forEach(function (x) {
+        if (Math.abs(x.c - c) === 1) {
+          s += x.p;
+          n++;
+        }
+      });
+      it.k = n ? s / n : it.p;
+    });
+    col.sort(function (x, y) {
+      return x.k - y.k || x.p - y.p;
+    });
+    place(col);
+  }
+  function crossAt(c) {
+    var s = [],
+      n = 0;
+    (cols[c] || []).forEach(function (it) {
+      it.suc.forEach(function (x) {
+        if (x.c === c + 1) s.push([it.p, x.p]);
+      });
+    });
+    for (var i = 0; i < s.length; i++)
+      for (var j = i + 1; j < s.length; j++)
+        if ((s[i][0] - s[j][0]) * (s[i][1] - s[j][1]) < 0) n++;
+    return n;
+  }
+  function crossings() {
+    var n = 0;
+    for (var c = 1; c <= NW; c++) n += crossAt(c);
+    return n;
+  }
+  cols.forEach(place);
+  for (var c = 2; c <= NW + 1; c++) sortCol(c, "pre");
+  var best = cols.map(function (col) {
+      return col.slice();
+    }),
+    bestN = crossings();
+  for (var round = 0; round < 12 && bestN; round++) {
+    for (var c = NW; c >= 1; c--) sortCol(c, "suc");
+    for (var c = 2; c <= NW + 1; c++) sortCol(c, "pre");
+    if (crossings() < bestN) {
+      bestN = crossings();
+      best = cols.map(function (col) {
+        return col.slice();
+      });
+    }
+  }
+  cols = best;
+  cols.forEach(place);
+  for (var better = true; better;) {
+    better = false;
+    for (var c = 1; c <= NW + 1; c++)
+      for (var i = 0; i + 1 < cols[c].length; i++) {
+        var col = cols[c],
+          was = crossAt(c - 1) + crossAt(c);
+        col.splice(i, 2, col[i + 1], col[i]);
+        place(col);
+        if (crossAt(c - 1) + crossAt(c) < was) better = true;
+        else {
+          col.splice(i, 2, col[i + 1], col[i]);
+          place(col);
+        }
+      }
+  }
+  /* vertical: stack each column (a unit keeps ROWH, a lane clears the label above it and the
+     circle below it), then centre the columns */
+  function reach(u) {
+    var plain = u.st === "target" || u.st === "wait";
+    return (
+      (u.st === "target" ? R + 9 : R) +
+      18 +
+      13 * (wrap(u.name, 17).length - 1) +
+      (plain ? 0 : 13)
+    );
+  }
+  function gap(a, b) {
+    if (a.u && b.u) return ROWH;
+    if (a.u) return reach(a.u) + LANE;
+    if (b.u) return LANE + (b.u.st === "target" ? R + 9 : R) + 4;
+    return LANE;
+  }
+  var tall = 0;
+  cols.forEach(function (col) {
+    var y = 0;
+    col.forEach(function (it, i) {
+      it.y = i ? y + gap(col[i - 1], it) : 0;
+      y = it.y;
+    });
+    tall = Math.max(tall, y);
+  });
+  cols.forEach(function (col) {
+    var h = col.length ? col[col.length - 1].y : 0;
+    col.forEach(function (it) {
+      it.y += (tall - h) / 2;
+    });
+  });
+  /* straighten: move each row towards its neighbours, keeping order and gaps (isotonic regression) */
+  function settle(col) {
+    var off = 0,
+      blocks = [];
+    col.forEach(function (it, i) {
+      var s = 0,
+        n = 0;
+      if (i) off += gap(col[i - 1], it);
+      it.pre.concat(it.suc).forEach(function (x) {
+        if (Math.abs(x.c - it.c) === 1) {
+          s += x.y;
+          n++;
+        }
+      });
+      blocks.push({ s: (n ? s / n : it.y) - off, n: 1, at: i });
+      it.off = off;
+      for (var k = blocks.length; k > 1; k--) {
+        var a = blocks[k - 2],
+          b = blocks[k - 1];
+        if (a.s / a.n <= b.s / b.n) break;
+        a.s += b.s;
+        a.n += b.n;
+        blocks.pop();
+      }
+    });
+    blocks.forEach(function (b) {
+      for (var i = b.at; i < b.at + b.n; i++) col[i].y = b.s / b.n + col[i].off;
+    });
+  }
+  for (var round = 0; round < 8; round++) {
+    for (var c = 1; c <= NW + 1; c++) settle(cols[c]);
+    for (var c = NW + 1; c >= 1; c--) settle(cols[c]);
+  }
+  var lo = Infinity,
+    hi = -Infinity;
+  cols.forEach(function (col) {
+    col.forEach(function (it) {
+      lo = Math.min(lo, it.y - (it.u ? 40 : LANE));
+      hi = Math.max(hi, it.y + (it.u ? 52 : LANE));
+    });
+  });
+  var H = TOP + hi - lo + 20;
+  cols.forEach(function (col, c) {
+    col.forEach(function (it) {
+      it.x = PADL + (c - 1) * COLW + COLW / 2;
+      it.y += TOP - lo;
+      if (it.u) {
+        it.u.x = it.x;
+        it.u.y = it.y;
+      }
+    });
+  });
   byId.Goal = TARGET;
 
   var svg = document.getElementById("svg");
@@ -754,43 +929,43 @@
     );
   }
   var edges = [];
-  function addEdge(a, b) {
-    var x1 = a.x + R,
-      y1 = a.y,
-      x2 = b.x - R - 3,
-      y2 = b.y,
-      dx = Math.max(40, (x2 - x1) * 0.5);
+  function curve(x1, y1, x2, y2) {
+    var dx = Math.max(20, (x2 - x1) * 0.5);
+    return (
+      " C" +
+      (x1 + dx) +
+      "," +
+      y1 +
+      " " +
+      (x2 - dx) +
+      "," +
+      y2 +
+      " " +
+      x2 +
+      "," +
+      y2
+    );
+  }
+  function addEdge(l) {
+    var a = l.a,
+      b = l.b,
+      x = a.x + R,
+      y = a.y,
+      d = "M" + x + "," + y;
+    l.path.slice(1, -1).forEach(function (v) {
+      d += curve(x, y, v.x - BAND, v.y) + " L" + (v.x + BAND) + "," + v.y;
+      x = v.x + BAND;
+      y = v.y;
+    });
+    d += curve(x, y, b.x - R - 3, b.y);
     var p = el("path", {
       class: "edge" + (a.st === "done" ? " fromdone" : ""),
-      d:
-        "M" +
-        x1 +
-        "," +
-        y1 +
-        " C" +
-        (x1 + dx) +
-        "," +
-        y1 +
-        " " +
-        (x2 - dx) +
-        "," +
-        y2 +
-        " " +
-        x2 +
-        "," +
-        y2,
+      d: d,
     });
     gEdge.appendChild(p);
     edges.push({ a: a.id, b: b.id, p: p });
   }
-  U.forEach(function (u) {
-    u.dep.forEach(function (d) {
-      addEdge(byId[d], u);
-    });
-  });
-  TARGET.dep.forEach(function (d) {
-    addEdge(byId[d], TARGET);
-  });
+  links.forEach(addEdge);
 
   var nodes = {};
   function wrap(s, n) {

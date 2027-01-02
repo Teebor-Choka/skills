@@ -58,9 +58,8 @@ def js(value):
 
 
 def tidy(units, target):
-    """Make the map readable without changing its meaning: drop a dependency that another
-    dependency of the same unit already implies (transitive reduction), then order the units inside
-    each wave by the average position of what they depend on, to cut crossing lines."""
+    """Drop a dependency that another dependency of the same unit already implies (transitive
+    reduction). The map means the same with fewer lines. The template orders the rows itself."""
     by = {u["id"]: u for u in units}
     reach = {}
 
@@ -74,87 +73,7 @@ def tidy(units, target):
     for u in units + [target]:
         deps = u.get("dep", [])
         u["dep"] = [d for d in deps if not any(d != o and d in up(o) for o in deps)]
-    waves = {}
-    for u in units:
-        waves.setdefault(u["w"], []).append(u)
-    order = sorted(waves)
-    kids = {u["id"]: [] for u in units}
-    for u in units:
-        for d in u["dep"]:
-            kids[d].append(u["id"])
-    tgt = target["id"]
-    pos = {}
-
-    def settle():
-        for w in order:
-            for i, u in enumerate(waves[w]):
-                pos[u["id"]] = (i + 0.5) / len(waves[w])
-        pos[tgt] = 0.5
-
-    def bary(ids, fallback):
-        vals = [pos[i] for i in ids if i in pos]
-        return sum(vals) / len(vals) if vals else fallback
-
-    def y_at(p, q, x):
-        return pos[p] + (pos[q] - pos[p]) * (x - col_of[p]) / (col_of[q] - col_of[p])
-
-    def crossings():
-        col = col_of
-        edges = [(d, u["id"]) for u in units + [target] for d in u["dep"]]
-        n = 0
-        for i, (a1, b1) in enumerate(edges):
-            for a2, b2 in edges[i + 1:]:
-                lo, hi = max(col[a1], col[a2]), min(col[b1], col[b2])
-                if lo > hi:
-                    continue
-
-                def y(p, q, x):
-                    return pos[p] + (pos[q] - pos[p]) * (x - col[p]) / (col[q] - col[p])
-
-                if (y(a1, b1, lo) - y(a2, b2, lo)) * (y(a1, b1, hi) - y(a2, b2, hi)) < 0:
-                    n += 1
-        for a1, b1 in edges:  # a line through the middle waves must keep clear of their units
-            for x in range(col[a1] + 1, col[b1]):
-                for u in waves.get(x, []):
-                    gap = 0.5 / len(waves[x])
-                    if abs(y_at(a1, b1, x) - pos[u["id"]]) < gap * 0.9:
-                        n += 3
-        return n
-
-    col_of = {u["id"]: u["w"] for u in units}
-    col_of[tgt] = order[-1] + 1
-    settle()
-    for w in order:  # start: by what each unit depends on
-        waves[w].sort(key=lambda u: (bary(u["dep"], 0.5), u["id"]))
-        settle()
-    best, best_n = {w: list(waves[w]) for w in order}, crossings()
-    for _ in range(8):  # sweep down on dependencies, then up on dependents
-        for w in order:
-            waves[w].sort(key=lambda u: (bary(u["dep"], pos[u["id"]]), u["id"]))
-            settle()
-        for w in reversed(order):
-            waves[w].sort(key=lambda u: (bary(kids[u["id"]] + ([tgt] if tgt in [] else []), pos[u["id"]]), u["id"]))
-            settle()
-        n = crossings()
-        if n < best_n:
-            best, best_n = {w: list(waves[w]) for w in order}, n
-    waves = best
-    settle()
-    improved = True
-    while improved:  # swap neighbours while that removes crossings
-        improved = False
-        for w in order:
-            col = waves[w]
-            for i in range(len(col) - 1):
-                before = crossings()
-                col[i], col[i + 1] = col[i + 1], col[i]
-                settle()
-                if crossings() < before:
-                    improved = True
-                else:
-                    col[i], col[i + 1] = col[i + 1], col[i]
-                    settle()
-    return [u for w in sorted(waves) for u in waves[w]], target
+    return units, target
 
 
 def render(state_path):

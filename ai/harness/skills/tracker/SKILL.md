@@ -15,9 +15,11 @@ fixed template. Only its data block changes.
 
 ## Template
 
-[assets/tracker.html](assets/tracker.html) is the template. Do not edit its markup, CSS or
-script. Copy it, then replace the data block: the lines from `var ASOF = ` up to, but not including,
-`var LABEL = `. The block holds `ASOF`, `LEAD`, `FOOT`, `U` and `TARGET`. Keep the formatter's
+[assets/tracker.html](assets/tracker.html) is the template. It lays out the map itself: it orders
+the units in each wave to cut crossings, and a line that skips waves runs through a reserved lane
+in each wave it crosses, clear of the units there. Change its markup, CSS or script only in this
+skill, never for one build. Copy it, then replace the data block: the lines from `var ASOF = ` up
+to, but not including, `var LABEL = `. The block holds `ASOF`, `LEAD`, `FOOT`, `U` and `TARGET`. Keep the formatter's
 layout (two-space indent, spaces around `=`).
 
 The template ships with a worked example (a 21-unit job scheduler build). Replace all of it.
