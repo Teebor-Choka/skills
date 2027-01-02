@@ -98,10 +98,10 @@ NORMALIZATION: dict[tuple[str, str], dict[str, Any]] = {
         "links": ("links", "issue", "type"), "owner": "assignee.name",
         "state": ("state.type", ("completed", "canceled", "cancelled")),
     },
-    # One `get_task` reply. A task list is read by `step_collect` (nested columns, related pages), not by this
+    # One `get_task` reply. A task list is read by the Kaneo connector (nested columns, related pages), not by this
     # mapping. A task carries `createdAt` but no update time, and its status slug says nothing about closed
     # (`isFinal` is on the column), so `activity` and `state` stay None; `version` is a digest of the fields a
-    # write could clobber (`version_fields`); the parent is a relation (`step_collect`), the comments another read.
+    # write could clobber (`version_fields`); the parent is a relation (`KaneoConnector`), the comments another read.
     ("kaneo", "mcp"): {
         "list": None, "key": "id", "title": "title", "description": "description", "labels": "labels",
         "parent": None, "activity": None, "comments": None, "owner": "assigneeName", "state": None,
@@ -642,7 +642,7 @@ def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
 # ---- collect over the MCP step protocol -----------------------------------------------------------------
 #
 # The agent runs the calls a batch lists with its own MCP tool; the hook stores each reply (`guard.load_replies`).
-# `step_collect` is a pure function of those replies: called again after each batch it returns the next calls
+# The connector's `plan` is a pure function of those replies: `step_collect` applies it, and is called again after each batch it returns the next calls
 # to run, or the items. Nothing here runs a call or relays a reply. UNVERIFIED reply shapes are marked below.
 
 STEP_BUDGET = {"max_items": 500, "max_pages": 20}  # the default when the manifest sets none: items, and list pages  # profiles with a step flow: `step_collect` knows their list, relation and comment replies
@@ -958,6 +958,8 @@ def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str
         out = conn.plan(collect_ctx(run), _replies_of(replies))
     except connector.ReplyUnusable as err:
         raise StepRefused(str(err)) from None
+    except connector.ConnectorError as err:
+        raise SessionError(f"connector {name}: {err}", "connector-error") from None
     if isinstance(out, connector.Needs):
         calls = [{"transport": "mcp", "op": c.op, "tool": c.tool, "args": dict(c.args)}
                  for c in out.calls[:min(conn.capabilities().burst, guard.MAX_BATCH)]]

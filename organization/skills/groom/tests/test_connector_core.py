@@ -70,8 +70,22 @@ def test_a_planned_call_keeps_its_op_tool_and_arguments(tmp_path, monkeypatch):
 
 def test_a_call_outside_the_profiles_allow_list_is_refused(tmp_path, monkeypatch):
     use(monkeypatch, Fake(cn.Needs((cn.Call("delete_task", {"taskId": "t"}, "delete_item"),))))
-    with pytest.raises(session.SessionError):
+    with pytest.raises(session.SessionError, match="unlisted-tool|delete_task"):
         session.step_collect(prepare(tmp_path), {})
+
+
+def test_any_other_connector_error_is_a_session_error(tmp_path, monkeypatch):
+    use(monkeypatch, Fake(cn.ConnectorError("boom")))
+    with pytest.raises(session.SessionError, match="connector kaneo: boom"):
+        session.step_collect(prepare(tmp_path), {})
+
+
+def test_the_clock_is_resolved_by_the_core_when_the_run_has_none(tmp_path, monkeypatch):
+    fake = use(monkeypatch, Fake(cn.Done(())))
+    run = prepare(tmp_path)
+    object.__setattr__(run, "now", None)
+    session.step_collect(run, {})
+    assert session.nodes.parse_timestamp(fake.seen[0].now).tzinfo is not None
 
 
 def test_done_is_applied_to_the_run_and_returned_as_items(tmp_path, monkeypatch):

@@ -27,7 +27,8 @@ class Call:
 
 
 def call_key(call: Call) -> str:
-    """Two calls are the same call only when tool and arguments are equal (the same canonical form as the hook's)."""
+    """Two calls are the same call only when tool and arguments are equal. Twin of `guard.call_key`: keep them equal
+    (a test pins it), or every reply lookup misses."""
     return json.dumps({"tool": call.tool, "args": call.args}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
@@ -52,7 +53,7 @@ class Ctx:
     scope: tuple[str, ...]
     budget: Mapping[str, int]  # max_items, max_pages
     vocabulary: tuple[str, ...]  # the labels that mark an epic
-    now: str | None  # ISO timestamp, or None when the run has no clock
+    now: str  # ISO timestamp with a UTC offset; the core always resolves it
     stale_days: int
     reply_ledger: int  # how many reply records one run may hold
     withheld_marker: str  # the text the hook leaves where it removed a secret

@@ -24,7 +24,9 @@ from kaneo_live import LiveKaneo, relation, task, tid  # noqa: E402
 from test_mcp_step import prepare  # noqa: E402,F401
 from test_mcp_step import isolated  # noqa: E402,F401  (autouse fixture)
 
-STEP_2 = pytest.mark.xfail(strict=True, reason="lands in step 2 of the connector extraction (issue #272)")
+def step_2(raises):
+    return pytest.mark.xfail(strict=True, raises=raises, reason="lands in step 2 of the connector extraction (issue #272)")
+
 
 
 def setup(tmp_path, server, **manifest):
@@ -59,7 +61,7 @@ def test_c2_three_pages_are_planned_once_each(tmp_path):
     assert sorted(a["page"] for t, a in server.calls if t == "list_tasks") == [1, 1, 2, 2, 3, 3]  # the kit plays twice
 
 
-@STEP_2
+@step_2(cn.ReplyUnusable)
 def test_c3_an_oversize_page_is_planned_again_with_half_the_limit(tmp_path):
     conn, ctx, _, _ = setup(tmp_path, LiveKaneo([task(1)]))
     page = conn.plan(ctx, {}).calls[0]
@@ -68,7 +70,7 @@ def test_c3_an_oversize_page_is_planned_again_with_half_the_limit(tmp_path):
     assert isinstance(again, cn.Needs) and [(c.tool, c.args["page"], c.args["limit"]) for c in again.calls] == [("list_tasks", 1, 25)]
 
 
-@STEP_2
+@step_2(cn.ReplyUnusable)
 def test_c4_a_rate_limited_comment_read_shrinks_the_batch_and_is_retried_once(tmp_path):
     server = LiveKaneo([task(n) for n in range(1, 11)])
     conn, ctx, answer, _ = setup(tmp_path, server)
@@ -113,7 +115,7 @@ def test_c7_a_task_in_the_final_column_is_closed_and_gets_no_relation_or_comment
     assert server.count("get_task_relations") == 0 and server.count("list_task_comments") == 0
 
 
-@STEP_2
+@step_2(AssertionError)
 def test_c8_the_activity_of_a_task_with_comments_is_the_newest_comment_time(tmp_path):
     comments = {tid(1): [{"content": "a", "createdAt": "2026-12-01T10:00:00.000Z"},
                          {"content": "b", "createdAt": "2026-12-05T10:00:00.000Z"}]}
