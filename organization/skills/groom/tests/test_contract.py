@@ -232,7 +232,7 @@ def test_structured_placeholder_must_be_declared(tmp_path):
     doc = ft.fake_profile()
     _mcp(doc)["ops"]["add_link"]["structured"] = ["kind"]
     prof = pf.validate_profile(doc)
-    run = guard.start_run(prof, transport="mcp", server="fake", scope=["example/backlog"], state_dir=tmp_path)
+    run = guard.start_run(prof, mode="write", transport="mcp", server="fake", scope=["example/backlog"], state_dir=tmp_path)
     guard.record_read(run["run_id"], "example/backlog#20", 1, state_dir=tmp_path, source="hook")
     run = guard.load_active_run(tmp_path)
     call = {"transport": "mcp", "tool": "add_link", "args": {"item": "20", "target": "21", "kind": {"type": "dup"}, "version": 1}}
@@ -334,7 +334,7 @@ def test_missing_or_unverified_op_degrades(prof):
 
 @pytest.mark.parametrize("transport", ["mcp", "gh"])
 def test_every_available_op_renders_to_an_allowed_call(prof, transport, fake, tmp_path):
-    run = guard.start_run(prof, transport=transport, server="fake", scope=["example/backlog"], state_dir=tmp_path)
+    run = guard.start_run(prof, mode="write", transport=transport, server="fake", scope=["example/backlog"], state_dir=tmp_path)
     guard.record_read(run["run_id"], "example/backlog#20", 1, state_dir=tmp_path, source="hook")
     run = guard.load_active_run(tmp_path)
     values = {"item": "20", "parent": "3", "body": "note", "label": "triaged", "target": "21", "kind": "relates",

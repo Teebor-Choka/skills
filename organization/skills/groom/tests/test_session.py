@@ -158,7 +158,8 @@ def cluster_of(analysis: dict, key: str) -> dict:
 def test_read_only_is_the_default_and_starts_no_write_run(h):
     run = h.prepare()
     assert run.mode == "read-only" and run.transport == "mcp" and run.profile["name"] == "fake"
-    assert guard.load_active_run(h.sd) is None
+    live = guard.load_active_run(h.sd)  # an MCP run has a guard run in read-only mode too: it only denies
+    assert live["mode"] == "read-only" and live["run_id"] == run.run_id
     assert runlock.holder(SCOPE, state_dir=h.sd) is None
     assert run.steps[:3] == ["load-manifest", "pick-transport", "self-check"]
     assert "preflight" not in run.steps
@@ -344,13 +345,13 @@ def test_normalize_linear_reply_with_links():
     assert item["links"] == [{"target": "ENG-20", "kind": "relates"}]
 
 
-def test_normalize_kaneo_task_keeps_unparseable_activity_out():
+def test_normalize_kaneo_task_has_no_activity_and_a_version_from_its_fields():
     fake = tk.FakeKaneo([tk.make_task(1, labels=["epic"])])
     raw = fake.call("get_task", {"taskId": tk.tid(1)})
     item = session.normalize_item("kaneo", "mcp", raw, epic_labels=("epic",))
     assert item["id"] == tk.tid(1) and item["kind"] == "epic" and item["labels"] == ["epic"]
-    assert item["activity"] is None  # "rev-1" is no timestamp: freshness is unverified, never guessed
-    assert item["version"] == raw["updatedAt"]
+    assert item["activity"] is None  # a Kaneo task has createdAt only: freshness is unverified, never guessed
+    assert len(item["version"]) == 64  # a digest of title, description, status and columnId
 
 
 def test_normalize_list_replies_per_profile():
@@ -754,7 +755,7 @@ def test_normalize_reads_the_state_per_profile():
     assert session.normalize_item("github", "mcp", mcp_raw)["state"] == "closed"
     assert session.normalize_item("github", "gh", gh_raw)["state"] == "closed"  # gh says CLOSED
     assert session.normalize_item("linear", "mcp", lin_raw)["state"] == "closed"
-    assert session.normalize_item("kaneo", "mcp", kaneo_raw)["state"] == "closed"
+    assert session.normalize_item("kaneo", "mcp", kaneo_raw)["state"] is None  # closed is the column's `isFinal`
     open_raw = tg.GitHubMcpWire().send({"tool": "issue_read", "args": {"method": "get", "owner": tg.OWNER,
                                                                        "repo": tg.REPO, "issue_number": 10}})
     assert session.normalize_item("github", "mcp", open_raw)["state"] == "open"
@@ -842,7 +843,9 @@ def test_a_list_reply_without_comments_keeps_the_proposals_for_the_engine_to_jud
 
 
 def test_prepare_run_keeps_the_groom_author(h):
-    assert h.prepare(groom_author="groom-bot").groom_author == "groom-bot"
+    first = h.prepare(groom_author="groom-bot")
+    assert first.groom_author == "groom-bot"
+    session.finish(first)
     assert h.prepare().groom_author is None
 
 

@@ -33,6 +33,7 @@ Stdlib plus PyYAML only.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import glob
 import hashlib
@@ -70,7 +71,6 @@ ASK_LATER_HEADER = "groom ask-later marker"
 _ASK_LATER = re.compile(r"\A" + re.escape(ASK_LATER_HEADER) + r"\nrun: [A-Za-z0-9._-]{1,80}\s*\Z")
 ANSWERS = ("accept", "edit", "skip", "ask-later", "dismiss")
 GH_FIELDS = "number,title,body,state,labels,updatedAt,comments,parent,assignees"
-PARENT_UNREAD = ("kaneo",)  # parents are relations the profile cannot read yet (open item)
 _NODE_REF = re.compile(r"tracker:[^\s`'\"<>()\[\]{},;]+")
 MAX_DOC_BYTES = 1024 * 1024
 
@@ -97,10 +97,14 @@ NORMALIZATION: dict[tuple[str, str], dict[str, Any]] = {
         "links": ("links", "issue", "type"), "owner": "assignee.name",
         "state": ("state.type", ("completed", "canceled", "cancelled")),
     },
+    # One `get_task` reply. A task list is read by `step_collect` (nested columns, related pages), not by this
+    # mapping. A task carries `createdAt` but no update time, and its status slug says nothing about closed
+    # (`isFinal` is on the column), so `activity` and `state` stay None; `version` is a digest of the fields a
+    # write could clobber (`version_fields`); the parent is a relation (`step_collect`), the comments another read.
     ("kaneo", "mcp"): {
-        "list": "tasks", "key": "id", "title": "title", "description": "description", "labels": "labels",
-        "parent": None, "activity": "updatedAt", "comments": None,
-        "state": ("status", ("done", "closed", "completed", "canceled", "cancelled")),
+        "list": None, "key": "id", "title": "title", "description": "description", "labels": "labels",
+        "parent": None, "activity": None, "comments": None, "owner": "assigneeName", "state": None,
+        "version_fields": ("title", "description", "status", "columnId"),
     },
 }
 COMMENT_AUTHOR = ("author.login", "author.name", "user.login", "user.name", "author")
@@ -226,9 +230,18 @@ def prepare_run(manifest_path: str | os.PathLike, *, mode: str = "read-only", wo
     scope = tuple(tracker["scope"] if isinstance(tracker["scope"], list) else [tracker["scope"]])
     sd = Path(state_dir) if state_dir is not None else None
     run_id = _new_run_id(mode)
+    if mode == "write" and transport == "mcp" and name in STEP_PROFILES:
+        raise SessionError(f"write mode over MCP is not built for profile {name}: the step protocol reads only", "no-write-flow")
     if mode == "write":
         steps.append("preflight")
         run_id = _write_preflight(profile, transport, server, scope, sd, session_id, self_check_ok, warnings)
+    elif transport == "mcp":  # the hook must see an MCP run's calls in read-only mode too, and deny every write
+        try:
+            run_id = guard.start_run(profile, transport=transport, server=server, scope=list(scope),
+                                     session_id=session_id, state_dir=sd, mode="read-only",
+                                     ttl_seconds=guard.READ_ONLY_MCP_TTL)["run_id"]
+        except guard.GuardError as err:
+            raise SessionError(f"read-only MCP run refused (no-guard-marker): {err}", "no-guard-marker") from None
     return Run(mode=mode, run_id=run_id, manifest=manifest, profile=profile, transport=transport,
                workspace=Path(workspace), state_dir=sd, scope=scope, server=server, self_check_ok=self_check_ok,
                now=now, groom_author=groom_author, gh_path=gh_path, unsupported_ops=unsupported, steps=steps,
@@ -245,7 +258,7 @@ def _write_preflight(profile, transport, server, scope, sd, session_id, self_che
     project = ",".join(scope)
     try:
         started = guard.start_run(profile, transport=transport, server=server, scope=list(scope),
-                                  session_id=session_id, state_dir=sd)
+                                  session_id=session_id, state_dir=sd, mode="write")
     except guard.GuardError as err:
         raise SessionError(f"write mode refused (no-guard-marker): {err}", "no-guard-marker") from None
     run_id = started["run_id"]
@@ -419,6 +432,8 @@ def normalize_item(profile: str, transport: str, raw: Any, *, epic_labels: Itera
     if kind not in nodes.KINDS or kind == "doc":
         kind = "epic" if set(labels or ()) & set(epic_labels) else "item"
     version = raw.get("version", activity_raw)
+    if m.get("version_fields"):  # no version on the tracker: the fields a write could clobber stand for one
+        version = hashlib.sha256(json.dumps([raw.get(k) for k in m["version_fields"]], sort_keys=True).encode()).hexdigest()
     return {
         "id": key, "kind": kind, "title": raw[m["title"]],
         "description": _dig(raw, m.get("description")) or "",
@@ -452,6 +467,8 @@ def _bind(run: Run, scope: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "/" in scope:
         out["owner"], out["repo"] = scope.split("/", 1)
+    elif run.transport == "mcp":
+        out["project"] = scope  # a Kaneo scope entry is the project id `list_tasks` takes
     if run.transport == "gh":
         out["fields"] = GH_FIELDS
     return out
@@ -621,6 +638,278 @@ def collect(run: Run, execute: Callable[[dict], Any]) -> list[dict[str, Any]]:
     return items
 
 
+# ---- collect over the MCP step protocol -----------------------------------------------------------------
+#
+# The agent runs the calls a batch lists with its own MCP tool; the hook stores each reply (`guard.load_replies`).
+# `step_collect` is a pure function of those replies: called again after each batch it returns the next calls
+# to run, or the items. Nothing here runs a call or relays a reply. UNVERIFIED reply shapes are marked below.
+
+STEP_PROFILES = ("kaneo",)
+STEP_BUDGET = {"max_items": 500, "max_pages": 20}  # the default when the manifest sets none: items, and list pages  # profiles with a step flow: `step_collect` knows their list, relation and comment replies
+_MISSING = object()
+_ENTRY_ORDER = re.compile(r"b([0-9]+)c([0-9]+)")
+
+
+class StepRefused(SessionError):
+    """A stored reply cannot be used: it is an error, unparseable, refused by the hook, or has an unknown shape."""
+
+    def __init__(self, message: str):
+        super().__init__(message, "step-refused")
+
+
+def _reply_index(replies: Mapping[str, Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """Reply records by call (tool and arguments); a call planned again later is answered by its newest record."""
+    def order(rec: Mapping[str, Any]) -> tuple[int, int]:
+        m = _ENTRY_ORDER.fullmatch(rec["id"])
+        return int(m[1]), int(m[2])
+
+    return {guard.call_key(r["tool"], r["args"]): r for r in sorted(replies.values(), key=order)}
+
+
+def _stored(index: Mapping[str, Mapping[str, Any]], call: Mapping[str, Any]) -> Any:
+    rec = index.get(guard.call_key(call["tool"], call["args"]))
+    if rec is None:
+        return _MISSING
+    if rec["kind"] != "ok":
+        raise StepRefused(f"the reply to {rec['id']} ({rec['tool']}) is unusable: {rec['kind']}"
+                          + (f" ({rec['reason']})" if rec.get("reason") else "")
+                          + "; the call cannot be run again in this run: `finish`, fix the cause, then `start`")
+    return rec["value"]
+
+
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _kaneo_page(value: Any, what: str) -> dict[str, Any]:
+    """One `list_tasks` reply: `{data: {columns: [{isFinal, tasks}], archivedTasks, plannedTasks}, pagination}`."""
+    data = value.get("data") if isinstance(value, Mapping) else None
+    pag = value.get("pagination") if isinstance(value, Mapping) else None
+    cols = data.get("columns") if isinstance(data, Mapping) else None
+    if not (isinstance(cols, list) and isinstance(pag, Mapping) and _count(pag.get("totalPages"))
+            and _count(pag.get("relatedTotalPages"))):
+        raise NormalizationError(f"profile kaneo: {what} has no data.columns list or no pagination counts")
+    rows: list[tuple[Mapping[str, Any], bool | None, str | None]] = []
+    for col in cols:
+        tasks = col.get("tasks") if isinstance(col, Mapping) else None
+        final = col.get("isFinal") if isinstance(col, Mapping) else None
+        if not isinstance(tasks, list) or not all(isinstance(t, Mapping) for t in tasks) or not (final is None or isinstance(final, bool)):
+            raise NormalizationError(f"profile kaneo: {what} has a column without a task list or an isFinal flag")
+        rows += [(t, final, None) for t in tasks]
+    for key, label in (("archivedTasks", "archived"), ("plannedTasks", "planned")):
+        extra = data.get(key) or []
+        if not isinstance(extra, list) or not all(isinstance(t, Mapping) for t in extra):
+            raise NormalizationError(f"profile kaneo: {what} has {key} that is not a task list")
+        rows += [(t, None, label) for t in extra]
+    return {"total": max(1, pag["totalPages"]), "related_total": max(1, pag["relatedTotalPages"]), "rows": rows}
+
+
+def _kaneo_parents(value: Any, task_id: str) -> list[str]:
+    """The parents named by one `get_task_relations` reply: a bare array; `subtask` with the task as target."""
+    if not isinstance(value, list) or not all(
+            isinstance(r, Mapping) and all(isinstance(r.get(k), str) for k in ("id", "sourceTaskId", "targetTaskId", "relationType"))
+            for r in value):
+        raise NormalizationError("profile kaneo: a get_task_relations reply is not an array of relations")
+    return [r["sourceTaskId"] for r in value if r["relationType"] == "subtask" and r["targetTaskId"] == task_id]
+
+
+def parse_kaneo_comments(value: Any) -> list[dict[str, Any]]:
+    """The comments of one `list_task_comments` reply as `[{body, author, at}]`. UNVERIFIED shape: a bare array
+    of objects (or the same under `data`), each with its text under `content` (the name `create_task_comment`
+    takes) or `body`; anything else is refused, never guessed."""
+    rows = value.get("data") if isinstance(value, Mapping) else value
+    if not isinstance(rows, list) or not all(
+            isinstance(c, Mapping) and isinstance(c.get("content", c.get("body")), str) for c in rows):
+        raise NormalizationError("profile kaneo: a list_task_comments reply is not an array of comments")
+    return [{"body": c.get("content", c.get("body")), "author": _first(c, COMMENT_AUTHOR), "at": _first(c, COMMENT_AT)}
+            for c in rows]
+
+
+def _task_object(value: Any) -> Mapping[str, Any]:
+    task = value.get("data") if isinstance(value, Mapping) and isinstance(value.get("data"), Mapping) else value
+    if not isinstance(task, Mapping):
+        raise NormalizationError("profile kaneo: a get_task reply is not a task object")
+    return task
+
+
+def _created_floor(created: Any, run: Run) -> str | None:
+    """A task has no update time, but its activity is never older than its creation: `createdAt` stands as the
+    activity when it is inside the stale window (so the task cannot be stale), else None (unverifiable)."""
+    at = _activity(created)
+    if at is None:
+        return None
+    days = int(run.manifest.data.get("stale_days") or checks.DEFAULT_STALE_DAYS)
+    now = nodes.parse_timestamp(run.now) if run.now else datetime.now(timezone.utc)
+    return at if (now - nodes.parse_timestamp(at)).total_seconds() <= days * 86400 else None
+
+
+def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """`{"needs": [planned calls]}` while stored replies do not yet answer everything, else `{"items": [...]}`.
+
+    Kaneo: `list_tasks` page 1, then the other pages (`pagination.totalPages`) and, for each page, its related
+    pages (`relatedPage` up to `pagination.relatedTotalPages`: labels, links and column metadata arrive there);
+    then, for each open task, `get_task_relations` (its parents), `list_task_comments`, and `get_task` when the
+    list row defers its description. Each call is planned once per run: a reply is looked up by its call.
+    Closed means the column's `isFinal`; an archived or planned task is kept as closed (UNVERIFIED meaning:
+    groom proposes nothing on it). `labels` is None when not every related page was read (a partial list would
+    feed a wrong replace), `activity` None (no update time exists), the parent the one `subtask` source, none
+    when there are several (the item keeps them all in `parents`; a warning names it). Raises StepRefused or
+    NormalizationError for an unusable reply."""
+    name, epics = run.profile["name"], _epic_labels(run)
+    if name not in STEP_PROFILES or run.transport != "mcp":
+        raise SessionError(f"profile {name} has no MCP step flow", "no-step-flow")
+    index = _reply_index(replies)
+    budget = {**STEP_BUDGET, **{k: v for k, v in (run.manifest.data.get("budget") or {}).items() if v is not None}}
+    max_items, max_pages = budget["max_items"], budget["max_pages"]
+    size = int(_paging(run).get("page_size", 100))
+    item_rx = re.compile(run.profile["item_pattern"])
+    needs: list[dict[str, Any]] = []
+    tasks: dict[tuple[str, str], dict[str, Any]] = {}
+    pages, truncated, warnings = 0, False, []
+    withheld: list[str] = []  # ids of tasks whose reply text held a secret: left out, named in a warning
+
+    def secret_in(value: Any) -> bool:
+        return isinstance(value, (dict, list)) and guard.WITHHELD in json.dumps(value)
+
+    def withhold(row: Mapping[str, Any]) -> None:
+        tid = row.get("id")
+        withheld.append(tid if isinstance(tid, str) and item_rx.fullmatch(tid) else "<unknown id>")
+
+    def fetch(call: dict[str, Any]) -> Any:
+        value = _stored(index, call)
+        if value is _MISSING:
+            needs.append(call)
+        return value
+
+    for scope in run.scope:
+        def listing(page: int, related: int | None = None) -> dict[str, Any]:
+            return _render(run, "list_items", scope, cursor=page, limit=size, related=related)
+
+        pages += 1
+        first = fetch(listing(1))
+        if first is _MISSING:
+            continue
+        head = _kaneo_page(first, "the first list page")
+        if head["total"] > max_pages:  # a server-claimed count is capped by the budget, never looped to
+            truncated = True
+        for page in range(1, min(head["total"], max_pages) + 1):
+            if page > 1:
+                if max_pages is not None and pages >= max_pages:
+                    truncated = True
+                    break
+                pages += 1
+            value = first if page == 1 else fetch(listing(page))
+            if value is _MISSING:
+                continue
+            body = _kaneo_page(value, f"list page {page}")
+            labels: dict[str, dict[str, None]] = {}
+            complete = True
+            if body["related_total"] > max_pages:
+                complete, truncated = False, True
+            for r in range(1, min(body["related_total"], max_pages) + 1):
+                if r == 1:
+                    related = body
+                else:
+                    if max_pages is not None and pages >= max_pages:
+                        complete, truncated = False, True
+                        continue
+                    pages += 1
+                    rel_value = fetch(listing(page, r))
+                    if rel_value is _MISSING:
+                        complete = False
+                        continue
+                    related = _kaneo_page(rel_value, f"related page {r} of list page {page}")
+                for row, _, _ in related["rows"]:
+                    if isinstance(row.get("id"), str) and not secret_in(row):
+                        labels.setdefault(row["id"], {}).update(dict.fromkeys(_names(row.get("labels"), name, "label")))
+            for row, final, extra in body["rows"]:
+                tid = row.get("id")
+                if secret_in(row):
+                    withhold(row)
+                    continue
+                if not isinstance(tid, str) or not item_rx.fullmatch(tid):
+                    raise NormalizationError("profile kaneo: a task has no id of the form the profile allows")
+                if (scope, tid) in tasks:  # INV-13: the first is kept, and the repeat is said, not merged
+                    first_seen = tasks[(scope, tid)]
+                    moved = (first_seen["final"], first_seen["extra"]) != (final, extra)
+                    warnings.append(f"task {tid} appears more than once in the list pages; the first is kept"
+                                    + ("; the repeat is in another column or list, so the task moved while it was read"
+                                       if moved else ""))
+                    continue
+                tasks[(scope, tid)] = {"row": row, "final": final, "extra": extra,
+                                       "labels": list(labels.get(tid, {})) if complete else None}
+    if needs:
+        return {"needs": needs[:guard.MAX_BATCH]}
+
+    ordered = list(tasks.items())
+    # each open task costs up to three reads (relations, comments, a deferred description); the run's call ledger is
+    # bounded (`guard.MAX_RUN_REPLIES`), so the item count is capped to what fits and the rest is said, never a dead end
+    fit = max(0, (guard.MAX_RUN_REPLIES - pages - 5) // 3)
+    if len(ordered) > min(max_items, fit):
+        ordered, truncated = ordered[:min(max_items, fit)], True
+    want = {"relations": "get_task_relations", "comments": "list_task_comments"}
+    have = {k: tool in ((guard.transport_of(run.profile, "mcp") or {}).get("reads") or {}) for k, tool in want.items()}
+    for (scope, tid), t in ordered:
+        t["open"] = t["final"] is not True and t["extra"] is None
+        if not t["open"]:
+            continue
+        for k, tool in want.items():
+            if have[k]:
+                t[k] = fetch(tracker_profile.render_read(run.profile, tool, item=tid))
+        if t["row"].get("descriptionDeferred") is True:
+            t["detail"] = fetch(_render(run, "get_item", scope, item=tid))
+    if needs:
+        return {"needs": needs[:guard.MAX_BATCH]}
+
+    for (scope, tid), t in ordered:
+        if t["open"] and any(secret_in(t.get(k)) or (isinstance(t.get(k), list) and guard.WITHHELD in json.dumps(t[k]))
+                             for k in ("relations", "comments", "detail")):
+            t["drop"] = True
+            withheld.append(tid)
+    ordered = [(k, t) for k, t in ordered if not t.get("drop")]
+    items = []
+    multi = 0
+    for (scope, tid), t in ordered:
+        item = normalize_item(name, run.transport, t["row"], epic_labels=epics)
+        item["labels"] = t["labels"]
+        item["kind"] = "epic" if set(t["labels"] or ()) & set(epics) else "item"
+        item["state"] = ("closed" if t["final"] is True or t["extra"] else "open" if t["final"] is False else None)
+        item["parents"] = []
+        item["version"] = None  # a list row has no columnId: only a `get_task` read has the whole token
+        item["activity"] = _created_floor(t["row"].get("createdAt"), run)
+        if t["open"]:
+            if have["relations"]:
+                item["parents"] = _kaneo_parents(t["relations"], tid)
+                item["parent"] = item["parents"][0] if len(item["parents"]) == 1 else None
+                multi += len(item["parents"]) > 1
+            if have["comments"]:
+                item["comments"] = parse_kaneo_comments(t["comments"])
+            if "detail" in t:
+                description = _task_object(t["detail"]).get("description")
+                item["description"] = description if isinstance(description, str) else ""
+        items.append(dict(item, scope=scope, node_id=f"tracker:{scope}/{tid}"))
+    extras = sum(1 for _, t in ordered if t["extra"])
+    if extras:
+        warnings.append(f"{extras} archived or planned task(s) kept as closed; what those lists mean in Kaneo is "
+                        "UNVERIFIED, so groom proposes nothing on them")
+    warnings += [f"task {w}: its tracker reply held secret-shaped text, so the task is left out of this run (INV-9)"
+                 for w in dict.fromkeys(withheld)]
+    if multi:
+        warnings.append(f"{multi} task(s) have more than one parent (subtask relations): none is used as the parent; "
+                        "`parents` keeps them all")
+    warnings.append("kaneo tasks carry no update time: `createdAt` stands as the activity only inside the stale window; an "
+                    "older task shows the stale check's 'cannot be verified' note")
+    if truncated:
+        warnings.append(f"budget reached: {len(items)} item(s) in {pages} page(s) read; the rest was not read, so "
+                        "this run covers part of the scope")
+    run.steps.append("collect")
+    run.warnings.extend(warnings)
+    run.state["collect"] = {"pages": pages, "items": len(items), "truncated": truncated}
+    run.state["comments_read"] = have["comments"]
+    run.state["items"] = {i["node_id"]: i for i in items}
+    return {"items": items}
+
+
 # ---- analyze --------------------------------------------------------------------------------------------
 
 
@@ -732,9 +1021,9 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     run.warnings.extend(store.warnings)
     memory = _verdict_effects(run, store, items, closed, now)
     flags = checks.check_items(_with_stale_floor(check_nodes, memory.stale_floor), manifest, now)
-    if run.profile["name"] in PARENT_UNREAD:
-        flags = {k: [f for f in v if f["name"] != "no-parent"] for k, v in flags.items()}
-        run.warnings.append(f"profile {run.profile['name']}: parents are not readable yet; no-parent not checked")
+    many = {i["node_id"] for i in items if len(i.get("parents") or []) > 1}  # several parents: none chosen, not an orphan
+    if many:
+        flags = {k: [f for f in v if not (f["name"] == "no-parent" and k in many)] for k, v in flags.items()}
     mirror_ids = {n["id"] for n in check_nodes if n.get("mirror_of")}
     subjects = [n for n in check_nodes if n["kind"] in checks.CHECKED_KINDS and n["id"] not in mirror_ids | closed]
     pairs = checks.duplicate_candidates(subjects)
@@ -752,7 +1041,7 @@ def analyze(run: Run, items: Sequence[Mapping[str, Any]], docs: Iterable[Mapping
     by_node = {i["node_id"]: i for i in items}
     run.state["items"] = by_node
     blind, off = 0, 0
-    unread = _mapping(run.profile["name"], run.transport).get("comments") is None
+    unread = _mapping(run.profile["name"], run.transport).get("comments") is None and not run.state.get("comments_read")
     for cluster in built["clusters"]:
         kept, held = [], None
         for p in cluster["proposals"]:
@@ -1390,7 +1679,11 @@ def _engine_execute(run: Run, execute: Callable[[dict], Any]) -> Callable[[dict]
     def wrapped(call: dict) -> Any:
         reply = execute(call)
         if call.get("op") == "get_item":
-            return normalize_item(name, run.transport, reply, epic_labels=epics)
+            item = normalize_item(name, run.transport, reply, epic_labels=epics)
+            if item["comments"] is None and name in STEP_PROFILES:  # the comments are another read (`reads`)
+                item["comments"] = parse_kaneo_comments(_read(
+                    run, tracker_profile.render_read(run.profile, "list_task_comments", item=item["id"]), execute))
+            return item
         return reply
 
     return wrapped
@@ -1424,9 +1717,13 @@ def publish(run: Run, snapshot: Mapping[str, Any]) -> Path:
 
 
 def finish(run: Run) -> None:
-    """Release the run lock and finish the guard run (write mode). Safe to call twice."""
+    """Release the run lock and finish the guard run (write mode; a read-only MCP run has a guard run and
+    no lock). Safe to call twice."""
     if run.mode == "write" and not run.state.get("finished"):
         _release(run.project, run.run_id, run.state_dir)
+    elif run.transport == "mcp" and not run.state.get("finished"):
+        with contextlib.suppress(guard.GuardError):  # the run file never landed: nothing to finish
+            guard.finish_run(run.run_id, state_dir=run.state_dir)
     run.state["finished"] = True
     run.steps.append("finish")
 

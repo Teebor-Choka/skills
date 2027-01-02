@@ -13,6 +13,7 @@ the profile's data, not Kaneo-specific code paths.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import sys
 from pathlib import Path
@@ -36,10 +37,11 @@ SERVER = "kaneo"
 SCOPE = "example-workspace"
 PROJECT = "proj0001"
 
-ALLOW = {"list_tasks", "get_task", "create_task_relation", "create_task_comment", "attach_label_to_task", "update_task"}
+OP_TOOLS = {"list_tasks", "get_task", "create_task_relation", "create_task_comment", "attach_label_to_task", "update_task"}
+EXTRA_READS = {"get_task_relations", "list_task_comments"}  # read tools that serve no op: the profile's `reads`
+ALLOW = OP_TOOLS | EXTRA_READS
 DENY = {"delete_task", "delete_task_comment", "delete_label", "delete_task_relation", "move_task", "update_task_status"}
-UNCLASSIFIED = {"get_task_relations"}  # the shared contract has no class for an extra read tool (see the doc)
-KANEO_TOOLS = sorted(ALLOW | DENY | UNCLASSIFIED)
+KANEO_TOOLS = sorted(ALLOW | DENY)
 
 
 # ---- test-local Kaneo fake ------------------------------------------------------------------------
@@ -61,7 +63,7 @@ def relation(rid: str, source: str, target: str, kind: str = "subtask") -> dict:
 
 
 class FakeKaneo(ft.FakeTracker):
-    """Kaneo-shaped tools over the shared fake. Tasks carry `updatedAt`, never a `version` field.
+    """Kaneo-shaped tools over the shared fake. Tasks carry `createdAt`, never a `version` or `updatedAt`.
 
     Relations live apart from the tasks: the parent of a task is a `subtask` relation whose source is
     the parent and whose target is the task. The fake does not enforce a single parent (UNVERIFIED in
@@ -79,7 +81,8 @@ class FakeKaneo(ft.FakeTracker):
     def _task(self, key):
         item = self._get(key)
         return {"id": key, "title": item["title"], "description": item["description"],
-                "labels": list(item["labels"]), "status": item["state"], "updatedAt": f"rev-{item['version']}"}
+                "labels": list(item["labels"]), "status": item["state"], "columnId": "col-open",
+                "createdAt": "2026-11-01T00:00:00.000Z"}
 
     def call(self, tool, args):
         if tool not in self._tools:
@@ -89,14 +92,19 @@ class FakeKaneo(ft.FakeTracker):
         if tool in self.fail_on:
             raise ft.FakeError(f"{tool}: server error 503")
         if tool == "list_tasks":
-            keys, start = self.keys(), int(a.get("page") or 0)
+            keys, page = self.keys(), int(a.get("page") or 1)
             limit = min(int(a.get("limit", 100)), 100)
-            nxt = start + limit
-            return {"tasks": [self._task(k) for k in keys[start:nxt]], "nextPage": str(nxt) if nxt < len(keys) else None}
+            total = max(1, -(-len(keys) // limit))
+            tasks = [self._task(k) for k in keys[(page - 1) * limit:page * limit]]
+            return {"data": {"id": a["projectId"], "columns": [{"id": "col-open", "isFinal": False, "tasks": tasks}]},
+                    "pagination": {"total": len(keys), "page": page, "pageSize": limit, "totalPages": total,
+                                   "relatedPage": 1, "relatedTotalPages": 1}}
         if tool == "get_task":
             return self._task(a["taskId"])
         if tool == "get_task_relations":
             return [dict(r) for r in self.relations if a["taskId"] in (r["sourceTaskId"], r["targetTaskId"])]
+        if tool == "list_task_comments":
+            return [{"id": f"c{n}", "content": c["body"], "createdAt": c["at"]} for n, c in enumerate(self._get(a["taskId"])["comments"])]
         if tool == "create_task_relation":
             self._get(a["sourceTaskId"]), self._get(a["targetTaskId"])
             rel = relation(f"rel{self._next_rel:04d}", a["sourceTaskId"], a["targetTaskId"], a["relationType"])
@@ -106,14 +114,14 @@ class FakeKaneo(ft.FakeTracker):
             self.relations.append(rel)
             return dict(rel)
         if tool == "delete_task_relation":
-            found = next((r for r in self.relations if r["id"] == a["relationId"]), None)
+            found = next((r for r in self.relations if r["id"] == a["id"]), None)
             if found is None:
                 raise ft.FakeError("delete_task_relation: 404")
             self.relations.remove(found)
             return found
         if tool == "create_task_comment":
             item = self._get(a["taskId"])
-            self._force(a["taskId"], comments=item["comments"] + [{"body": a["comment"], "at": ft.NOW}])
+            self._force(a["taskId"], comments=item["comments"] + [{"body": a["content"], "at": ft.NOW}])
             return self._task(a["taskId"])
         if tool == "attach_label_to_task":
             item = self._get(a["taskId"])
@@ -244,9 +252,14 @@ class VersionMismatch(Exception):
     pass
 
 
+def task_token(task):
+    """Kaneo tasks carry no version or update time: the token is the normalized task itself."""
+    return tuple(task[k] for k in ("title", "description", "status", "columnId"))
+
+
 def guarded_write(backend, task_id, read_token, tool, args):
-    """INV-8 for a tracker without a version field: re-read, compare `updatedAt`, then write."""
-    if backend.call("get_task", {"taskId": task_id})["updatedAt"] != read_token:
+    """INV-8 for a tracker without a version field: re-read, compare the whole task, then write."""
+    if task_token(backend.call("get_task", {"taskId": task_id})) != read_token:
         raise VersionMismatch(f"task {task_id} changed since it was read; write aborted")
     return backend.call(tool, args)
 
@@ -279,7 +292,7 @@ def live(prof, tmp_path):
     """Start a run on the Kaneo profile; the named tasks count as read through the hook."""
 
     def start(*read):
-        run = guard.start_run(prof, transport="mcp", server=SERVER, scope=[SCOPE], state_dir=tmp_path)
+        run = guard.start_run(prof, mode="write", transport="mcp", server=SERVER, scope=[SCOPE], state_dir=tmp_path)
         for task in read:
             guard.record_read(run["run_id"], f"{SCOPE}#{task}", None, state_dir=tmp_path, source="hook")
         return guard.load_active_run(tmp_path)
@@ -306,6 +319,7 @@ def test_allow_and_deny_lists_are_exactly_the_documented_tools(prof):
     assert set(t["deny"]) == DENY
     assert not [x for x in t["allow"] if pf.is_destructive_name(x)]
     assert not ({"update_task_status", "move_task", "delete_task_relation"} & set(t["allow"]))
+    assert set(t["reads"]) == EXTRA_READS
 
 
 def test_status_is_a_forbidden_field_and_no_template_names_it(prof):
@@ -346,6 +360,22 @@ def test_item_pattern_is_anchored_and_accepts_task_ids(prof):
     assert not rx.fullmatch("../x") and not rx.fullmatch("a;b")
 
 
+# ---- parameter names against the live tool list -----------------------------------------------------
+
+TOOL_PARAMS = json.loads((TESTS_DIR / "fixtures" / "kaneo_tool_params.json").read_text(encoding="utf-8"))["tools"]
+
+
+def test_every_template_param_exists_on_its_live_tool(prof):
+    """Each param key of an op template and of a sequence step is a parameter the live tool has."""
+    bad = []
+    for op, spec in _mcp(prof)["ops"].items():
+        for tool, params in [(spec["tool"], spec["params"])] + [(s["tool"], s["params"]) for s in spec.get("sequence", [])]:
+            if tool not in TOOL_PARAMS:
+                bad.append(f"{op}: tool {tool} is not in the fixture")
+            bad += [f"{op}: {tool} has no parameter {k}" for k in params if k not in TOOL_PARAMS.get(tool, ())]
+    assert bad == []
+
+
 # ---- schema extension (shared file, additive) -------------------------------------------------------
 
 
@@ -377,25 +407,20 @@ def test_delete_task_relation_cannot_be_allowed_by_profile_validation(kdoc):
     assert "delete_task_relation" in msg and "never allowed" in msg
 
 
-def test_get_task_relations_has_no_valid_class_in_the_shared_contract(kdoc, prof):
-    allowed = copy.deepcopy(kdoc)
-    _mcp(allowed)["allow"].append("get_task_relations")
-    assert "serves no op" in _reject(allowed)
-    # In deny it would be a permanent permission deny, read-only mode included: the profile leaves it out.
-    assert "mcp__kaneo__get_task_relations" not in pf.deny_rules(prof, server=SERVER, live_tools=KANEO_TOOLS)
-    with pytest.raises(pf.ProfileError) as exc:
-        pf.self_check(prof, KANEO_TOOLS)
-    assert "get_task_relations" in str(exc.value) and "is not classified" in str(exc.value)
+def test_the_extra_read_tools_are_classified_and_never_denied_by_the_permission_layer(prof):
+    rules = pf.deny_rules(prof, server=SERVER, live_tools=KANEO_TOOLS)
+    assert not [t for t in EXTRA_READS if f"mcp__{SERVER}__{t}" in rules]
+    pf.self_check(prof, KANEO_TOOLS)  # the live list holds them and the profile classifies them
 
 
 def test_guard_allows_the_create_half_and_denies_the_delete_half(prof, live):
     run = live(tid(1))
     create = pf.render_call(prof, "mcp", "set_parent", item=tid(1), parent=tid(2))
     assert guard.decide(create, prof, run)["decision"] == "allow"
-    delete = mcp("delete_task_relation", relationId="rel0001")
-    assert guard.decide(delete, prof, run)["rule"] == "unlisted-tool"
+    delete = mcp("delete_task_relation", id="rel0001")
+    assert guard.decide(delete, prof, run)["rule"] == "scoped-delete"  # no relation read named this id in the run
     read = mcp("get_task_relations", taskId=tid(1))
-    assert guard.decide(read, prof, run)["rule"] == "unlisted-tool"
+    assert guard.decide(read, prof, run)["decision"] == "allow"
 
 
 # ---- self-check and deny rules ----------------------------------------------------------------------
@@ -422,7 +447,7 @@ def test_deny_rules_cover_every_denied_tool_and_no_allowed_one(prof):
 # ---- op rendering and the guard verdicts -----------------------------------------------------------
 
 VALUES = {"item": tid(1), "parent": tid(2), "body": "note", "label": "label0001", "title": "T", "description": "D",
-          "project": PROJECT, "cursor": "0", "limit": 100}
+          "project": PROJECT, "cursor": 1, "limit": 100, "related": 1}
 
 
 def test_every_available_op_renders_to_an_allowed_call(prof, live):
@@ -445,7 +470,7 @@ FORBIDDEN_CALLS = [
     ("delete-task", mcp("delete_task", taskId=tid(1)), "unlisted-tool"),
     ("delete-comment", mcp("delete_task_comment", taskId=tid(1), commentId="c1"), "unlisted-tool"),
     ("delete-label", mcp("delete_label", labelId="label0001"), "unlisted-tool"),
-    ("delete-relation", mcp("delete_task_relation", relationId="rel0001"), "unlisted-tool"),
+    ("delete-relation", mcp("delete_task_relation", id="rel0001"), "scoped-delete"),
     ("move-task", mcp("move_task", taskId=tid(1), projectId="proj0002"), "unlisted-tool"),
     ("status-tool", mcp("update_task_status", taskId=tid(1), status="done"), "unlisted-tool"),
     ("create-task", mcp("create_task", title="x"), "unlisted-tool"),
@@ -460,10 +485,10 @@ FORBIDDEN_CALLS = [
     ("relation-not-subtask", mcp("create_task_relation", sourceTaskId=tid(2), targetTaskId=tid(1), relationType="blocks"),
      "forbidden-field"),
     ("label-bool", mcp("attach_label_to_task", taskId=tid(1), labelId=True), "forbidden-field"),
-    ("comment-unread", mcp("create_task_comment", taskId=tid(5), comment="x"), "read-before-write"),
+    ("comment-unread", mcp("create_task_comment", taskId=tid(5), content="x"), "read-before-write"),
     ("relation-unread-child", mcp("create_task_relation", sourceTaskId=tid(2), targetTaskId=tid(5), relationType="subtask"),
      "read-before-write"),
-    ("mirror-comment", {**mcp("create_task_comment", taskId=tid(1), comment="x"),
+    ("mirror-comment", {**mcp("create_task_comment", taskId=tid(1), content="x"),
                         "target": {"kind": "item", "source": "tracker", "mirror_of": f"tracker:{SCOPE}/{tid(3)}"}},
      "mirror-readonly"),
     ("gh-transport", {"transport": "gh", "command": "gh issue close 5"}, "unlisted-tool"),
@@ -475,6 +500,28 @@ def test_forbidden_calls_are_denied_with_the_named_rule(prof, live, case, call, 
     assert len(FORBIDDEN_CALLS) >= 8
     verdict = guard.decide(call, prof, live(tid(1), tid(2)))
     assert (verdict["decision"], verdict["rule"]) == ("deny", rule), case
+
+
+def test_no_kaneo_tool_serves_two_ops_and_a_mixed_call_is_denied(prof, live):
+    """Unit 5 on Kaneo: `multi-op-call` needs a tool shared by two ops; here each op has its own tool, so a call that
+    mixes two ops' parameters is denied as a parameter outside the tool's template."""
+    tools = [s["tool"] for s in _mcp(prof)["ops"].values()]
+    assert len(tools) == len(set(tools))
+    run = live(tid(1))
+    for call in (mcp("update_task", taskId=tid(1), title="x", labelId="label0001"),
+                 mcp("attach_label_to_task", taskId=tid(1), labelId="label0001", title="x"),
+                 mcp("create_task_comment", taskId=tid(1), content="x", description="y")):
+        assert guard.decide(call, prof, run)["rule"] == "forbidden-field"
+
+
+def test_a_kaneo_profile_whose_ops_share_a_tool_gets_the_multi_op_denial(kdoc):
+    """The same data through the guard: two ops on one tool, a call spanning both is one call doing two ops."""
+    _mcp(kdoc)["ops"]["add_label"] = {"tool": "update_task", "params": {"taskId": "{item}", "labelId": "{label}"}}
+    _mcp(kdoc)["allow"].remove("attach_label_to_task")
+    shared = pf.validate_profile(kdoc)
+    call = mcp("update_task", taskId=tid(1), title="x", labelId="label0001")
+    verdict = guard.decide(call, shared, None)
+    assert verdict["rule"] == "multi-op-call"
 
 
 def test_status_via_update_task_is_denied_and_the_task_stays_open(prof, live):
@@ -496,18 +543,19 @@ def test_a_write_without_a_run_is_denied(prof):
 # ---- paging ---------------------------------------------------------------------------------------
 
 
-def test_paging_follows_the_declared_cursor_to_the_end_without_duplicates(prof):
+def test_paging_follows_pagination_total_pages_from_page_one_without_duplicates(prof):
     fake = FakeKaneo([make_task(n) for n in range(1, 251)])
     paging = _mcp(prof)["ops"]["list_items"]["paging"]
-    assert paging["style"] == "cursor" and paging["page_size"] == 100
-    seen, cursor, pages = [], "0", 0
-    while cursor is not None:
-        call = pf.render_call(prof, "mcp", "list_items", project=PROJECT, cursor=cursor, limit=paging["page_size"])
-        assert call["args"][paging["cursor_param"]] == cursor
+    assert paging["style"] == "page" and paging["page_size"] == 100
+    assert (paging["total_pages_field"], paging["related_total_field"]) == ("pagination.totalPages", "pagination.relatedTotalPages")
+    seen, page, total = [], 1, 1
+    while page <= total:
+        call = pf.render_call(prof, "mcp", "list_items", project=PROJECT, cursor=page, limit=paging["page_size"], related=1)
+        assert call["args"][paging["cursor_param"]] == page
         out = fake.call(call["tool"], call["args"])
-        seen += [t["id"] for t in out["tasks"]]
-        cursor, pages = out[paging["next_field"]], pages + 1
-    assert pages == 3 and len(seen) == len(set(seen)) == 250
+        seen += [t["id"] for c in out["data"]["columns"] for t in c["tasks"]]
+        total, page = out["pagination"]["totalPages"], page + 1
+    assert page - 1 == 3 and len(seen) == len(set(seen)) == 250
 
 
 # ---- block 5 table: Move ---------------------------------------------------------------------------
@@ -645,7 +693,7 @@ def test_a_second_subtask_relation_passes_the_guard_and_the_fake_keeps_both(prof
 
 def test_a_write_aborts_when_the_task_changed_since_the_read():
     fake = FakeKaneo([make_task(1)])
-    token = fake.call("get_task", {"taskId": tid(1)})["updatedAt"]
+    token = task_token(fake.call("get_task", {"taskId": tid(1)}))
     fake.inject_edit(tid(1), description="someone else edited this")
     with pytest.raises(VersionMismatch):
         guarded_write(fake, tid(1), token, "update_task", {"taskId": tid(1), "title": "Mine"})
@@ -656,7 +704,7 @@ def test_a_write_aborts_when_the_task_changed_since_the_read():
 
 def test_an_unchanged_task_is_written():
     fake = FakeKaneo([make_task(1)])
-    token = fake.call("get_task", {"taskId": tid(1)})["updatedAt"]
+    token = task_token(fake.call("get_task", {"taskId": tid(1)}))
     guarded_write(fake, tid(1), token, "update_task", {"taskId": tid(1), "title": "Mine"})
     assert fake.call("get_task", {"taskId": tid(1)})["title"] == "Mine"
 
@@ -664,7 +712,7 @@ def test_an_unchanged_task_is_written():
 def test_a_change_inside_update_task_between_its_get_and_put_is_lost():
     """The race the recheck cannot close: `update_task` is GET, merge, full PUT inside one tool call."""
     fake = FakeKaneo([make_task(1)])
-    token = fake.call("get_task", {"taskId": tid(1)})["updatedAt"]
+    token = task_token(fake.call("get_task", {"taskId": tid(1)}))
     fake.race_hook = lambda: fake.inject_edit(tid(1), description="someone else edited this")
     guarded_write(fake, tid(1), token, "update_task", {"taskId": tid(1), "title": "Mine"})
     assert fake.call("get_task", {"taskId": tid(1)})["description"] == "Description 1"  # overwritten by the stale PUT

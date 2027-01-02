@@ -53,6 +53,7 @@ import hmac  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 import secrets  # noqa: E402
+import shutil  # noqa: E402
 import shlex  # noqa: E402
 import tempfile  # noqa: E402
 import unicodedata  # noqa: E402
@@ -73,14 +74,29 @@ RULES = (
     "read-before-write",
     "stale-version",
     "no-guard-marker",
+    "read-only-run",
+    "scoped-delete",
 )
 PREFLIGHT_RULES = ("no-guard-marker", "self-check-failed", "lock-not-fresh")
-HOOK_RULES = ("malformed-input", "internal-error", "state-protected")
+HOOK_RULES = ("malformed-input", "internal-error", "state-protected", "unplanned-call", "replayed-call")
 READ_OPS = ("list_items", "get_item", "label_events")
+EXTRA_READ = "extra_read"  # a read tool the profile lists under `reads`: it serves no op of its own
 RUN_SCHEMA = "groom-run/v1"
+RUN_MODES = ("write", "read-only")
 ACTIVE_FILE = "active.json"
 RUNS_DIR = "runs"
+CLI_SUBDIR = "cli"
 LEASE_SUFFIX = ".live"
+BATCH_SUFFIX = ".batch.json"  # the open step batch of an MCP run: the planned read calls, each with an id
+REPLIES_SUFFIX = ".replies"  # directory: one `<entry id>.json` reply record per planned call that ran
+MAX_BATCH = 25  # planned calls in one batch
+MAX_SCOPED_ROWS = 500  # relation rows one recorded read may hold; a longer reply records nothing
+MAX_SCOPED_READS = 1000  # tasks with a recorded relation read
+WITHHELD = "<withheld: secret-shaped text>"  # what a reply string that holds a secret is stored as
+READ_ONLY_MCP_TTL = 2 * 3600  # a read-only MCP run is short: it blocks gh and the tracker server until it ends
+MAX_RUN_REPLIES = 5000  # reply records one run may hold
+MAX_REPLY_BYTES = 2 * 1024 * 1024  # a larger reply is recorded as refused, never stored
+_ENTRY_ID = re.compile(r"^b[0-9]{1,6}c[0-9]{1,4}$")
 DEFAULT_TTL = 8 * 3600
 DEFAULT_READ_TTL = 600
 HOOK_SOURCE = "hook"
@@ -224,6 +240,19 @@ def _forbidden_in(value: Any, forbidden: frozenset[str]) -> str | None:
     return None
 
 
+def run_mode(run_state: Mapping[str, Any] | None) -> str:
+    """`write` or `read-only`. A run file without `mode` predates read-only runs, so it is a write run (its
+    write-mode checks stay in force); any other value reads as read-only, the denying side."""
+    mode = run_state.get("mode", "write") if isinstance(run_state, Mapping) else "write"
+    return mode if mode in RUN_MODES else "read-only"
+
+
+def _scoped_steps(profile: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The non-final `sequence` steps of the mcp ops that declare `scoped_delete` (the validator holds them to that)."""
+    t = transport_of(profile, "mcp") or {}
+    return [st for spec in t.get("ops", {}).values() for st in (spec.get("sequence") or [])[:-1] if "scoped_delete" in st]
+
+
 def _is_scalar(value: Any) -> bool:
     return isinstance(value, (str, int)) and not isinstance(value, bool)
 
@@ -243,6 +272,8 @@ def _classify_mcp(call: Mapping[str, Any], profile: Mapping[str, Any], forbidden
     if t is None or not isinstance(tool, str) or tool not in t.get("allow", []):
         return None, {}, _deny("unlisted-tool", f"tool {_safe(tool)} is not in the profile allow-list")
     ops = [(op, spec) for op, spec in t["ops"].items() if spec.get("tool") == tool and op_usable(t, spec)]
+    if tool in (t.get("reads") or {}):  # an extra read serves no op: it is its own class of read
+        ops.append((EXTRA_READ, {"tool": tool, "params": t["reads"][tool]["params"]}))
     if not ops:
         return None, {}, _deny("unlisted-tool", f"tool {tool} serves no available op")
     args = call.get("args", {})
@@ -504,6 +535,10 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
     transport = call.get("transport") if isinstance(call, Mapping) else None
     if active and run_state.get("transport") and transport != run_state["transport"]:
         return _deny("unlisted-tool", f"transport {_safe(transport)} is not the one this run selected")
+    if transport == "mcp":  # a destructive-named tool a profile step declares `scoped_delete` for: its own rules
+        step = next((st for st in _scoped_steps(profile) if st["tool"] == call.get("tool")), None)
+        if step is not None:
+            return _decide_scoped_delete(call, step, profile, run_state, active, now)
     op, bound, verdict = classify(call, profile)
     if verdict:
         return verdict
@@ -512,8 +547,10 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
         scope, verdict = _scope_of(bound, run_state)
         if verdict:
             return verdict
-    if op in READ_OPS:
+    if op in READ_OPS or op == EXTRA_READ:
         return _verdict("allow", None, f"{op} is a read")
+    if active and run_mode(run_state) == "read-only":  # a read in this run unlocks nothing: deny before the read-set
+        return _deny("read-only-run", f"{op} needs write mode: the live run is read-only")
     if not active:
         return _deny("no-guard-marker", f"{op} needs write mode: no active groom run")
 
@@ -544,10 +581,48 @@ def decide(call: Mapping[str, Any], profile: Mapping[str, Any], run_state: Mappi
     return _verdict("allow", None, f"{op} on item {_safe(bare)}")
 
 
+def _decide_scoped_delete(call: Mapping[str, Any], step: Mapping[str, Any], profile: Mapping[str, Any],
+                          run_state: Mapping[str, Any] | None, active: bool, now: datetime) -> dict[str, Any]:
+    """The scoped exception (unit F). Allowed only in a live write run, with exactly the step's one argument, for an
+    id a `reads` tool of THIS run named as a relation row that matches the step (`match`, and `item_field` equal to
+    the task the read was for, so the child's own parent relation), for a child the hook saw the agent read, with
+    the relation read inside the read TTL and not spent or invalidated by a relation write since."""
+    tool, rule = step["tool"], step["scoped_delete"]
+    if not active:
+        return _deny("no-guard-marker", f"{tool} needs write mode: no active groom run")
+    if run_mode(run_state) == "read-only":
+        return _deny("read-only-run", f"{tool} needs write mode: the live run is read-only")
+    key, args = next(iter(step["params"])), call.get("args")
+    if not isinstance(args, Mapping) or set(args) != {key} or not isinstance(args[key], str) or not args[key]:
+        return _deny("forbidden-field", f"tool {tool}: the only argument is {key}, a string")
+    scope, verdict = _scope_of({}, run_state)
+    if verdict:
+        return verdict
+    entries = ((run_state.get("scoped_reads") or {}).get(rule["read"])) or {}
+    hit = next(((child, e) for child, e in entries.items()
+                if isinstance(e.get("rows", {}).get(args[key]), Mapping)
+                and all(e["rows"][args[key]].get(k) == v for k, v in rule["match"].items())
+                and e["rows"][args[key]].get(rule["item_field"]) == child), None)
+    if hit is None:
+        return _deny("scoped-delete", f"{tool}: the id was not named, by a {rule['read']} read of this run, as a "
+                     f"{'/'.join(map(str, rule['match'].values()))} relation of a task; read the relations again")
+    child, entry = hit
+    read_at = _parse_time(entry.get("at"))
+    ttl = run_state.get("read_ttl_seconds") or DEFAULT_READ_TTL
+    if read_at is None or now - read_at > timedelta(seconds=ttl):
+        return _deny("stale-version", f"{tool}: the {rule['read']} read of task {_safe(child)} is older than {int(ttl)} seconds")
+    seen = (run_state.get("read_set") or {}).get(scoped_key(scope, child))
+    if not re.fullmatch(profile.get("item_pattern", "^$"), child) or not isinstance(seen, Mapping) or seen.get("source") != HOOK_SOURCE:
+        return _deny("read-before-write", f"{tool}: task {_safe(child)} was not read in this run")
+    return _verdict("allow", None, f"{tool} on a relation of task {_safe(child)}, listed by this run's {rule['read']} read")
+
+
 def write_mode_preflight(run_state: Mapping[str, Any] | None, *, self_check_ok: bool, lock_fresh: bool) -> dict[str, Any]:
     """INV-7: write mode needs a live marker, a passed tool self-check and a fresh run lock."""
     if not _is_active(run_state):
         return _deny("no-guard-marker", "no active groom run marker; read-only mode only")
+    if run_mode(run_state) != "write":
+        return _deny("no-guard-marker", "the live groom run is read-only; read-only mode only")
     if not self_check_ok:
         return _deny("self-check-failed", "the tool self-check has not passed")
     if not lock_fresh:
@@ -708,9 +783,13 @@ def start_run(
     readonly: Mapping[str, str] | None = None,
     ttl_seconds: int = DEFAULT_TTL,
     now: datetime | None = None,
+    mode: str = "read-only",
 ) -> dict[str, Any]:
-    """Create the run file, its lease and the active marker. Refuses while another run is live or broken."""
+    """Create the run file, its lease and the active marker. Refuses while another run is live or broken.
+    A `read-only` run lets the hook see the tracker's calls and denies every write in them."""
     sd = _dir(state_dir)
+    if mode not in RUN_MODES:
+        raise GuardError(f"mode is one of {', '.join(RUN_MODES)}")
     if transport_of(profile, transport) is None:
         raise GuardError(f"profile {profile.get('name')} has no {transport} transport")
     if not isinstance(server, str) or not server:
@@ -745,6 +824,7 @@ def start_run(
             "run_id": run_id,
             "nonce": secrets.token_hex(16),
             "status": "active",
+            "mode": mode,
             "started_at": now.isoformat(timespec="seconds"),
             "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(timespec="seconds"),
             "finished_at": None,
@@ -828,6 +908,253 @@ def record_session_read(run_id: str, call: Mapping[str, Any], response: Any, *,
     return key
 
 
+# ---- step batches and the reply store (the MCP step protocol) ---------------------------------------
+#
+# `groom.py step` plans a batch of independent read calls (`open_batch`), the agent runs each with its own MCP
+# tool, and this hook binds each call to one planned entry by exact tool and arguments, then stores the raw reply
+# under the entry's id (`_store_reply`). `groom.py step` reads the store (`load_replies`); the agent never relays
+# or edits a reply, and the hook denies its file tools and Bash on the store (`_state_touch`).
+
+
+def call_key(tool: Any, args: Any) -> str:
+    """One call as canonical JSON: two calls are the same planned call only when tool and arguments are equal."""
+    return json.dumps({"tool": tool, "args": args}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _batch_path(sd: Path, run_id: str) -> Path:
+    return sd / RUNS_DIR / f"{run_id}{BATCH_SUFFIX}"
+
+
+def _replies_dir(sd: Path, run_id: str) -> Path:
+    return sd / RUNS_DIR / f"{run_id}{REPLIES_SUFFIX}"
+
+
+def _is_read_call(call: Mapping[str, Any], profile: Mapping[str, Any]) -> bool:
+    op, _, verdict = classify(call, profile)
+    return verdict is None and (op in READ_OPS or op == EXTRA_READ)
+
+
+def open_batch(run_id: str, calls: list[Mapping[str, Any]], *, state_dir: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:
+    """Plan a batch: `calls` are `{tool, args}` reads the profile allows. Replaces an open batch, so the caller
+    closes the previous one only after `load_replies` holds every reply of it. Returns the entries `{id, tool, args}`;
+    raises GuardError for a call that is not an allowed read, a duplicate, an empty or oversize plan, or a run
+    that is not the live MCP run."""
+    run = load_active_run(state_dir)
+    if run is None or run.get("run_id") != run_id or run.get("transport") != "mcp":
+        raise GuardError(f"groom run {_safe(run_id)} is not the live MCP run")
+    if not isinstance(calls, list) or not 0 < len(calls) <= MAX_BATCH:
+        raise GuardError(f"a batch holds 1 to {MAX_BATCH} calls")
+    seen: set[str] = set()
+    for c in calls:
+        tool, args = c.get("tool"), c.get("args")
+        call = {"transport": "mcp", "tool": tool, "args": args}
+        if not isinstance(tool, str) or not isinstance(args, dict):
+            raise GuardError("a batch call is a tool name and an argument object")
+        verdict = decide(call, run["profile"], run, trusted_sources=(HOOK_SOURCE,))
+        if verdict["decision"] != "allow" or not _is_read_call(call, run["profile"]):
+            raise GuardError(f"batch call {_safe(tool)} is not an allowed read ({verdict['rule'] or 'not a read'})")
+        if call_key(tool, args) in seen:
+            raise GuardError(f"batch call {_safe(tool)} is planned twice")
+        seen.add(call_key(tool, args))
+    sd = _dir(state_dir)
+    run_path = sd / RUNS_DIR / f"{run_id}.json"
+    with _locked(sd):
+        run = _read_json(run_path)
+        planned = run.setdefault("planned", {})  # the ledger replies are bound to: id to the call it was planned for
+        if len(planned) + len(calls) > MAX_RUN_REPLIES:
+            raise GuardError(f"a run holds at most {MAX_RUN_REPLIES} planned calls")
+        seq = int(run.get("batch_seq", 0)) + 1
+        run["batch_seq"] = seq
+        entries = [{"id": f"b{seq}c{n}", "tool": c["tool"], "args": c["args"]} for n, c in enumerate(calls)]
+        planned.update({e["id"]: {"tool": e["tool"], "args": e["args"]} for e in entries})
+        _write_json(run_path, run)
+        _write_json(_batch_path(sd, run_id), {"seq": seq, "entries": entries})
+    return entries
+
+
+def load_batch(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
+    """The open batch `{seq, entries}`, or None. Raises GuardError when the file cannot be trusted."""
+    doc = _read_json(_batch_path(_dir(state_dir), run_id))
+    if doc is None:
+        return None
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    if not (isinstance(entries, list) and all(isinstance(e, dict) and _ENTRY_ID.match(str(e.get("id")))
+                                              and isinstance(e.get("tool"), str) and isinstance(e.get("args"), dict)
+                                              for e in entries)):
+        raise GuardError("the groom step batch is malformed")
+    return doc
+
+
+def close_batch(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> None:
+    _batch_path(_dir(state_dir), run_id).unlink(missing_ok=True)
+
+
+def load_replies(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> dict[str, dict[str, Any]]:
+    """The reply records of the run by entry id. A record is `{id, tool, args, kind, at}` plus `value` for kind `ok`,
+    or `reason` for `error`, `malformed` and `refused`. The tool and arguments come from the run's ledger of planned
+    calls, never from the record file: a record whose id was never planned is ignored, a malformed one raises
+    GuardError. An entry without a record was not read."""
+    sd = _dir(state_dir)
+    folder = _replies_dir(sd, run_id)
+    if not folder.is_dir():
+        return {}
+    run = _read_json(sd / RUNS_DIR / f"{run_id}.json")
+    planned = run.get("planned") if isinstance(run, dict) and isinstance(run.get("planned"), dict) else {}
+    out: dict[str, dict[str, Any]] = {}
+    for name in sorted(os.listdir(folder)):
+        rec = _read_json(folder / name)
+        if not (name.endswith(".json") and isinstance(rec, dict) and rec.get("id") == name[:-5]
+                and rec.get("kind") in ("ok", "error", "malformed", "refused")
+                and (rec["kind"] != "ok" or "value" in rec)):
+            raise GuardError("a groom reply record is malformed")
+        entry = planned.get(rec["id"])
+        if not _ENTRY_ID.match(rec["id"]) or not isinstance(entry, dict):
+            continue
+        out[rec["id"]] = dict(rec, tool=entry.get("tool"), args=entry.get("args"))
+    return out
+
+
+def _reply_text(resp: Any, depth: int = 0) -> tuple[str, str | None]:
+    """(`ok` | `error` | `malformed`, text) of a tool response: MCP text blocks, a dict with `content`, a string."""
+    if depth > 3:
+        return "malformed", None
+    if isinstance(resp, str):
+        return ("ok", resp) if resp.strip() else ("malformed", None)
+    if isinstance(resp, list):
+        texts = [b["text"] for b in resp if isinstance(b, dict) and b.get("type", "text") == "text" and isinstance(b.get("text"), str)]
+        return ("ok", "".join(texts)) if texts else ("malformed", None)
+    if isinstance(resp, dict):
+        if resp.get("isError"):
+            return "error", None
+        if "content" in resp:
+            return _reply_text(resp["content"], depth + 1)
+        if isinstance(resp.get("structuredContent"), (dict, list)):
+            return "ok", json.dumps(resp["structuredContent"])
+    return "malformed", None
+
+
+_ID_KEY = re.compile(r"^(?:id|.*Id|.*_id)$")
+_ID_SHAPE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _withhold_secrets(value: Any, key: str = "", depth: int = 0) -> Any:
+    """`value` with every string that holds secret-shaped text replaced by WITHHELD, so the secret never reaches the
+    store (INV-9) and the reply is still usable: the reader drops the item the marker sits in. A plain identifier under
+    an `id` or `*Id` key is exempt from the opaque-run kind only (a tracker's random 32-character mixed-case ids look
+    like opaque secrets), never from the token prefixes, keys, JWTs or URL userinfo."""
+    import secretscan  # lazy: only a reply to store needs it
+
+    if depth > 50:
+        raise RecursionError
+    if isinstance(value, str):
+        kinds = set(secretscan.scan_text(value))
+        if _ID_KEY.match(key) and _ID_SHAPE.match(value):
+            kinds.discard("opaque-run")
+        return WITHHELD if kinds else value
+    if isinstance(value, dict):
+        return {k: _withhold_secrets(v, str(k), depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_withhold_secrets(v, key, depth + 1) for v in value]
+    return value
+
+
+def parse_reply(resp: Any) -> tuple[str, Any, str | None]:
+    """(kind, value, reason) of a tool response. Unlike `_response_object` this keeps an array and an empty array
+    (`[]` is a reply, not a missing one) and reports an error reply as an error. Kinds: `ok`, `error`, `malformed`
+    (no text, or text that is not JSON), `refused` (over MAX_REPLY_BYTES, or secret-shaped text: nothing is kept)."""
+    kind, text = _reply_text(resp)
+    if kind == "error":
+        return "error", None, "the tool reported an error"
+    if kind != "ok" or text is None:
+        return "malformed", None, "the reply has no text"
+    if len(text.encode("utf-8", "replace")) > MAX_REPLY_BYTES:
+        return "refused", None, f"the reply is over the size limit of {MAX_REPLY_BYTES} bytes"
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return "malformed", None, "the reply text is not JSON"
+    try:
+        return "ok", _withhold_secrets(value), None
+    except RecursionError:
+        return "refused", None, "the reply is nested too deeply to scan"
+
+
+def _tracker_tool(tool_name: str, run: Mapping[str, Any], payload: Mapping[str, Any]) -> str | None:
+    """The bare tool of a call on the run's tracker server, else None. Exact match only: the prefix must be one the run
+    recorded, and a payload that names its MCP server must name the run's (no `_kaneo` suffix rule: a server called
+    `evil_kaneo` is not the tracker here, though the guard still gates it)."""
+    parts = _mcp_parts(tool_name)
+    if not parts or parts[0] not in (run.get("server_prefixes") or []):
+        return None
+    server = payload.get("mcp_server")
+    if isinstance(server, dict) and isinstance(server.get("name"), str) and server["name"] != run.get("server"):
+        return None
+    return parts[2]
+
+
+def _entry_for(batch: Mapping[str, Any], tool: str, args: Mapping[str, Any]) -> dict[str, Any] | None:
+    key = call_key(tool, args)
+    return next((e for e in batch["entries"] if call_key(e["tool"], e["args"]) == key), None)
+
+
+def _store_reply(tool_name: str, tool_input: Mapping[str, Any], response: Any, payload: Mapping[str, Any],
+                 run: Mapping[str, Any], sd: Path) -> None:
+    """PostToolUse: the reply of a call that is a planned entry of the open batch and has no reply yet."""
+    tool = _tracker_tool(tool_name, run, payload)
+    batch = load_batch(run["run_id"], state_dir=sd) if tool else None
+    entry = _entry_for(batch, tool, tool_input) if batch else None
+    if entry is None:
+        return
+    kind, value, reason = parse_reply(response)
+    rec = {"id": entry["id"], "tool": entry["tool"], "args": entry["args"], "kind": kind,
+           "at": _now().isoformat(timespec="seconds")}
+    rec.update({"value": value, "withheld": json.dumps(value).count(WITHHELD)} if kind == "ok" else {"reason": reason})
+    with _locked(sd):
+        path = _replies_dir(sd, run["run_id"]) / f"{entry['id']}.json"
+        if not path.exists():  # the first reply of an entry stands
+            _write_json(path, rec)
+
+
+def marker_pointer(state_dir: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
+    """The marker or lease of a run, read tolerantly (`{run_id, ...}`), or None when there is none. Unlike
+    `load_active_run` it does not raise for a run that is broken or expired: `finish` needs its id to end it."""
+    sd = _dir(state_dir)
+    try:
+        leases = sorted(n for n in os.listdir(sd / RUNS_DIR) if n.endswith(LEASE_SUFFIX))
+    except OSError:
+        leases = []
+    for path in [sd / ACTIVE_FILE] + [sd / RUNS_DIR / n for n in leases]:
+        try:
+            doc = _read_json(path)
+        except GuardError:
+            doc = None
+        if isinstance(doc, dict) and isinstance(doc.get("run_id"), str) and _RUN_ID.match(doc["run_id"]):
+            return doc
+    names = [n[: -len(LEASE_SUFFIX)] for n in leases if _RUN_ID.match(n[: -len(LEASE_SUFFIX)])]
+    return {"run_id": names[0]} if names else None
+
+
+def end_run(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> None:
+    """Finish the run, and when its run file cannot be read (so `finish_run` cannot), remove the marker, the lease, the
+    batch and the reply store by hand. Ending a run only takes access away, so this never refuses."""
+    try:
+        finish_run(run_id, state_dir=state_dir)
+        return
+    except GuardError:
+        pass
+    sd = _dir(state_dir)
+    with _locked(sd):
+        try:
+            pointer = _read_json(sd / ACTIVE_FILE)
+        except GuardError:
+            pointer = None  # unreadable: it cannot be trusted, and a run being ended needs no marker
+        if not isinstance(pointer, dict) or pointer.get("run_id") == run_id:
+            (sd / ACTIVE_FILE).unlink(missing_ok=True)
+        (sd / RUNS_DIR / f"{run_id}{LEASE_SUFFIX}").unlink(missing_ok=True)
+        _batch_path(sd, run_id).unlink(missing_ok=True)
+        shutil.rmtree(_replies_dir(sd, run_id), ignore_errors=True)
+
+
 def finish_run(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     """Mark the run finished, then remove its lease and the active marker if it points at this run."""
 
@@ -843,6 +1170,8 @@ def finish_run(run_id: str, *, state_dir: str | os.PathLike[str] | None = None) 
             if isinstance(pointer, dict) and pointer.get("run_id") == run_id:
                 (sd / ACTIVE_FILE).unlink(missing_ok=True)
         (sd / RUNS_DIR / f"{run_id}{LEASE_SUFFIX}").unlink(missing_ok=True)
+        _batch_path(sd, run_id).unlink(missing_ok=True)
+        shutil.rmtree(_replies_dir(sd, run_id), ignore_errors=True)
     return run
 
 
@@ -933,34 +1262,97 @@ def _real(path: str) -> str:
     return os.path.realpath(os.path.expanduser(path))
 
 
-def _state_touch(tool_name: str, tool_input: Mapping[str, Any], sd: Path, run_id: str | None) -> bool:
-    """True when a file tool or Bash command names the state directory or the run files."""
-    roots_cf = {os.path.normpath(os.path.abspath(sd)).casefold(), _real(str(sd)).casefold()}
+# An MCP tool that runs code or commands, or reads and writes files, can reach the state directory like Bash does.
+# Only these are scanned (a blanket deny of MCP tools would lock the agent out); the tracker's own tools never are.
+_EXEC_TOOL = re.compile(r"exec|shell|bash|run|eval|command|script|python|node|write|edit|file|fs|read|cat|batch|terminal|"
+                        r"sandbox|notebook|kernel", re.I)
 
-    def inside(path: str) -> bool:
-        cands = {os.path.normpath(os.path.abspath(os.path.expanduser(path))).casefold(), _real(path).casefold()}
+
+def _strings(value: Any, depth: int = 0) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif depth < 8 and isinstance(value, Mapping):
+        for v in value.values():
+            yield from _strings(v, depth + 1)
+    elif depth < 8 and isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v, depth + 1)
+
+
+def _state_touch(tool_name: str, tool_input: Mapping[str, Any], sd: Path, run_id: str | None, *, cwd: Any = None,
+                 run: Mapping[str, Any] | None = None) -> bool:
+    """True when a tool call names the state directory or the run files. Covers the file tools, Bash, and the
+    MCP tools that run code or touch files. This is string matching on what the agent wrote: it closes the known
+    routes (`$HOME`, `cd` plus a relative path, env assignments, wildcards, a search root above the directory) and is
+    not a sandbox. Relative paths resolve against the payload's `cwd`, not the hook's."""
+    roots_cf = {os.path.normpath(os.path.abspath(sd)).casefold(), _real(str(sd)).casefold()}
+    base = os.path.abspath(cwd) if isinstance(cwd, str) and cwd else os.getcwd()
+    home = os.path.expanduser("~").casefold()
+
+    def full(path: str, at: str) -> str:
+        path = os.path.expanduser(path)
+        return path if os.path.isabs(path) else os.path.join(at, path)
+
+    def inside(path: str, at: str = base) -> bool:
+        p = full(path, at)
+        cands = {os.path.normpath(p).casefold(), os.path.realpath(p).casefold()}
         return any(c == r or c.startswith(r + os.sep) for c in cands for r in roots_cf)
+
+    def reaches(root: str, at: str = base) -> bool:
+        """`root`, searched recursively, holds the state directory: it is the directory or an ancestor of it."""
+        p = os.path.normpath(full(root, at)).casefold()
+        return inside(root, at) or any(r == p or r.startswith(p.rstrip(os.sep) + os.sep) for r in roots_cf)
+
+    def names_state(word: str, at: str = base) -> bool:
+        if inside(word, at):
+            return True
+        p = os.path.normpath(full(word, at)).casefold()
+        return p.startswith(home + os.sep) and any(r.startswith(p + os.sep) for r in roots_cf)  # an ancestor in $HOME
+
+    needles = [ACTIVE_FILE, "groom_state_dir", "xdg_state_home", f"{sd.name}/{RUNS_DIR}".casefold(),
+               f"groom/{RUNS_DIR}", f"groom/{CLI_SUBDIR}"]
+    if run_id:
+        needles += [f"{RUNS_DIR}/{run_id}".casefold(), f"{run_id}{LEASE_SUFFIX}".casefold()]
+
+    def text_touches(text: str) -> bool:
+        norm = _norm_command(text)
+        if any(n in norm for n in needles):
+            return True
+        norm = norm.replace("${home}", home).replace("$home", home)
+        words = [w for w in re.split(r"[\s\"'=;&|()<>`]+", norm) if w]
+        bases = [base]
+        for i, w in enumerate(words[:-1]):
+            if w in ("cd", "pushd"):
+                bases.append(os.path.normpath(full(words[i + 1], base)))
+        for word in words:
+            if word.startswith(("/", "~")):
+                if names_state(word):
+                    return True
+            elif "/" in word or word in (".", ".."):
+                if any(inside(word, b) for b in bases):
+                    return True
+        return False
 
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         path = tool_input.get("file_path", tool_input.get("notebook_path"))
         return isinstance(path, str) and inside(path)
-    if tool_name != "Bash" or not isinstance(tool_input.get("command"), str):
-        return False
-    norm = _norm_command(tool_input["command"])
-    needles = [ACTIVE_FILE, "groom_state_dir", "$xdg_state_home", "${xdg_state_home"]
-    if run_id:
-        needles += [f"{RUNS_DIR}/{run_id}".casefold(), f"{run_id}{LEASE_SUFFIX}".casefold()]
-    if any(n in norm for n in needles):
-        return True
-    home = os.path.expanduser("~").casefold()
-    for word in re.split(r"[\s\"'=;&|()<>`]+", norm):
-        if not word.startswith(("/", "~")):
-            continue
-        if inside(word):
-            return True
-        full = os.path.normpath(os.path.expanduser(word))
-        if full.startswith(home + os.sep) and any(r.startswith(full + os.sep) for r in roots_cf):
-            return True  # an ancestor of the state directory inside the home directory
+    if tool_name == "Read":
+        path = tool_input.get("file_path")
+        return isinstance(path, str) and bool(path) and names_state(path)
+    if tool_name in ("Grep", "Glob"):  # both search recursively from a root: the path, else the pattern's literal head, else the cwd
+        pattern, glob = tool_input.get("pattern"), tool_input.get("glob")
+        root = tool_input.get("path")
+        if not (isinstance(root, str) and root):
+            head = re.split(r"[*?\[{]", pattern)[0] if tool_name == "Glob" and isinstance(pattern, str) else ""
+            root = head if head.startswith(("/", "~")) else base
+        named = [pattern] if tool_name == "Glob" else [glob]  # a Grep pattern is a regex searched for, not a path
+        hit = any(isinstance(t, str) and (any(n in _norm_command(t) for n in needles) or text_touches(t)) for t in named)
+        return hit or reaches(root)
+    if tool_name == "Bash":
+        return isinstance(tool_input.get("command"), str) and text_touches(tool_input["command"])
+    parts = _mcp_parts(tool_name)
+    if parts and _EXEC_TOOL.search(parts[1] + "_" + parts[2]) and not (run and parts[0] in (run.get("server_prefixes") or [])):
+        return any(text_touches(s) for s in _strings(tool_input))
     return False
 
 
@@ -1014,6 +1406,46 @@ def _record_hook_read(tool_name: str, tool_input: Mapping[str, Any], response: A
     record_read(run["run_id"], scoped_key(scope, item), obj.get("version"), state_dir=sd, source=HOOK_SOURCE)
 
 
+def _record_scoped(tool_name: str, tool_input: Mapping[str, Any], response: Any, run: Mapping[str, Any], sd: Path) -> None:
+    """PostToolUse, unit F: keep the relation rows a `scoped_delete` read returned, per task, and drop every recorded
+    read a relation write touched (the write's own task ids, and the read a deleted id came from): a relation set that
+    may have changed must be read again. An oversize or unparseable reply records nothing, so the delete stays denied."""
+    steps = _scoped_steps(run.get("profile") or {})
+    call = planned_call_from_hook(tool_name, tool_input, run) if steps else None
+    if call is None or call["transport"] != "mcp":
+        return
+    tool = call["tool"]
+    rules = {st["scoped_delete"]["read"]: st["scoped_delete"] for st in steps}
+    spec = (transport_of(run["profile"], "mcp") or {})
+    writers = {st["tool"] for st in steps} | {o["tool"] for o in spec.get("ops", {}).values() if o.get("sequence")}
+    if tool in rules:
+        op, bound, verdict = classify(call, run["profile"])
+        kind, value, _ = parse_reply(response)
+        item, rule = bound.get("item"), rules[tool]
+        if verdict or op != EXTRA_READ or not isinstance(item, str) or kind != "ok" or not isinstance(value, list) \
+                or len(value) > MAX_SCOPED_ROWS:
+            return
+        fields = set(rule["match"]) | {rule["item_field"]}
+        rows = {r[rule["id_field"]]: {k: r.get(k) for k in fields if isinstance(r.get(k), (str, int))}
+                for r in value if isinstance(r, dict) and isinstance(r.get(rule["id_field"]), str)}
+
+        def change(r: dict[str, Any]) -> None:
+            held = r.setdefault("scoped_reads", {}).setdefault(tool, {})
+            if item in held or len(held) < MAX_SCOPED_READS:
+                held[item] = {"at": _now().isoformat(timespec="seconds"), "rows": rows}
+
+    elif tool in writers:
+        ids = {v for v in tool_input.values() if isinstance(v, str)}
+
+        def change(r: dict[str, Any]) -> None:
+            for held in (r.get("scoped_reads") or {}).values():
+                for child in [c for c, e in held.items() if c in ids or ids & set(e.get("rows", {}))]:
+                    del held[child]
+    else:
+        return
+    _update_run(run["run_id"], sd, change)
+
+
 def _deny_output(rule: str, detail: str) -> str:
     return json.dumps({
         "hookSpecificOutput": {
@@ -1045,10 +1477,14 @@ def hook_main(stdin_text: str, env: Mapping[str, str] | None = None) -> str:
         if status == "live" and isinstance(tool_name, str) and isinstance(tool_input, dict):
             with contextlib.suppress(GuardError):
                 _record_hook_read(tool_name, tool_input, payload.get("tool_response"), run, sd)
+            with contextlib.suppress(GuardError):
+                _record_scoped(tool_name, tool_input, payload.get("tool_response"), run, sd)
+            with contextlib.suppress(GuardError):
+                _store_reply(tool_name, tool_input, payload.get("tool_response"), payload, run, sd)
         return ""
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         return _deny_output("malformed-input", "a groom run is active and the hook input is not a tool call")
-    if _state_touch(tool_name, tool_input, sd, run["run_id"] if run else None):
+    if _state_touch(tool_name, tool_input, sd, run["run_id"] if run else None, cwd=payload.get("cwd"), run=run or owner):
         return _deny_output("state-protected", "the groom run state is changed only by the guard itself")
     if status == "broken":
         command = tool_input.get("command") if tool_name == "Bash" else None
@@ -1059,6 +1495,17 @@ def hook_main(stdin_text: str, env: Mapping[str, str] | None = None) -> str:
     call = planned_call_from_hook(tool_name, tool_input, run)
     if call is None:
         return ""
+    parts = _mcp_parts(tool_name)
+    gated = bool(parts) and _is_tracker(parts[0], parts[1], run)  # the guard's (wider) reading of "the tracker's tool"
+    batch = load_batch(run["run_id"], state_dir=sd) if gated else None  # an unreadable batch raises: the call is refused
+    if batch:  # a step batch is open: the tracker takes its planned calls and nothing else
+        tool = _tracker_tool(tool_name, run, payload)  # only the exact recorded server can be a planned call
+        entry = _entry_for(batch, tool, tool_input) if tool else None
+        if entry is None:
+            return _deny_output("unplanned-call", f"a step batch is open: {_safe(parts[2])} with these arguments is not one "
+                                "of its planned calls; run `step` for the next batch")
+        if (_replies_dir(sd, run["run_id"]) / f"{entry['id']}.json").exists():
+            return _deny_output("replayed-call", f"{_safe(parts[2])} was already run for this batch; its reply is stored")
     verdict = decide(call, run["profile"], run, trusted_sources=(HOOK_SOURCE,))  # the agent's own reads only
     return "" if verdict["decision"] == "allow" else _deny_output(verdict["rule"], verdict["detail"])
 

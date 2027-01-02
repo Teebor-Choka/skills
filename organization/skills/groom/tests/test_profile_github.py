@@ -489,7 +489,7 @@ def hook_read(state_dir, profile, transport, server, call_values, response, *, s
 
 def start_run(state_dir, profile, transport, *, server, scope, reads, readonly=None, wire_item=None, base=None):
     """A live run whose read-set holds `reads`, recorded through the hook (not through `record_read`)."""
-    guard.start_run(profile, transport=transport, server=server, scope=[scope], session_id=SESSION,
+    guard.start_run(profile, mode="write", transport=transport, server=server, scope=[scope], session_id=SESSION,
                     state_dir=state_dir, readonly=readonly or {})
     for key in reads:
         hook_read(state_dir, profile, transport, server, {**(base or {}), **wire_item(key)[0]}, wire_item(key)[1])

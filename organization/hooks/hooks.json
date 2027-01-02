@@ -31,7 +31,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|mcp__.*"
       }
     ],
     "UserPromptSubmit": [

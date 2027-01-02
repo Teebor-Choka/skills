@@ -1,6 +1,6 @@
 # Kaneo profile (groom-profile/v1). Notes: references/adapter-kaneo.md.
-# Tool and parameter names beyond create_task_relation and get_task_relations are ASSUMED from the
-# official @kaneo/mcp package and unconfirmed until a live tool list is captured.
+# Tool and parameter names are the live @kaneo/mcp 0.1.14 ones (tests/fixtures/kaneo_tool_params.json);
+# reply shapes not seen live are marked UNVERIFIED in references/adapter-kaneo.md.
 schema: groom-profile/v1
 name: kaneo
 description: Kaneo through the official stdio @kaneo/mcp server. Hierarchy workspace, project, task; an epic is a task carrying the epic label; a parent is a subtask relation from the epic to the task.
@@ -22,10 +22,16 @@ transports:
       - create_task_comment
       - attach_label_to_task
       - update_task
+      - get_task_relations
+      - list_task_comments
+    # Read tools that serve no op. The hook records their replies; a reply never unlocks a write.
+    reads:
+      get_task_relations: { params: { taskId: "{item}" } }
+      list_task_comments: { params: { taskId: "{item}" } }
     # delete_task_relation is classified here, not allowed: the shared contract never allows a tool
-    # with a destructive name, so the delete half of a move is denied until block 3 adds a paired
-    # exception. get_task_relations is left out on purpose: the contract has no class for an extra
-    # read tool, so the startup self-check names it until it does.
+    # with a destructive name. The one exception is the scoped_delete step of set_parent below: the
+    # guard lets that call through only for a relation id this run's get_task_relations read named, and
+    # only when the human leaves the tool's permission deny rule out (references/adapter-kaneo.md).
     deny:
       - delete_task
       - delete_task_comment
@@ -36,13 +42,23 @@ transports:
     ops:
       list_items:
         tool: list_tasks
-        params: { projectId: "{project}", page: "{cursor}", limit: "{limit}" }
+        params:
+          {
+            projectId: "{project}",
+            page: "{cursor}",
+            limit: "{limit}",
+            relatedPage: "{related}",
+          }
+        # Pages are numbered from 1. The reply's pagination object gives totalPages, and relatedTotalPages
+        # for the labels, links and column metadata that arrive on their own pages (relatedPage).
         paging:
           {
-            style: cursor,
+            style: page,
             page_size: 100,
             cursor_param: page,
-            next_field: nextPage,
+            total_pages_field: pagination.totalPages,
+            related_param: relatedPage,
+            related_total_field: pagination.relatedTotalPages,
           }
       get_item:
         tool: get_task
@@ -61,7 +77,16 @@ transports:
         sequence:
           - tool: delete_task_relation
             when: has_parent
-            params: { relationId: "{relation}" }
+            params: { id: "{relation}" }
+            # The guard lets this one destructive-named call through for an id a get_task_relations reply of
+            # this run named as a subtask relation whose target is the child (see guard.py, scoped-delete).
+            scoped_delete:
+              {
+                read: get_task_relations,
+                id_field: id,
+                item_field: targetTaskId,
+                match: { relationType: subtask },
+              }
           - tool: create_task_relation
             params:
               {
@@ -72,7 +97,7 @@ transports:
         partial_failure: failed-partial
       comment:
         tool: create_task_comment
-        params: { taskId: "{item}", comment: "{body}" }
+        params: { taskId: "{item}", content: "{body}" }
       # Attaching adds one label (by label id) and keeps the others.
       add_label:
         tool: attach_label_to_task

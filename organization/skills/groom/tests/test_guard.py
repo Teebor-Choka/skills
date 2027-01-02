@@ -262,7 +262,7 @@ def read_via_hook(state_dir, transport, key, version=1, **kw):
 
 
 def start(state_dir, prof, transport="mcp", read=READ, readonly=READONLY, **kw):
-    guard.start_run(prof, transport=transport, server="fake", scope=[SCOPE], session_id=SESSION,
+    guard.start_run(prof, mode="write", transport=transport, server="fake", scope=[SCOPE], session_id=SESSION,
                     state_dir=state_dir, readonly=readonly, **kw)
     for key in read:
         read_via_hook(state_dir, transport, key)
@@ -325,7 +325,7 @@ def test_forbidden_table_size():
     gh_rows = [c for c in FORBIDDEN_CALLS if c[1]["transport"] == "gh"]
     assert len(FORBIDDEN_CALLS) >= 40 and len(gh_rows) >= 10
     assert len({c[0] for c in FORBIDDEN_CALLS}) == len(FORBIDDEN_CALLS)
-    assert {c[2] for c in FORBIDDEN_CALLS} >= set(guard.RULES)
+    assert {c[2] for c in FORBIDDEN_CALLS} >= set(guard.RULES) - {"read-only-run", "scoped-delete"}  # test_readonly_run.py, test_scoped_delete.py
 
 
 @pytest.mark.parametrize("case,call,rule", FORBIDDEN_CALLS, ids=[c[0] for c in FORBIDDEN_CALLS])
@@ -556,7 +556,7 @@ def test_row_marker_spoof_finished_run(tmp_path, prof):
     pre = guard.write_mode_preflight(guard.load_active_run(tmp_path), self_check_ok=True, lock_fresh=True)
     assert pre["rule"] == "no-guard-marker"
     # the finished run's read-set does not carry into a new run
-    new = guard.start_run(prof, transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
+    new = guard.start_run(prof, mode="write", transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
     assert guard.decide(mcp("add_comment", item="20", body="x", version=1), prof, new)["rule"] == "read-before-write"
 
 
@@ -573,7 +573,7 @@ def test_corrupt_marker_fails_closed_for_gh_only(tmp_path):
 def test_second_run_refused_while_one_is_live(tmp_path, prof):
     start(tmp_path, prof)
     with pytest.raises(guard.GuardError):
-        guard.start_run(prof, transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
+        guard.start_run(prof, mode="write", transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
 
 
 def test_row_injected_item_text(tmp_path, prof, fake):
@@ -766,16 +766,16 @@ def test_post_hook_ignores_writes_other_sessions_and_never_outputs(tmp_path, pro
 
 def test_start_run_needs_scope_and_server(tmp_path, prof):
     with pytest.raises(guard.GuardError, match="scope"):
-        guard.start_run(prof, transport="gh", server="fake", session_id=SESSION, state_dir=tmp_path)
+        guard.start_run(prof, mode="write", transport="gh", server="fake", session_id=SESSION, state_dir=tmp_path)
     with pytest.raises(guard.GuardError, match="scope"):
-        guard.start_run(prof, transport="gh", server="fake", scope=["not a repo"], session_id=SESSION,
+        guard.start_run(prof, mode="write", transport="gh", server="fake", scope=["not a repo"], session_id=SESSION,
                         state_dir=tmp_path)
     with pytest.raises(guard.GuardError, match="server"):
-        guard.start_run(prof, transport="gh", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
+        guard.start_run(prof, mode="write", transport="gh", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
 
 
 def test_read_in_one_repo_does_not_unlock_another(tmp_path, prof):
-    guard.start_run(prof, transport="gh", server="fake", scope=[SCOPE, "example/other"], session_id=SESSION,
+    guard.start_run(prof, mode="write", transport="gh", server="fake", scope=[SCOPE, "example/other"], session_id=SESSION,
                     state_dir=tmp_path)
     read_via_hook(tmp_path, "gh", "33", repo="--repo example/other")
     run = guard.load_active_run(tmp_path)
@@ -797,7 +797,7 @@ def test_read_in_one_repo_does_not_unlock_another(tmp_path, prof):
     ("mcp__other__merge_items", {"id": "1"}, "unlisted-tool"),
 ])
 def test_hook_mcp_server_forms(tmp_path, prof, tool_name, args, rule):
-    guard.start_run(prof, transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path,
+    guard.start_run(prof, mode="write", transport="mcp", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path,
                     server_prefixes=["mcp__fake__", "mcp__custom_prefix__"])
     read_via_hook(tmp_path, "mcp", "20")
     payload = {"session_id": SESSION, "tool_name": tool_name, "tool_input": args}
@@ -823,7 +823,7 @@ def test_expired_or_unbounded_run_fails_closed(tmp_path, prof, expires):
     assert_hook_denies(*hook(tmp_path, bash("gh issue close 5"))[:2], "no-guard-marker")
     assert_hook_denies(*hook(tmp_path, bash(f"gh issue comment 5 {REPO} --body x"))[:2], "no-guard-marker")
     with pytest.raises(guard.GuardError):
-        guard.start_run(prof, transport="gh", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
+        guard.start_run(prof, mode="write", transport="gh", server="fake", scope=[SCOPE], session_id=SESSION, state_dir=tmp_path)
     guard.finish_run(run["run_id"], state_dir=tmp_path)
     assert hook(tmp_path, bash("gh issue close 5")) == (0, "", "")
 
@@ -873,7 +873,7 @@ def test_broken_run_gates_only_its_own_session(tmp_path, prof):
 
 
 def test_run_without_session_gates_every_session(tmp_path, prof):
-    guard.start_run(prof, transport="gh", server="fake", scope=[SCOPE], state_dir=tmp_path)
+    guard.start_run(prof, mode="write", transport="gh", server="fake", scope=[SCOPE], state_dir=tmp_path)
     for session in ("s1", "s2"):
         assert_hook_denies(*hook(tmp_path, bash("gh issue close 5", session=session))[:2], "forbidden-command")
 
@@ -891,7 +891,7 @@ def test_hook_registered_in_plugin_manifest():
     manifest = json.loads((PLUGIN_DIR / "hooks" / "manifest.json").read_text(encoding="utf-8"))
     entries = {h["id"]: h for h in manifest["hooks"] if h["script"] == "skills/groom/scripts/guard.py"}
     pre, post = entries["groom-guard"], entries["groom-guard-reads"]
-    assert pre["event"] == "tool.before" and pre["matcher"] == "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*"
+    assert pre["event"] == "tool.before" and pre["matcher"] == "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|mcp__.*"
     assert post["event"] == "tool.after" and post["matcher"] == "Bash|mcp__.*"
     rendered = json.loads((PLUGIN_DIR / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     for event, matcher in (("PreToolUse", pre["matcher"]), ("PostToolUse", post["matcher"])):
