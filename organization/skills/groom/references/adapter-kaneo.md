@@ -208,3 +208,10 @@ A list reply names the project `slug` and each task its `number`; an item's `key
 UNVERIFIED against a live board: that the key Kaneo shows is the slug in the reply upper-cased, which is why the
 match ignores case. A description that cites the key of an item in the same project groups an orphan like `#N` does.
 An epic with no parent is not an orphan.
+
+## Oversize list pages
+
+A page of long descriptions can pass the host's reply cap; the hook then stores a `refused` reply. The planner reads
+the whole scope again at half the limit (down to 5), because page numbers are per limit; the warning names the size
+used. Below 5 the run ends. A list page that is oversize at 50 is a board with very long descriptions: shorten them
+or lower `page_size` in the profile.

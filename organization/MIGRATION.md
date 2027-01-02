@@ -1,3 +1,9 @@
+# Migration to organization 8.11.0: groom lowers the Kaneo page size by itself
+
+An oversize list reply (the hook's `refused` reply: the host spilled it to a file, or it passed the byte cap) no longer ends a groom MCP run. The Kaneo connector restarts the scope's list at half the page size (50, 25, 12, 6; the floor is 5, then the run ends with a reason) and says so in a warning. Page numbers only line up under one limit, so the replies read at the larger limit are not reused, and a different limit is a different call for the hook. `groom.py step` no longer refuses such a reply (`session.unusable_replies`). The profile's `page_size` stays the first try. No change to the protocol, the guard rules or the run files.
+
+Changed frozen files: `scripts/core_version.py`, `plugin.json`, `marketplace.json`.
+
 # Migration to organization 8.10.5: groom reads Kaneo ticket keys, and a top-level epic is no orphan
 
 Two fixes from pilot 3b (#273). A Kaneo item now carries `key`, the project slug and task number as the tracker shows them (`COM-18`), and `issue_refs.cited(..., keys=)` reads `SLUG-N` in a description as a reference to the item with that key in the same project (case-insensitive, not inside code). Orphans that cite an epic by key are grouped under it as `#N` does on gh. A GitHub or Linear profile has no `key`, so nothing changes there. The `no-parent` check skips an item whose kind is `epic`: a top-level epic has no epic above it, so it no longer appears in the `orphans` cluster. An epic that lacks an owner and has no parent now goes to the queue (an owner is a human decision) instead of sitting read-only in `orphans`. A key that two open items share, or a project slug that is not 1 to 16 letters and digits (with a warning), cites nothing.

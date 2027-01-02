@@ -734,6 +734,13 @@ def _created_floor(created: Any, ctx: connector.Ctx) -> str | None:
     return at if (nodes.parse_timestamp(ctx.now) - nodes.parse_timestamp(at)).total_seconds() <= ctx.stale_days * 86400 else None
 
 
+MIN_LIMIT = 5  # the smallest page a connector asks for when replies keep coming back oversize
+
+
+def is_oversize(reason: str | None) -> bool:
+    return any(word in (reason or "") for word in connector.OVERSIZE)
+
+
 class KaneoConnector:
     """The Kaneo MCP read planner behind `groom-connector/v1`: a pure function of `ctx` and the stored replies.
 
@@ -756,6 +763,7 @@ class KaneoConnector:
         self.profile = profile
         self.reads = transport.get("reads") or {}
         self.page_size = int(paging.get("page_size", 100))
+        self.scope_arg = "projectId"  # the argument that names the scope in a list call (the profile's `project`)
         self.item_rx = re.compile(profile["item_pattern"])
 
     def capabilities(self) -> connector.Capabilities:
@@ -769,10 +777,25 @@ class KaneoConnector:
         call = tracker_profile.render_call(self.profile, "mcp", op, **bind, **values)
         return connector.Call(call["tool"], {k: v for k, v in call["args"].items() if v is not None}, call["op"])
 
+    def _limit(self, scope: str, replies: connector.Replies) -> int:
+        """The page size of a scope: `page_size`, halved each time a list reply at the current size came back
+        oversize (rule 3). Page numbers only line up under one limit, so the whole scope restarts at the new one."""
+        tool = self._call("list_items", scope, cursor=1, limit=1, related=None).tool
+        oversize = {r.call.args.get("limit") for r in replies.values()
+                    if r.call.tool == tool and r.kind == "refused" and is_oversize(r.reason)
+                    and r.call.args.get(self.scope_arg) == scope}
+        size = self.page_size
+        while size in oversize:
+            if size // 2 < MIN_LIMIT:
+                raise connector.ReplyUnusable(f"a list reply is too large even at the smallest page size ({size}); "
+                                              "the board has tasks too long to list: `finish`, shorten them, then `start`")
+            size //= 2
+        return size
+
     def plan(self, ctx: connector.Ctx, replies: connector.Replies) -> connector.Needs | connector.Done:
         name, epics = self.name, ctx.vocabulary
         max_items, max_pages = ctx.budget["max_items"], ctx.budget["max_pages"]
-        size, item_rx = self.page_size, self.item_rx
+        item_rx = self.item_rx
         needs: list[connector.Call] = []
         tasks: dict[tuple[str, str], dict[str, Any]] = {}
         slugs: dict[str, str] = {}  # scope -> the project slug the list reply names: the prefix of a ticket key
@@ -808,7 +831,11 @@ class KaneoConnector:
             return connector.Needs(tuple(needs[:max(1, burst // 2) if slow else burst]))
 
         for scope in ctx.scope:
-            def listing(page: int, related: int | None = None) -> connector.Call:
+            size = self._limit(scope, replies)
+            if size < self.page_size:
+                warnings.append(f"a list reply was too large: pages of {size} tasks are read instead of {self.page_size}")
+
+            def listing(page: int, related: int | None = None, size: int = size) -> connector.Call:
                 return self._call("list_items", scope, cursor=page, limit=size, related=related)
 
             pages += 1
@@ -962,11 +989,16 @@ def _replies_of(records: Mapping[str, Mapping[str, Any]]) -> dict[str, connector
 
 def unusable_replies(entries: Sequence[Mapping[str, Any]], records: Mapping[str, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The stored replies of a batch that end the run: every one that is not `ok`, except a rate-limited error of a
-    call not yet run `connector.MAX_ATTEMPTS` times (the connector plans it again)."""
+    call not yet run `connector.MAX_ATTEMPTS` times, and an oversize list page (the connector plans both again)."""
     tries = Counter(guard.call_key(r["tool"], r["args"]) for r in records.values())
-    return [records[e["id"]] for e in entries if records[e["id"]]["kind"] != "ok" and not (
-        records[e["id"]]["kind"] == "error" and str(records[e["id"]].get("reason")).startswith(connector.RATE_LIMITED)
-        and tries[guard.call_key(e["tool"], e["args"])] < connector.MAX_ATTEMPTS)]
+    def retried(rec: Mapping[str, Any], e: Mapping[str, Any]) -> bool:
+        reason = str(rec.get("reason"))
+        if rec["kind"] == "error" and reason.startswith(connector.RATE_LIMITED):
+            return tries[guard.call_key(e["tool"], e["args"])] < connector.MAX_ATTEMPTS
+        # an oversize list page is planned again at half the limit (the connector ends the run at its floor)
+        return rec["kind"] == "refused" and is_oversize(reason) and e["tool"] == "list_tasks"
+
+    return [records[e["id"]] for e in entries if records[e["id"]]["kind"] != "ok" and not retried(records[e["id"]], e)]
 
 
 def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
