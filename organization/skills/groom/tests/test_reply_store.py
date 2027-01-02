@@ -142,6 +142,21 @@ def test_an_oversize_reply_is_recorded_as_refused_without_its_content(hk, monkey
     assert rec["kind"] == "refused" and "size" in rec["reason"] and "value" not in rec
 
 
+SPILL = ("Error: result (99,750 characters across 2,803 lines) exceeds maximum allowed tokens. Output has been saved "
+         "to /tmp/mcp-kaneo-list_tasks.txt\nFormat: Plain text")
+
+
+def test_the_host_spill_notice_is_oversize_and_names_the_page_size(hk):
+    """Issue #270: a reply the host saved to a file is too large, not merely unparseable."""
+    kind, value, reason = guard.parse_reply(SPILL)
+    assert kind == "refused" and value is None
+    assert "page size" in reason and "too large" in reason
+
+
+def test_text_that_is_not_json_and_not_the_spill_notice_stays_malformed(hk):
+    assert guard.parse_reply("Internal Server Error")[0] == "malformed"
+
+
 def test_a_malformed_reply_is_recorded_as_malformed(hk):
     [entry] = hk.batch(("list_tasks", LIST_P1))
     hk.post("list_tasks", LIST_P1, [{"type": "text", "text": "not json at all"}])
