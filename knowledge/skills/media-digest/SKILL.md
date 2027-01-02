@@ -1,6 +1,6 @@
 ---
 name: media-digest
-description: Turn a video, audio file, podcast, or web article into saved text plus a dense, loss-checked summary with a short version and follow-up discussion points. Use when given a URL (YouTube, Vimeo, conference talks, news or blog articles, archive.is snapshots of articles, anything yt-dlp or a page extractor can read) or a local media file and asked to summarize it, transcribe it, extract notes, save an article, or "tell me everything in this". For media it gets creator captions, then auto captions, then local whisper transcription; for web pages it extracts the main article text. Saves text, metadata and summary to disk. Not for live streams without a recording, DRM-protected media, paywall or access-control bypass, or PDFs.
+description: Turn a video, audio file, podcast, or web article into saved text plus a dense, loss-checked summary with a short version and follow-up discussion points. Use when given a URL (YouTube, Vimeo, conference talks, news or blog articles, archive.is snapshots of articles, anything yt-dlp or a page extractor can read) or a local media file and asked to summarize it, transcribe it, extract notes, save an article, or "tell me everything in this". Also use to download, fetch or save captions, subtitles or transcripts of YouTube or other videos and podcasts, even with no summary asked for. fetch.sh is the only way to call yt-dlp, so never scrape the player or call timedtext. For media it gets creator captions, then auto captions, then local whisper; for web pages it extracts the article text. Saves text, metadata and summary to disk. Not for live streams without a recording, DRM-protected media, paywall or access-control bypass, or PDFs.
 license: MIT
 compatibility: Needs a POSIX shell, python3, and either yt-dlp, ffmpeg and jq on PATH or Nix (the scripts fetch them, and trafilatura for articles, with `nix shell nixpkgs#...`). Network access for fetching.
 ---
@@ -16,6 +16,9 @@ Use this only for content the user may legitimately access, for their own notes.
 site's terms. Never write cookies or credentials into the output directory.
 
 ## Steps
+
+If the user asks only to download captions, subtitles or transcripts, run step 1 (one call per URL; a
+playlist returns `playlist`, so fetch each entry) and report the directories. Skip steps 2 to 6 unless asked.
 
 1. **Fetch.** Run `scripts/fetch.sh SOURCE [--out DIR] [--lang CODE] [--no-auto] [--refresh] [--cookies FILE] [--model NAME] [--article] [--text-file FILE|- [--title T] [--author A] [--date YYYYMMDD]]`.
    Default `DIR` is `$MEDIA_DIGEST_OUT/<slug>/` if that variable is set, else `./media-digest/<slug>/`.
