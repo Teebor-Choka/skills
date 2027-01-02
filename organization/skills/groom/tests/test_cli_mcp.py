@@ -201,3 +201,43 @@ def test_an_oversize_batch_is_never_planned(capsys, sd):
     server = LiveKaneo([task(n) for n in range(1, 101)])
     doc, batches = drive(capsys, server, sd)
     assert doc["counts"]["items"] == 100 and batches >= 1 + 1 + 100 * 2 // guard.MAX_BATCH
+
+
+LIMITED = {"isError": True, "content": [{"type": "text", "text": "RATE_LIMITED: too many requests, retry later"}]}
+
+
+def limited_once(server, tool, task_id):
+    real, hits = server.call, []
+
+    def call(name, args):
+        if name == tool and args.get("taskId") == task_id and not hits:
+            hits.append(1)
+            return LIMITED
+        return real(name, args)
+
+    server.call = call
+    return hits
+
+
+def test_step_runs_a_rate_limited_call_again_once_and_the_run_finishes(capsys, sd):
+    """#272 through the CLI: `step` must not refuse the rate-limited reply before the connector can plan it again."""
+    server = LiveKaneo([task(n) for n in range(1, 31)])
+    hits = limited_once(server, "list_task_comments", tid(7))
+    doc, _ = drive(capsys, server, sd, max_steps=60)
+    assert doc["status"] == "done" and doc["counts"]["items"] == 30 and hits == [1]
+    # the rate-limited run never reached the double, so it saw the call once: the retry, and it answered
+    assert sum(1 for t, a in server.calls if t == "list_task_comments" and a["taskId"] == tid(7)) == 1
+
+
+def test_step_still_refuses_a_second_rate_limit_on_the_same_call(capsys, sd):
+    server = LiveKaneo([task(n) for n in range(1, 4)])
+    real = server.call
+    server.call = lambda name, args: LIMITED if (name == "list_task_comments" and args["taskId"] == tid(2)) else real(name, args)
+    code, doc, err = cli_json(capsys, *START)
+    agent = kl.Agent(sd, server, session_id=SESSION_ID)
+    for _ in range(12):
+        agent.run_batch(doc["calls"])
+        code, doc, err = cli_json(capsys, "step")
+        if code != 0:
+            break
+    assert code != 0 and "unusable reply" in err and "rate limited" in err

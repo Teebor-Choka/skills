@@ -46,10 +46,21 @@ def test_the_hook_classes_a_rate_limit_error_and_keeps_none_of_its_text(tmp_path
     assert "too many" not in json.dumps(rec)
 
 
-@pytest.mark.parametrize("text", ["boom", "internal error 500", "not found"])
+@pytest.mark.parametrize("text", ["boom", "internal error 500", "not found", "task 429 not found", "project_id limit=429 invalid",
+                                  "moderate limit exceeded", 'title "separate limits" invalid'])
 def test_any_other_error_keeps_the_plain_reason(tmp_path, text):
     rec = store(tmp_path, {"isError": True, "content": [{"type": "text", "text": text}]})
     assert (rec["kind"], rec["reason"]) == ("error", "the tool reported an error")
+
+
+@pytest.mark.parametrize("text", ["RATE_LIMITED", "Rate limit exceeded", "rate-limited, retry", "Too Many Requests", "HTTP 429", "status: 429"])
+def test_the_usual_rate_limit_texts_are_classed(tmp_path, text):
+    rec = store(tmp_path, {"isError": True, "content": [{"type": "text", "text": text}]})
+    assert rec["reason"] == guard.RATE_LIMITED
+
+
+def test_the_reason_the_hook_writes_is_the_one_the_connector_reads():
+    assert guard.RATE_LIMITED.startswith(cn.RATE_LIMITED)
 
 
 def test_an_error_reply_with_no_text_keeps_the_plain_reason(tmp_path):

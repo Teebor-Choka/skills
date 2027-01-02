@@ -784,13 +784,13 @@ class KaneoConnector:
             withheld.append(tid if isinstance(tid, str) and item_rx.fullmatch(tid) else "<unknown id>")
 
         def limited(rep: connector.Reply) -> bool:
-            return rep.kind == "error" and (rep.reason or "").startswith(guard.RATE_LIMITED.split(":")[0])
+            return rep.kind == "error" and (rep.reason or "").startswith(connector.RATE_LIMITED)
 
         slow = any(limited(r) for r in replies.values())  # a rate limit was seen: batches are half as long
 
         def fetch(call: connector.Call) -> Any:
             rep = replies.get(connector.call_key(call))
-            if rep is None or (limited(rep) and rep.attempts < 2):  # a rate-limited call is run again, once
+            if rep is None or (limited(rep) and rep.attempts < connector.MAX_ATTEMPTS):  # a rate-limited call is run again, once
                 needs.append(call)
                 return _MISSING
             if rep.kind != "ok":
@@ -948,6 +948,15 @@ def _replies_of(records: Mapping[str, Mapping[str, Any]]) -> dict[str, connector
     return {key: connector.Reply(rec["id"], connector.Call(rec["tool"], rec["args"]), rec["kind"], rec.get("value"),
                                  rec.get("reason"), tries[key])
             for key, rec in _reply_index(records).items()}
+
+
+def unusable_replies(entries: Sequence[Mapping[str, Any]], records: Mapping[str, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The stored replies of a batch that end the run: every one that is not `ok`, except a rate-limited error of a
+    call not yet run `connector.MAX_ATTEMPTS` times (the connector plans it again)."""
+    tries = Counter(guard.call_key(r["tool"], r["args"]) for r in records.values())
+    return [records[e["id"]] for e in entries if records[e["id"]]["kind"] != "ok" and not (
+        records[e["id"]]["kind"] == "error" and str(records[e["id"]].get("reason")).startswith(connector.RATE_LIMITED)
+        and tries[guard.call_key(e["tool"], e["args"])] < connector.MAX_ATTEMPTS)]
 
 
 def step_collect(run: Run, replies: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

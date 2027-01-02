@@ -1059,7 +1059,7 @@ def _withhold_secrets(value: Any, key: str = "", depth: int = 0) -> Any:
 
 
 RATE_LIMITED = "rate limited: the tracker asked to slow down"  # the reason of an error reply classed as rate limit
-_RATE_LIMIT = re.compile(r"RATE_LIMIT|rate.?limit|too many requests|\b429\b", re.I)
+_RATE_LIMIT = re.compile(r"\brate[ _-]?limit|too many requests|\b(?:http|status|code)[ :=]*429\b", re.I)
 
 # Claude Code replaces a tool result over its token cap with a notice that names a file.
 _HOST_SPILL = re.compile(r"exceeds maximum allowed tokens|Output has been saved to", re.I)

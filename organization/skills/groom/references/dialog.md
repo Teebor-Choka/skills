@@ -94,7 +94,7 @@ every call) and prints a batch of planned calls, each with an id; run each with 
 written and nothing else; the hook stores each raw reply; `step` reads them and prints the next batch (the
 next list pages, each task's relations and comments) or finishes the reads and the run goes on as on `gh`.
 While a batch is open the hook denies every other call on that server and a repeat of a planned call. Never
-copy or edit a reply: `step` refuses when a planned reply is missing, an error, refused (too large) or
+copy or edit a reply: `step` refuses when a planned reply is missing, an error (a rate-limit error is run again once), refused (too large) or
 unparseable; a secret-shaped task is left out by name, not the whole page. The hook denies the known ways to
 read or write the reply store (file tools, Bash, code-running MCP tools), but that is string matching, not a
 sandbox. While the run is live the hook denies every `gh` command and any other call on the tracker server;
